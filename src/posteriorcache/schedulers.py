@@ -71,11 +71,17 @@ class ChunkedPrefillBatcher(ContinuousBatcher):
     the cost of a slightly later first token for the long prompt.
     """
 
-    def __init__(self, max_batch: int = 64, chunk_tokens: int = 512):
+    def __init__(self, max_batch: int = 64, chunk_tokens: int = 512, chunk_order: str = "fifo"):
+        """``chunk_order``: "fifo" spends each iteration's chunk budget in
+        admission order; "shortest" serves the prompts with the least prefill
+        left first, so short prompts are not stuck behind a long document."""
         if chunk_tokens < 1:
             raise ValueError("chunk_tokens must be at least 1")
+        if chunk_order not in ("fifo", "shortest"):
+            raise ValueError("chunk_order must be 'fifo' or 'shortest'")
         super().__init__(max_batch=max_batch, max_prefill_tokens=chunk_tokens)
         self.chunk_tokens = chunk_tokens
+        self.chunk_order = chunk_order
 
     def admit(self, queue, running):
         admitted: list[Request] = []

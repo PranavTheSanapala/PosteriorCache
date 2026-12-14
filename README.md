@@ -202,13 +202,18 @@ requests of the longest pause between two output tokens.
 | chunked, 2048 tokens | 284 | 20.9 | 53 | 2,402 | 838 |
 | chunked, 512 tokens | 87 | 24.5 | 242 | 3,335 | 838 |
 | chunked, 256 tokens | 56 | 29.9 | 1,169 | 4,614 | 836 |
+| chunked, 2048, shortest first | 277 | 22.1 | 52 | 1,911 | 838 |
+| chunked, 512, shortest first | 88 | 25.7 | 83 | 3,033 | 838 |
+| chunked, 256, shortest first | 56 | 32.8 | 64 | 4,512 | 837 |
 
 - Without chunking, every 8K-token prompt freezes all streaming responses for
   about a second. 512-token chunks cut the worst stall 12x.
-- The cost is time to first token: chunks are processed first come, first
-  served, so short prompts wait behind a long prompt's chunks. 2048-token
-  chunks get a 4x smaller stall almost for free. Letting short prompts jump
-  ahead of long ones is the obvious next experiment.
+- With first-come-first-served chunks, the cost is time to first token: short
+  prompts wait behind a long prompt's chunks (median TTFT 52 ms to 1.2 s at 256).
+- Spending the chunk budget on the prompt with the least prefill left
+  (`chunk_order="shortest"`) removes most of that cost: 256-token chunks keep
+  the 19x smaller stall with a median TTFT of 64 ms. Long documents absorb the
+  delay instead, which is where it hurts least.
 
 ## Layout
 

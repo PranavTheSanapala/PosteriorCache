@@ -151,6 +151,11 @@ def simulate(
             # order; only fully prefilled requests emit a first token.
             budget = chunk_tokens
             ready: list[Request] = []
+            if getattr(scheduler, "chunk_order", "fifo") == "shortest":
+                # Shortest remaining prefill first: short prompts finish
+                # their prefill in one iteration instead of queueing behind
+                # a long document's chunks.
+                prefilling.sort(key=lambda r: r.prompt_len + r.generated - progress[r.id])
             for r in prefilling:
                 if budget <= 0:
                     break

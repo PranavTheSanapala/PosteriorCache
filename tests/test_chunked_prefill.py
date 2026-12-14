@@ -43,3 +43,14 @@ def test_chunking_cuts_decode_stalls():
 def test_invalid_chunk_size():
     with pytest.raises(ValueError):
         ChunkedPrefillBatcher(chunk_tokens=0)
+
+
+def test_shortest_first_chunk_order_recovers_ttft():
+    cm = CostModel()
+    reqs = mixed_workload()
+    fifo = summarize(simulate(reqs, ChunkedPrefillBatcher(64, 512), cm), cm)
+    srpt = summarize(simulate(reqs, ChunkedPrefillBatcher(64, 512, chunk_order="shortest"), cm), cm)
+    assert srpt.ttft_p50_s < fifo.ttft_p50_s / 2
+    assert srpt.stall_p99_s <= fifo.stall_p99_s * 1.2
+    with pytest.raises(ValueError):
+        ChunkedPrefillBatcher(chunk_order="random")
