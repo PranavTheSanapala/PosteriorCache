@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 from collections import deque
+from dataclasses import dataclass
 from typing import Protocol, Sequence
 
 from .costmodel import CostModel
@@ -21,6 +22,15 @@ class PrefixCache(Protocol):
         ...
 
 
+@dataclass
+class EngineStats:
+    """Engine-side counters filled in by :func:`simulate`."""
+
+    busy_s: float = 0.0
+    iterations: int = 0
+    prefill_tokens: int = 0
+
+
 def _release(cache: PrefixCache | None, request: Request, now: float) -> None:
     """Tell a cache that supports it that ``request`` finished decoding."""
     release = getattr(cache, "release", None)
@@ -33,6 +43,7 @@ def simulate(
     scheduler: Scheduler,
     cost: CostModel | None = None,
     cache: PrefixCache | None = None,
+    stats: EngineStats | None = None,
 ) -> list[Request]:
     """Run the workload through one engine replica and return completed copies.
 
@@ -74,6 +85,10 @@ def simulate(
         if dt <= 0:
             raise RuntimeError("engine made no progress; scheduler admitted nothing")
         t += dt
+        if stats is not None:
+            stats.busy_s += dt
+            stats.iterations += 1
+            stats.prefill_tokens += prefill_tokens
 
         for r in decoding:
             r.generated += 1

@@ -82,3 +82,17 @@ def test_cache_hits_beyond_prefix_and_release_hook():
     # Capped at prompt_len - 1: one token is always recomputed.
     assert all(r.cached_tokens == 49 for r in out)
     assert sorted(cache.inserted) == sorted(cache.released) == list(range(5))
+
+
+def test_engine_stats_and_busy_cost():
+    from posteriorcache.simulator import EngineStats
+
+    cm = CostModel()
+    reqs = poisson_workload(100, rate=2, seed=8)
+    stats = EngineStats()
+    out = simulate(reqs, ContinuousBatcher(), cm, stats=stats)
+    s = summarize(out, cm, stats)
+    assert stats.iterations > 0
+    assert stats.prefill_tokens == sum(r.prompt_len for r in reqs)
+    assert 0 < s.utilization <= 1
+    assert s.busy_dollars_per_million_tokens <= s.dollars_per_million_tokens

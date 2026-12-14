@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from typing import Sequence
 
 from .costmodel import CostModel
+from .simulator import EngineStats
 from .workload import Request
 
 
@@ -36,6 +37,10 @@ class Summary:
     e2e_p99_s: float
     cache_hit_rate: float
     dollars_per_million_tokens: float
+    #: Fraction of wall time the GPU was computing (nan without EngineStats).
+    utilization: float = math.nan
+    #: Cost if the GPU were billed only while busy, i.e. at full utilization.
+    busy_dollars_per_million_tokens: float = math.nan
 
     def as_row(self) -> dict[str, float]:
         return {
@@ -46,10 +51,14 @@ class Summary:
             "E2E p99 (s)": self.e2e_p99_s,
             "cache hit %": self.cache_hit_rate * 100,
             "$/1M tok": self.dollars_per_million_tokens,
+            "util %": self.utilization * 100,
+            "busy $/1M tok": self.busy_dollars_per_million_tokens,
         }
 
 
-def summarize(requests: Sequence[Request], cost: CostModel) -> Summary:
+def summarize(
+    requests: Sequence[Request], cost: CostModel, stats: EngineStats | None = None
+) -> Summary:
     done = [r for r in requests if r.finish_time is not None]
     if not done:
         raise ValueError("no completed requests to summarize")
@@ -80,4 +89,8 @@ def summarize(requests: Sequence[Request], cost: CostModel) -> Summary:
         e2e_p99_s=percentile(e2e, 99),
         cache_hit_rate=cached / prompt_tokens if prompt_tokens else 0.0,
         dollars_per_million_tokens=cost.dollars(makespan) / out_tokens * 1e6,
+        utilization=stats.busy_s / makespan if stats and makespan > 0 else math.nan,
+        busy_dollars_per_million_tokens=(
+            cost.dollars(stats.busy_s) / out_tokens * 1e6 if stats else math.nan
+        ),
     )
