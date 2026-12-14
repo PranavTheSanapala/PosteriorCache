@@ -10,7 +10,7 @@ Each item is meant to be one small, tested commit. Check items off as they land.
 - [x] Discrete-event serving simulator
 - [x] Static batching vs. continuous (iteration-level) batching
 - [x] LRU prefix cache that skips prefill for shared prompt prefixes
-- [ ] Benchmark CLI that prints a comparison table
+- [x] Benchmark CLI that prints a comparison table
 
 ## Phase 2: Caching research (the "posterior" in PosteriorCache)
 - [ ] Bayesian cache admission: Beta-Bernoulli posterior on prefix reuse probability

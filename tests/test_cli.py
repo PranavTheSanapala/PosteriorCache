@@ -1,0 +1,21 @@
+from posteriorcache.cli import build_parser, format_table, main, run
+
+
+def test_run_returns_all_policies():
+    args = build_parser().parse_args(["--requests", "100", "--rate", "4"])
+    results = run(args)
+    assert set(results) == {"static", "continuous", "continuous+lru"}
+    assert results["continuous+lru"].prefix_hit_rate > 0
+
+
+def test_main_prints_table(capsys):
+    main(["--requests", "50"])
+    out = capsys.readouterr().out
+    assert "policy" in out and "continuous+lru" in out
+    assert len(out.strip().splitlines()) == 5
+
+
+def test_format_table_aligns_columns():
+    args = build_parser().parse_args(["--requests", "50"])
+    lines = format_table(run(args)).splitlines()
+    assert len({len(line) for line in lines}) == 1
