@@ -47,12 +47,12 @@ See [docs/research-notes.md](docs/research-notes.md) for the ideas behind these.
 - [ ] Autoscaling simulation: replicas vs. cost under a p99 latency SLO
 
 ## Phase 4 (week 3): Inference gateway product
-- [ ] Async OpenAI-compatible `/v1/chat/completions` gateway (FastAPI) in front of any backend
-- [ ] Mock backend with the cost model's latency, for tests and demos
-- [ ] Exact prefix / response cache in the gateway with the posterior admission policy
+- [x] Async OpenAI-compatible `/v1/chat/completions` gateway (FastAPI) in front of any backend
+- [x] Mock backend with the cost model's latency, for tests and demos
+- [x] Exact prefix / response cache in the gateway with the posterior admission policy
 - [ ] Semantic cache: embedding similarity lookup for near-duplicate prompts
 - [ ] Prompt-layout linter: flag cache-busting prompts (dynamic content before static)
-- [ ] Request coalescing and micro-batching of concurrent identical requests
+- [x] Request coalescing and micro-batching of concurrent identical requests
 - [ ] Prometheus-style metrics endpoint (hit rate, TTFT, tokens saved, $ saved)
 - [ ] Config file, CLI entry point and Dockerfile
 

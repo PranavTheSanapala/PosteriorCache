@@ -1,0 +1,87 @@
+import asyncio
+
+import httpx
+from fastapi.testclient import TestClient
+
+from posteriorcache.gateway.app import create_app
+from posteriorcache.gateway.backends import MockBackend
+from posteriorcache.gateway.response_cache import ResponseCache
+
+
+def body(text="hi", temperature=0):
+    return {"model": "m", "messages": [{"role": "user", "content": text}], "temperature": temperature}
+
+
+def test_miss_then_hit():
+    backend = MockBackend(time_scale=0)
+    client = TestClient(create_app(backend))
+    r1 = client.post("/v1/chat/completions", json=body())
+    r2 = client.post("/v1/chat/completions", json=body())
+    assert r1.headers["x-posteriorcache"] == "miss"
+    assert r2.headers["x-posteriorcache"] == "hit"
+    assert r1.json() == r2.json()
+    assert backend.calls == 1
+
+
+def test_sampling_requests_bypass_cache():
+    backend = MockBackend(time_scale=0)
+    client = TestClient(create_app(backend))
+    for _ in range(2):
+        r = client.post("/v1/chat/completions", json=body(temperature=0.8))
+        assert r.headers["x-posteriorcache"] == "bypass"
+    assert backend.calls == 2
+
+
+def test_concurrent_identical_requests_are_coalesced():
+    backend = MockBackend(time_scale=0)
+    backend_delay = asyncio.Event()
+
+    original = backend.complete
+
+    async def slow_complete(b):
+        await backend_delay.wait()
+        return await original(b)
+
+    backend.complete = slow_complete
+    app = create_app(backend)
+
+    async def scenario():
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://gw") as client:
+            tasks = [
+                asyncio.create_task(client.post("/v1/chat/completions", json=body("same")))
+                for _ in range(5)
+            ]
+            await asyncio.sleep(0.05)
+            backend_delay.set()
+            return await asyncio.gather(*tasks)
+
+    responses = asyncio.run(scenario())
+    outcomes = sorted(r.headers["x-posteriorcache"] for r in responses)
+    assert outcomes == ["coalesced"] * 4 + ["miss"]
+    assert backend.calls == 1
+
+
+def test_stats_endpoint_reports_savings():
+    client = TestClient(create_app(MockBackend(time_scale=0), ResponseCache()))
+    for _ in range(3):
+        client.post("/v1/chat/completions", json=body())
+    stats = client.get("/stats").json()
+    assert stats["gateway"]["requests_hit"] == 2
+    assert stats["gateway"]["saved_tokens"] > 0
+    assert stats["cache"]["hit_rate"] > 0.6
+    assert client.get("/healthz").json() == {"status": "ok"}
+
+
+def test_category_header_drives_admission():
+    ticks = iter(range(10_000))
+    # Each cache call advances a fake clock by 1 s, so unseen keys expire fast.
+    cache = ResponseCache(admission_threshold=0.5, horizon=5, clock=lambda: next(ticks))
+    client = TestClient(create_app(MockBackend(time_scale=0), cache))
+    for i in range(30):
+        client.post(
+            "/v1/chat/completions",
+            json=body(f"job {i}"),
+            headers={"X-PosteriorCache-Category": "batch"},
+        )
+    assert cache.rejected > 0
