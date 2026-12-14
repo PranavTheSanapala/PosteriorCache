@@ -73,6 +73,27 @@ continuous+blockhash | 448.43 |         96.25 |        531.86 |         23.19 | 
 - GPU busy time drops only about 10%: at these lengths decode, not prefill,
   dominates compute, so prefix caching mainly buys latency, not throughput.
 
+### Posterior admission with one-off traffic
+
+`posteriorcache-bench --requests 2000 --rate 4 --prefixes 16 --one-off-frac 0.5 --seed 5`:
+half the requests carry a unique prompt that is never reused (think batch jobs
+with per-item prompts), mixed with chat traffic on 16 shared system prompts.
+
+```
+                  policy |  tok/s | TTFT p50 (ms) | TTFT p99 (ms) | TPOT p50 (ms) | E2E p99 (s) | cache hit % | $/1M tok | util % | busy $/1M tok
+-------------------------+--------+---------------+---------------+---------------+-------------+-------------+----------+--------+--------------
+                  static | 330.32 |    229,101.53 |    443,444.49 |         14.56 |      444.87 |        0.00 |     1.68 | 100.00 |          1.68
+              continuous | 624.40 |        186.83 |      1,205.41 |         34.43 |       23.43 |        0.00 |     0.89 | 100.00 |          0.89
+          continuous+lru | 625.11 |        161.19 |        659.87 |         28.32 |       19.61 |       11.09 |     0.89 | 100.00 |          0.89
+continuous+lru+posterior | 625.67 |        151.37 |        565.87 |         24.47 |       15.44 |       21.14 |     0.89 |  99.98 |          0.89
+```
+
+- Plain LRU caches every one-off prompt, which evicts the hot shared prefixes.
+- `PosteriorAdmissionCache` learns a Beta posterior on reuse probability per
+  traffic category and per prefix, and only admits prefixes likely to come back
+  within 30 s. Cache hits nearly double (11% to 21% of prompt tokens), p99 TTFT
+  drops 14% and p99 end-to-end latency drops 21%, with the same cache size.
+
 ## Layout
 
 | Module | What it does |
@@ -81,7 +102,7 @@ continuous+blockhash | 448.43 |         96.25 |        531.86 |         23.19 | 
 | `costmodel.py` | Prefill and decode step time, $ per GPU-hour |
 | `schedulers.py` | Static and continuous (iteration-level) batching |
 | `simulator.py` | Discrete-event engine loop |
-| `cache/` | Prefix cache policies: whole-prefix LRU, radix tree, block-hash chain (posterior-based next) |
+| `cache/` | Prefix caches (LRU, radix tree, block-hash chain) and Bayesian posterior admission |
 | `metrics.py` | TTFT, TPOT, latency percentiles, throughput, $ per 1M tokens |
 | `cli.py` | `posteriorcache-bench` comparison table |
 
