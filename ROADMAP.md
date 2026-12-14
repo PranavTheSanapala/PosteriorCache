@@ -24,7 +24,7 @@ tested commits. Check items off as they land.
 
 ## Phase 2 (week 1): Caching research (the "posterior" in PosteriorCache)
 See [docs/research-notes.md](docs/research-notes.md) for the ideas behind these.
-- [ ] Token-level workloads: real token sequences and multi-turn sessions (append-only history)
+- [x] Token-level workloads: real token sequences and multi-turn sessions (append-only history)
 - [ ] Radix-tree prefix cache with longest-prefix (partial) hits
 - [ ] Leaf-first LRU eviction that protects referenced and shared root nodes
 - [ ] Block-hash-chained cache (vLLM APC style) as a comparison index

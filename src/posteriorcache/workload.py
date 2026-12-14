@@ -20,6 +20,13 @@ class Request:
     prefix_len: int
     suffix_len: int
     output_len: int
+    #: Optional token ids. ``prompt_tokens`` has ``prompt_len`` entries and
+    #: ``output_tokens`` has ``output_len``; token-aware caches (radix tree,
+    #: block hashes) use them to find partial prefix matches.
+    prompt_tokens: tuple[int, ...] | None = field(default=None, repr=False)
+    output_tokens: tuple[int, ...] | None = field(default=None, repr=False)
+    #: Groups the turns of one multi-turn conversation.
+    session_id: int | None = None
 
     # Filled in by the simulator.
     start_time: float | None = field(default=None, compare=False)
@@ -95,4 +102,82 @@ def poisson_workload(
                 output_len=_clamped_lognormal(rng, output_mean, 0.6, 1, max_len),
             )
         )
+    return requests
+
+
+def session_workload(
+    n_sessions: int,
+    session_rate: float,
+    *,
+    turns_mean: float = 4,
+    think_time_mean: float = 8.2,
+    n_system_prompts: int = 8,
+    zipf_s: float = 1.1,
+    system_len: int = 512,
+    user_mean: float = 64,
+    output_mean: float = 128,
+    max_len: int = 2048,
+    vocab: int = 32_000,
+    seed: int = 0,
+) -> list[Request]:
+    """Generate multi-turn chat sessions with real token ids.
+
+    Each session starts with a shared system prompt (Zipf-popular across
+    sessions), then alternates user turns and model replies. Every turn's
+    prompt is the full append-only history, so a later turn shares its whole
+    earlier conversation as a prefix: the pattern radix-tree caches exploit.
+    Turn gaps default to an 8.2 s mean think time, the median intra-session gap
+    reported by Liu et al., "When Fancy Eviction Fails" (arXiv 2609.28870).
+
+    Arrivals are open-loop: a turn's arrival does not wait for the previous
+    reply to finish.
+    """
+    if n_sessions < 0:
+        raise ValueError("n_sessions must be non-negative")
+    if session_rate <= 0:
+        raise ValueError("session_rate must be positive")
+
+    rng = random.Random(seed)
+    sys_rng = random.Random(seed + 1)
+    system_prompts = [
+        tuple(sys_rng.randrange(vocab) for _ in range(system_len))
+        for _ in range(n_system_prompts)
+    ]
+    weights = [1.0 / (k ** zipf_s) for k in range(1, n_system_prompts + 1)]
+
+    requests: list[Request] = []
+    t = 0.0
+    for sid in range(n_sessions):
+        t += rng.expovariate(session_rate)
+        pid = rng.choices(range(n_system_prompts), weights=weights)[0]
+        history: tuple[int, ...] = system_prompts[pid]
+        turn_time = t
+        n_turns = max(1, int(round(rng.expovariate(1 / turns_mean))))
+        for _ in range(n_turns):
+            user = tuple(
+                rng.randrange(vocab)
+                for _ in range(_clamped_lognormal(rng, user_mean, 0.6, 1, max_len))
+            )
+            prompt = history + user
+            out_len = _clamped_lognormal(rng, output_mean, 0.6, 1, max_len)
+            output = tuple(rng.randrange(vocab) for _ in range(out_len))
+            requests.append(
+                Request(
+                    id=0,
+                    arrival_time=turn_time,
+                    prefix_id=pid,
+                    prefix_len=system_len,
+                    suffix_len=len(prompt) - system_len,
+                    output_len=out_len,
+                    prompt_tokens=prompt,
+                    output_tokens=output,
+                    session_id=sid,
+                )
+            )
+            history = prompt + output
+            turn_time += rng.expovariate(1 / think_time_mean)
+
+    requests.sort(key=lambda r: r.arrival_time)
+    for i, r in enumerate(requests):
+        r.id = i
     return requests
