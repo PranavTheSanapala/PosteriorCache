@@ -52,18 +52,25 @@ continuous+lru | 616.14 |         53.24 |        296.03 |         15.68 |       
 (about 1,300 turns), each turn's prompt is the full conversation so far.
 
 ```
-          policy |  tok/s | TTFT p50 (ms) | TTFT p99 (ms) | TPOT p50 (ms) | E2E p99 (s) | cache hit % | $/1M tok | util % | busy $/1M tok
------------------+--------+---------------+---------------+---------------+-------------+-------------+----------+--------+--------------
-          static | 243.56 |    194,240.39 |    399,001.81 |         17.13 |      402.60 |        0.00 |     2.28 |  99.89 |          2.28
-      continuous | 447.88 |     23,752.57 |     49,992.36 |        127.15 |       92.80 |        0.00 |     1.24 |  97.12 |          1.20
-  continuous+lru | 447.99 |        251.72 |      5,365.01 |         53.81 |       35.00 |       39.32 |     1.24 |  88.36 |          1.10
-continuous+radix | 448.43 |         95.95 |        575.97 |         23.80 |       16.04 |       64.07 |     1.24 |  87.69 |          1.09
+              policy |  tok/s | TTFT p50 (ms) | TTFT p99 (ms) | TPOT p50 (ms) | E2E p99 (s) | cache hit % | $/1M tok | util % | busy $/1M tok
+---------------------+--------+---------------+---------------+---------------+-------------+-------------+----------+--------+--------------
+              static | 243.56 |    194,240.39 |    399,001.81 |         17.13 |      402.60 |        0.00 |     2.28 |  99.89 |          2.28
+          continuous | 447.88 |     23,752.57 |     49,992.36 |        127.15 |       92.80 |        0.00 |     1.24 |  97.12 |          1.20
+      continuous+lru | 447.99 |        251.72 |      5,365.01 |         53.81 |       35.00 |       39.32 |     1.24 |  88.36 |          1.10
+    continuous+radix | 448.43 |         95.95 |        575.97 |         23.80 |       16.04 |       64.07 |     1.24 |  87.69 |          1.09
+continuous+blockhash | 448.43 |         96.25 |        531.86 |         23.19 |       15.77 |       64.50 |     1.24 |  87.68 |          1.09
 ```
 
 - A whole-prefix LRU cache only reuses the system prompt. The radix-tree cache
   also reuses each session's earlier turns: cache hits rise from 39% to 64% of
   prompt tokens, p99 TTFT falls 9x (5.4 s to 0.58 s) and p99 end-to-end latency
   falls 2.2x with the same GPU.
+- The vLLM-style block-hash cache (16-token blocks) matches the radix tree on
+  hit rate and is slightly better on p99 TTFT, even with 256-token blocks. The
+  radix tree evicts a whole leaf (often an entire conversation branch) at once,
+  while blocks are evicted tail-first one at a time. That supports the
+  partial-node eviction idea in [research notes](docs/research-notes.md) and is
+  the next thing to try in `RadixCache`.
 - GPU busy time drops only about 10%: at these lengths decode, not prefill,
   dominates compute, so prefix caching mainly buys latency, not throughput.
 
@@ -75,7 +82,7 @@ continuous+radix | 448.43 |         95.95 |        575.97 |         23.80 |     
 | `costmodel.py` | Prefill and decode step time, $ per GPU-hour |
 | `schedulers.py` | Static and continuous (iteration-level) batching |
 | `simulator.py` | Discrete-event engine loop |
-| `cache/` | Prefix cache policies: whole-prefix LRU, radix tree (posterior-based next) |
+| `cache/` | Prefix cache policies: whole-prefix LRU, radix tree, block-hash chain (posterior-based next) |
 | `metrics.py` | TTFT, TPOT, latency percentiles, throughput, $ per 1M tokens |
 | `cli.py` | `posteriorcache-bench` comparison table |
 

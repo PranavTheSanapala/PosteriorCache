@@ -5,7 +5,7 @@ from __future__ import annotations
 import argparse
 from typing import Callable
 
-from .cache import LRUPrefixCache, RadixCache
+from .cache import BlockHashCache, LRUPrefixCache, RadixCache
 from .costmodel import CostModel
 from .metrics import Summary, summarize
 from .schedulers import ContinuousBatcher, StaticBatcher
@@ -32,6 +32,10 @@ def token_policies(args: argparse.Namespace) -> dict[str, Policy]:
         "continuous+radix": lambda: (
             ContinuousBatcher(args.max_batch),
             RadixCache(args.radix_tokens),
+        ),
+        "continuous+blockhash": lambda: (
+            ContinuousBatcher(args.max_batch),
+            BlockHashCache(args.radix_tokens, args.block_size),
         ),
     }
 
@@ -94,7 +98,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--max-batch", type=int, default=64)
     p.add_argument("--static-batch", type=int, default=16)
     p.add_argument("--cache-tokens", type=int, default=4096, help="LRU prefix cache capacity")
-    p.add_argument("--radix-tokens", type=int, default=16384, help="radix cache capacity")
+    p.add_argument(
+        "--radix-tokens", type=int, default=16384, help="radix / block-hash cache capacity"
+    )
+    p.add_argument("--block-size", type=int, default=16, help="block-hash cache block size")
     p.add_argument("--gpu-price", type=float, default=2.0, help="$ per GPU-hour")
     p.add_argument("--seed", type=int, default=0)
     return p
