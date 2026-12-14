@@ -58,3 +58,27 @@ def test_static_batcher_waits_for_batch_to_drain():
     sched = StaticBatcher(max_batch=3)
     assert len(sched.admit(q, [])) == 3
     assert sched.admit(q, [Request(9, 0.0, 0, 1, 0, 1)]) == []
+
+
+class _RecordingCache:
+    def __init__(self, cached):
+        self.cached, self.inserted, self.released = cached, [], []
+
+    def lookup(self, request, now):
+        return self.cached
+
+    def insert(self, request, now):
+        self.inserted.append(request.id)
+
+    def release(self, request, now):
+        assert request.finish_time == now
+        self.released.append(request.id)
+
+
+def test_cache_hits_beyond_prefix_and_release_hook():
+    reqs = [Request(i, 0.1 * i, 0, 10, 40, 3) for i in range(5)]
+    cache = _RecordingCache(cached=10_000)
+    out = simulate(reqs, ContinuousBatcher(), CostModel(), cache)
+    # Capped at prompt_len - 1: one token is always recomputed.
+    assert all(r.cached_tokens == 49 for r in out)
+    assert sorted(cache.inserted) == sorted(cache.released) == list(range(5))

@@ -55,6 +55,6 @@ def test_prefix_cache_cuts_ttft_and_cost():
     cm = CostModel()
     base = summarize(simulate(reqs, ContinuousBatcher(32), cm), cm)
     cached = summarize(simulate(reqs, ContinuousBatcher(32), cm, LRUPrefixCache(8 * 1024)), cm)
-    assert cached.prefix_hit_rate > 0.9
+    assert cached.cache_hit_rate > 0.8
     assert cached.ttft_p50_s < base.ttft_p50_s
     assert cached.dollars_per_million_tokens <= base.dollars_per_million_tokens

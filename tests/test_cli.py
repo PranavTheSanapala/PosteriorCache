@@ -5,7 +5,7 @@ def test_run_returns_all_policies():
     args = build_parser().parse_args(["--requests", "100", "--rate", "4"])
     results = run(args)
     assert set(results) == {"static", "continuous", "continuous+lru"}
-    assert results["continuous+lru"].prefix_hit_rate > 0
+    assert results["continuous+lru"].cache_hit_rate > 0
 
 
 def test_main_prints_table(capsys):

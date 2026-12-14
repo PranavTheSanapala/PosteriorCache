@@ -53,7 +53,7 @@ def test_summarize():
     assert s.throughput_tok_s == pytest.approx(10.0)
     assert s.ttft_p50_s == pytest.approx(0.35)
     assert s.tpot_p50_s == pytest.approx(0.1)
-    assert s.prefix_hit_rate == pytest.approx(0.5)
+    assert s.cache_hit_rate == pytest.approx(100 / 220)
     assert s.dollars_per_million_tokens == pytest.approx(2.0 / 20 * 1e6)
 
 

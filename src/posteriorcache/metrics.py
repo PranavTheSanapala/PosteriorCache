@@ -34,7 +34,7 @@ class Summary:
     tpot_p50_s: float
     e2e_p50_s: float
     e2e_p99_s: float
-    prefix_hit_rate: float
+    cache_hit_rate: float
     dollars_per_million_tokens: float
 
     def as_row(self) -> dict[str, float]:
@@ -44,7 +44,7 @@ class Summary:
             "TTFT p99 (ms)": self.ttft_p99_s * 1000,
             "TPOT p50 (ms)": self.tpot_p50_s * 1000,
             "E2E p99 (s)": self.e2e_p99_s,
-            "prefix hit %": self.prefix_hit_rate * 100,
+            "cache hit %": self.cache_hit_rate * 100,
             "$/1M tok": self.dollars_per_million_tokens,
         }
 
@@ -66,7 +66,7 @@ def summarize(requests: Sequence[Request], cost: CostModel) -> Summary:
         for r in done
         if r.output_len > 1
     ]
-    prefix_tokens = sum(r.prefix_len for r in done)
+    prompt_tokens = sum(r.prompt_len for r in done)
     cached = sum(r.cached_tokens for r in done)
 
     return Summary(
@@ -78,6 +78,6 @@ def summarize(requests: Sequence[Request], cost: CostModel) -> Summary:
         tpot_p50_s=percentile(tpot, 50),
         e2e_p50_s=percentile(e2e, 50),
         e2e_p99_s=percentile(e2e, 99),
-        prefix_hit_rate=cached / prefix_tokens if prefix_tokens else 0.0,
+        cache_hit_rate=cached / prompt_tokens if prompt_tokens else 0.0,
         dollars_per_million_tokens=cost.dollars(makespan) / out_tokens * 1e6,
     )

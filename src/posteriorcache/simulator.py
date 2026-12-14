@@ -21,6 +21,13 @@ class PrefixCache(Protocol):
         ...
 
 
+def _release(cache: PrefixCache | None, request: Request, now: float) -> None:
+    """Tell a cache that supports it that ``request`` finished decoding."""
+    release = getattr(cache, "release", None)
+    if release is not None:
+        release(request, now)
+
+
 def simulate(
     requests: Sequence[Request],
     scheduler: Scheduler,
@@ -54,7 +61,10 @@ def simulate(
         prefill_tokens = 0
         for r in admitted:
             r.start_time = t
-            r.cached_tokens = min(cache.lookup(r, t), r.prefix_len) if cache is not None else 0
+            # At least one prompt token must be computed to produce logits.
+            r.cached_tokens = (
+                min(cache.lookup(r, t), r.prompt_len - 1) if cache is not None else 0
+            )
             prefill_tokens += r.prompt_len - r.cached_tokens
 
         decoding = [r for r in running if not r.done]
@@ -69,13 +79,15 @@ def simulate(
             r.generated += 1
             if r.done:
                 r.finish_time = t
+                _release(cache, r, t)
         for r in admitted:
             r.generated = 1
             r.first_token_time = t
-            if r.done:
-                r.finish_time = t
             if cache is not None:
                 cache.insert(r, t)
+            if r.done:
+                r.finish_time = t
+                _release(cache, r, t)
 
         running = running + admitted
         if scheduler.pads_batch:
