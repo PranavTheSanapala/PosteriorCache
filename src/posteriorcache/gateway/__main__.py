@@ -8,6 +8,7 @@ import os
 from .app import create_app
 from .backends import MockBackend, OpenAICompatibleBackend
 from .response_cache import ResponseCache
+from .semantic import SemanticCache
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -28,6 +29,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="enable posterior admission: min reuse probability to cache a response",
     )
     p.add_argument("--reuse-horizon", type=float, default=300.0)
+    p.add_argument(
+        "--semantic-threshold",
+        type=float,
+        default=None,
+        help="enable the semantic cache: min cosine similarity for a near-duplicate hit",
+    )
     p.add_argument("--mock-time-scale", type=float, default=1.0)
     return p
 
@@ -43,7 +50,12 @@ def build_app(args: argparse.Namespace):
         admission_threshold=args.admission_threshold,
         horizon=args.reuse_horizon,
     )
-    return create_app(backend, cache)
+    semantic = (
+        SemanticCache(threshold=args.semantic_threshold)
+        if args.semantic_threshold is not None
+        else None
+    )
+    return create_app(backend, cache, semantic)
 
 
 def main(argv: list[str] | None = None) -> None:

@@ -50,7 +50,7 @@ See [docs/research-notes.md](docs/research-notes.md) for the ideas behind these.
 - [x] Async OpenAI-compatible `/v1/chat/completions` gateway (FastAPI) in front of any backend
 - [x] Mock backend with the cost model's latency, for tests and demos
 - [x] Exact prefix / response cache in the gateway with the posterior admission policy
-- [ ] Semantic cache: embedding similarity lookup for near-duplicate prompts
+- [x] Semantic cache: embedding similarity lookup for near-duplicate prompts
 - [ ] Prompt-layout linter: flag cache-busting prompts (dynamic content before static)
 - [x] Request coalescing and micro-batching of concurrent identical requests
 - [x] Prometheus-style metrics endpoint (outcomes, backend time, tokens saved)

@@ -27,10 +27,12 @@ front of vLLM, SGLang or any OpenAI-style API. Point your client's base URL at
 it and it:
 
 - answers repeated deterministic requests (temperature 0) from cache,
+- answers near-duplicate prompts ("how do i reset my pasword") from a semantic
+  cache when enabled with `--semantic-threshold 0.9`,
 - coalesces identical requests that arrive while one is already in flight,
 - uses the Bayesian admission policy (optional) so one-off traffic does not
   flush hot entries; tag traffic with an `X-PosteriorCache-Category` header,
-- tags every response `X-PosteriorCache: hit | miss | coalesced | bypass`, and
+- tags every response `X-PosteriorCache: hit | semantic | miss | coalesced | bypass`, and
   exposes `/stats` (JSON) and `/metrics` (Prometheus).
 
 ```bash

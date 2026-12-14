@@ -104,3 +104,24 @@ def test_prometheus_metrics():
     assert 'posteriorcache_requests_total{outcome="hit"} 1' in text
     assert "posteriorcache_backend_calls_total 1" in text
     assert "# TYPE posteriorcache_saved_tokens_total counter" in text
+
+
+def test_semantic_cache_serves_rewordings():
+    from posteriorcache.gateway.semantic import SemanticCache
+
+    backend = MockBackend(time_scale=0)
+    client = TestClient(create_app(backend, semantic=SemanticCache(threshold=0.85)))
+    r1 = client.post("/v1/chat/completions", json=body("How do I reset my password?"))
+    r2 = client.post("/v1/chat/completions", json=body("how do i reset my password"))
+    r3 = client.post("/v1/chat/completions", json=body("What is the capital of France?"))
+    assert [r.headers["x-posteriorcache"] for r in (r1, r2, r3)] == ["miss", "semantic", "miss"]
+    assert r2.json() == r1.json()
+    assert backend.calls == 2
+
+
+def test_gateway_cli_semantic_flag():
+    from posteriorcache.gateway.__main__ import build_app, build_parser
+
+    app = build_app(build_parser().parse_args(["--semantic-threshold", "0.9"]))
+    assert app.state.semantic.threshold == 0.9
+    assert build_app(build_parser().parse_args([])).state.semantic is None

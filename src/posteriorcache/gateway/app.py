@@ -9,8 +9,9 @@ Request path:
 4. The response is offered to the cache, whose posterior admission policy
    decides whether it is worth keeping.
 
-Every response carries an ``X-PosteriorCache`` header: hit, miss, coalesced or
-bypass.
+Optionally, a semantic cache answers near-duplicate prompts after an exact
+miss. Every response carries an ``X-PosteriorCache`` header: hit, semantic,
+miss, coalesced or bypass.
 """
 
 from __future__ import annotations
@@ -24,6 +25,7 @@ from fastapi.responses import JSONResponse, PlainTextResponse
 
 from .backends import Backend, ChatResponse
 from .response_cache import ResponseCache, is_cacheable, request_key
+from .semantic import SemanticCache
 
 CATEGORY_HEADER = "x-posteriorcache-category"
 
@@ -31,7 +33,7 @@ CATEGORY_HEADER = "x-posteriorcache-category"
 class GatewayMetrics:
     def __init__(self) -> None:
         self.requests = 0
-        self.by_outcome = {"hit": 0, "miss": 0, "coalesced": 0, "bypass": 0}
+        self.by_outcome = {"hit": 0, "semantic": 0, "miss": 0, "coalesced": 0, "bypass": 0}
         self.backend_calls = 0
         self.backend_seconds = 0.0
         self.saved_tokens = 0
@@ -46,12 +48,17 @@ class GatewayMetrics:
         }
 
 
-def create_app(backend: Backend, cache: ResponseCache | None = None) -> FastAPI:
+def create_app(
+    backend: Backend,
+    cache: ResponseCache | None = None,
+    semantic: SemanticCache | None = None,
+) -> FastAPI:
     app = FastAPI(title="PosteriorCache gateway")
     cache = cache if cache is not None else ResponseCache()
     metrics = GatewayMetrics()
     inflight: dict[str, asyncio.Future[ChatResponse]] = {}
     app.state.cache, app.state.metrics, app.state.backend = cache, metrics, backend
+    app.state.semantic = semantic
 
     async def call_backend(body: dict) -> ChatResponse:
         start = time.perf_counter()
@@ -63,7 +70,7 @@ def create_app(backend: Backend, cache: ResponseCache | None = None) -> FastAPI:
 
     def reply(response: ChatResponse, outcome: str) -> JSONResponse:
         metrics.by_outcome[outcome] += 1
-        if outcome in ("hit", "coalesced"):
+        if outcome in ("hit", "semantic", "coalesced"):
             metrics.saved_tokens += response.get("usage", {}).get("total_tokens", 0)
         return JSONResponse(response, headers={"X-PosteriorCache": outcome})
 
@@ -79,6 +86,10 @@ def create_app(backend: Backend, cache: ResponseCache | None = None) -> FastAPI:
         cached = cache.get(key, category)
         if cached is not None:
             return reply(cached, "hit")
+        if semantic is not None:
+            near = semantic.get(body)
+            if near is not None:
+                return reply(near[0], "semantic")
 
         pending = inflight.get(key)
         if pending is not None:
@@ -96,6 +107,8 @@ def create_app(backend: Backend, cache: ResponseCache | None = None) -> FastAPI:
             inflight.pop(key, None)
         future.set_result(response)
         cache.put(key, response, category)
+        if semantic is not None:
+            semantic.put(body, response)
         return reply(response, "miss")
 
     @app.get("/metrics", response_class=PlainTextResponse)
