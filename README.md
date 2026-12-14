@@ -215,6 +215,23 @@ requests of the longest pause between two output tokens.
   the 19x smaller stall with a median TTFT of 64 ms. Long documents absorb the
   delay instead, which is where it hurts least.
 
+### Noisy neighbours: tenant-fair caching
+
+A quiet tenant (1 req/s on 2 hot 1K-token system prompts) shares a 4K-token
+prefix cache with a noisy tenant sending 3 req/s of one-off prompts
+(`tests/test_tenant_cache.py`).
+
+| cache | quiet tenant hit % | quiet TTFT p50 | quiet TTFT p99 |
+|---|---|---|---|
+| shared LRU | 40.1% | 148 ms | 577 ms |
+| `TenantFairCache` | 86.5% | 49 ms | 419 ms |
+
+With one shared LRU the noisy tenant's flood evicts the quiet tenant's prompts,
+so the quiet tenant pays for someone else's traffic. Giving each tenant a fair
+share and charging evictions to whoever is over it (PrefixShield's
+admission-responsibility idea) restores the quiet tenant's hit rate, while
+spare capacity stays usable when only one tenant is active.
+
 ## Layout
 
 | Module | What it does |
@@ -223,7 +240,7 @@ requests of the longest pause between two output tokens.
 | `costmodel.py` | Prefill and decode step time, $ per GPU-hour |
 | `schedulers.py` | Static, continuous, chunked-prefill and longest-prefix-match batching |
 | `simulator.py` | Discrete-event engine loop |
-| `cache/` | Prefix caches (LRU, radix tree, block-hash chain) and Bayesian posterior admission |
+| `cache/` | Prefix caches (LRU, LFU, radix tree, block-hash chain, tenant-fair) and Bayesian posterior admission |
 | `metrics.py` | TTFT, TPOT, latency percentiles, throughput, $ per 1M tokens |
 | `cli.py` | `posteriorcache-bench` comparison table |
 | `gateway/` | FastAPI gateway: backends, response cache, coalescing, metrics |
