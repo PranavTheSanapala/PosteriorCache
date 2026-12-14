@@ -234,6 +234,29 @@ share and charging evictions to whoever is over it (PrefixShield's
 admission-responsibility idea) restores the quiet tenant's hit rate, while
 spare capacity stays usable when only one tenant is active.
 
+### Replaying a real production trace
+
+`python benchmarks/bailian_replay.py --requests 3000 --time-scale 3`: the first
+3,000 requests of Alibaba's anonymised Qwen Bailian chat trace (traceA, from
+the USENIX ATC '25 "KVCache Cache in the Wild" release), slowed 3x to fit one
+simulated replica, with a 200K-token prefix cache.
+
+| policy | cache hit % | TTFT p50 (ms) | TTFT p99 (ms) | E2E p99 (s) | GPU busy (s) |
+|---|---|---|---|---|---|
+| continuous, no cache | 0.0 | 161 | 2,267 | 52.8 | 2,524 |
+| continuous + radix | 20.3 | 98 | 2,117 | 44.4 | 2,517 |
+| continuous + block-hash | 20.3 | 99 | 2,118 | 44.4 | 2,517 |
+| LPM + radix | 20.4 | 97 | 2,141 | 44.4 | 2,517 |
+
+- Real chat traffic reuses far less than the synthetic workloads: a 200K-token
+  cache serves 20% of prompt tokens, and a 1M-token cache 40% (TTFT p50 161 ms
+  to 72 ms, E2E p99 52.8 s to 36.7 s).
+- Radix tree and block-hash caches are indistinguishable here, because the
+  trace's prefix sharing happens on 16-token block boundaries.
+- GPU busy time barely moves: in this trace outputs average ~400 tokens, so
+  decode dominates and prefix caching buys latency, not GPU hours. The
+  bigger cost lever for this workload is batching and decode efficiency.
+
 ## Layout
 
 | Module | What it does |
@@ -245,6 +268,7 @@ spare capacity stays usable when only one tenant is active.
 | `cache/` | Prefix caches (LRU, LFU, radix tree, block-hash chain, tenant-fair) and Bayesian posterior admission |
 | `metrics.py` | TTFT, TPOT, latency percentiles, throughput, $ per 1M tokens |
 | `cli.py` | `posteriorcache-bench` comparison table |
+| `traces.py` | Loader for the Qwen Bailian production traces |
 | `gateway/` | FastAPI gateway: backends, response cache, coalescing, metrics |
 
 ## Status

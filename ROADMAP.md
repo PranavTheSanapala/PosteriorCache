@@ -60,7 +60,8 @@ See [docs/research-notes.md](docs/research-notes.md) for the ideas behind these.
 - [x] Config file for gateway settings
 
 ## Phase 5 (week 4): Real-world grounding and release
-- [ ] Replay the Qwen Bailian production trace (alibaba-edu/qwen-bailian-usagetraces-anon) through the simulator
+- [x] Replay the Qwen Bailian production trace (alibaba-edu/qwen-bailian-usagetraces-anon) through the simulator
+- [ ] Posterior admission and tenant fairness on the Bailian trace (per-type categories)
 - [ ] `vllm bench` calibration script that fits CostModel constants on real hardware
 - [ ] Optional adapter to benchmark a live OpenAI-compatible endpoint
 - [ ] Plots and a results report in docs/
