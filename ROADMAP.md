@@ -37,7 +37,7 @@ See [docs/research-notes.md](docs/research-notes.md) for the ideas behind these.
 
 ## Phase 3 (week 2): Scheduling, memory and latency SLOs
 - [x] Longest-prefix-match scheduling with an aging bound against starvation
-- [ ] Paged KV block manager with memory capacity limits and preemption
+- [x] Paged KV block manager with memory capacity limits and preemption
 - [ ] Multi-tenant admission debt (PrefixShield-style) to protect warm tenants
 - [ ] Two-tier memory (HBM + DRAM offload) with block- vs. session-level eviction
 - [ ] Chunked prefill to protect decode latency

@@ -29,6 +29,8 @@ class EngineStats:
     busy_s: float = 0.0
     iterations: int = 0
     prefill_tokens: int = 0
+    preemptions: int = 0
+    peak_kv_tokens: int = 0
 
 
 def _release(cache: PrefixCache | None, request: Request, now: float) -> None:
@@ -44,13 +46,28 @@ def simulate(
     cost: CostModel | None = None,
     cache: PrefixCache | None = None,
     stats: EngineStats | None = None,
+    kv_capacity_tokens: int | None = None,
+    block_size: int = 16,
 ) -> list[Request]:
     """Run the workload through one engine replica and return completed copies.
 
     Each loop iteration models one forward pass: newly admitted requests are
     prefilled (minus any cached prefix tokens) and emit their first token,
     while already-running requests each decode one token.
+
+    With ``kv_capacity_tokens`` set, running requests' KV cache must fit in
+    GPU memory, allocated in ``block_size``-token pages (PagedAttention).
+    Requests that do not fit wait in the queue; when decoding growth overflows
+    memory, the most recently admitted requests are preempted and later
+    recomputed from scratch (vLLM's recompute mode). Prefix-cache capacity is
+    modelled as a separate pool.
     """
+    if kv_capacity_tokens is not None and kv_capacity_tokens < block_size:
+        raise ValueError("kv_capacity_tokens must hold at least one block")
+
+    def blocks(r: Request, extra: int) -> int:
+        return -(-(r.prompt_len + r.generated + extra) // block_size)
+
     cost = cost or CostModel()
     reqs = sorted((copy.copy(r) for r in requests), key=lambda r: r.arrival_time)
 
@@ -70,17 +87,54 @@ def simulate(
 
         if hasattr(scheduler, "now"):
             scheduler.now = t  # time-aware schedulers (e.g. starvation bounds)
+        if kv_capacity_tokens is not None:
+            capacity = kv_capacity_tokens // block_size
+            # Every running request grows by one token this step; preempt the
+            # newest arrivals in the batch until the rest fit.
+            used = sum(blocks(r, 1) for r in running if not r.done)
+            while used > capacity and len(running) > 1:
+                victim = running.pop()
+                if victim.done:
+                    continue
+                used -= blocks(victim, 1)
+                victim.preemptions += 1
+                queue.appendleft(victim)
+                if stats is not None:
+                    stats.preemptions += 1
+
         admitted = scheduler.admit(queue, running)
+
+        if kv_capacity_tokens is not None:
+            fits: list[Request] = []
+            for k, r in enumerate(admitted):
+                need = blocks(r, 1)
+                if used + need > capacity:
+                    if not running and not fits:
+                        raise ValueError(f"request {r.id} needs more KV memory than exists")
+                    for back in reversed(admitted[k:]):
+                        queue.appendleft(back)
+                    break
+                used += need
+                fits.append(r)
+            admitted = fits
+            if stats is not None:
+                stats.peak_kv_tokens = max(stats.peak_kv_tokens, used * block_size)
+
         prefill_tokens = 0
         pairs = 0
+        resumed = set()
         for r in admitted:
-            r.start_time = t
+            if r.start_time is None:
+                r.start_time = t
+            if r.generated:
+                resumed.add(r.id)  # preempted earlier: recompute prompt + output so far
             # At least one prompt token must be computed to produce logits.
             r.cached_tokens = (
                 min(cache.lookup(r, t), r.prompt_len - 1) if cache is not None else 0
             )
-            prefill_tokens += r.prompt_len - r.cached_tokens
-            pairs += attn_pairs(r.cached_tokens, r.prompt_len)
+            context = r.prompt_len + r.generated
+            prefill_tokens += context - r.cached_tokens
+            pairs += attn_pairs(r.cached_tokens, context)
 
         decoding = [r for r in running if not r.done]
         batch = len(running) if scheduler.pads_batch else len(decoding)
@@ -100,10 +154,11 @@ def simulate(
                 r.finish_time = t
                 _release(cache, r, t)
         for r in admitted:
-            r.generated = 1
-            r.first_token_time = t
-            if cache is not None:
-                cache.insert(r, t)
+            r.generated += 1
+            if r.id not in resumed:
+                r.first_token_time = t
+                if cache is not None:
+                    cache.insert(r, t)
             if r.done:
                 r.finish_time = t
                 _release(cache, r, t)
