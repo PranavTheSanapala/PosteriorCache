@@ -18,9 +18,9 @@ class CostModel:
     prefill_s_per_token: float = 0.0001
     # Decode is memory bound: a step reads the weights once (fixed cost) plus
     # each sequence's KV cache.
-    decode_base_s: float = 0.015
-    decode_s_per_seq: float = 0.0002
-    decode_s_per_kv_token: float = 0.0000005
+    decode_base_s: float = 0.008  # ~14 GB of fp16 weights at ~2 TB/s
+    decode_s_per_seq: float = 0.0001
+    decode_s_per_kv_token: float = 0.00000025  # ~0.5 MB of KV per token
     gpu_dollars_per_hour: float = 2.0
 
     def prefill_time(self, tokens: int) -> float:
