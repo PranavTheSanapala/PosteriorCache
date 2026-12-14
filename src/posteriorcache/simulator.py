@@ -68,6 +68,8 @@ def simulate(
             t = reqs[i].arrival_time
             continue
 
+        if hasattr(scheduler, "now"):
+            scheduler.now = t  # time-aware schedulers (e.g. starvation bounds)
         admitted = scheduler.admit(queue, running)
         prefill_tokens = 0
         pairs = 0

@@ -36,7 +36,7 @@ See [docs/research-notes.md](docs/research-notes.md) for the ideas behind these.
 - [ ] Repeat the policy sweep on multi-turn sessions (token-level LFU and posterior keys)
 
 ## Phase 3 (week 2): Scheduling, memory and latency SLOs
-- [ ] Longest-prefix-match scheduling with an aging bound against starvation
+- [x] Longest-prefix-match scheduling with an aging bound against starvation
 - [ ] Paged KV block manager with memory capacity limits and preemption
 - [ ] Multi-tenant admission debt (PrefixShield-style) to protect warm tenants
 - [ ] Two-tier memory (HBM + DRAM offload) with block- vs. session-level eviction

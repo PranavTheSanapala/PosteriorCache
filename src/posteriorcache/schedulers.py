@@ -60,3 +60,50 @@ class ContinuousBatcher:
             budget -= nxt.prompt_len
             admitted.append(queue.popleft())
         return admitted
+
+
+def cached_prefix_len(cache, request: Request) -> int:
+    """Tokens of ``request`` the cache holds, without touching cache state."""
+    if cache is None:
+        return 0
+    match = getattr(cache, "match_prefix", None)
+    if match is not None and request.prompt_tokens is not None:
+        return match(request.prompt_tokens)
+    inner = getattr(cache, "inner", None)  # admission wrappers
+    if inner is not None:
+        return cached_prefix_len(inner, request)
+    try:
+        return request.prefix_len if request.prefix_id in cache else 0
+    except TypeError:
+        return 0
+
+
+class LongestPrefixBatcher(ContinuousBatcher):
+    """Continuous batching that admits requests with the longest cached prefix first.
+
+    FCFS interleaves unrelated prompts, so a prefix can be evicted just before
+    the next request that needs it is admitted. Admitting cache hits first
+    (SGLang's longest-prefix-match policy) serves them while they are still
+    resident. A request that has waited longer than ``max_wait_s`` jumps the
+    line, bounding the starvation of cold prompts.
+    """
+
+    def __init__(
+        self, cache, max_batch: int = 64, max_prefill_tokens: int = 4096, max_wait_s: float = 2.0
+    ):
+        super().__init__(max_batch, max_prefill_tokens)
+        self.cache = cache
+        self.max_wait_s = max_wait_s
+        self.now = 0.0
+
+    def admit(self, queue, running):
+        if len(queue) > 1:
+            def priority(r: Request):
+                if self.now - r.arrival_time > self.max_wait_s:
+                    return (0, 0, r.arrival_time)  # starving: strict FCFS
+                return (1, -cached_prefix_len(self.cache, r), r.arrival_time)
+
+            ordered = sorted(queue, key=priority)
+            queue.clear()
+            queue.extend(ordered)
+        return super().admit(queue, running)
