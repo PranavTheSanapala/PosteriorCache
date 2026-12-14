@@ -6,6 +6,7 @@ from .lru import LRUPrefixCache
 from .posterior import PosteriorAdmissionCache, ReuseModel
 from .radix import RadixCache
 from .tenant import TenantFairCache
+from .tiered import TwoTierCache
 
 __all__ = [
     "BlockHashCache",
@@ -15,4 +16,5 @@ __all__ = [
     "RadixCache",
     "ReuseModel",
     "TenantFairCache",
+    "TwoTierCache",
 ]

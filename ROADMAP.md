@@ -39,7 +39,7 @@ See [docs/research-notes.md](docs/research-notes.md) for the ideas behind these.
 - [x] Longest-prefix-match scheduling with an aging bound against starvation
 - [x] Paged KV block manager with memory capacity limits and preemption
 - [x] Multi-tenant fairness (PrefixShield-style responsibility) to protect warm tenants
-- [ ] Two-tier memory (HBM + DRAM offload) with block- vs. session-level eviction
+- [x] Two-tier memory (HBM + DRAM offload) with write-through and PCIe load cost
 - [x] Chunked prefill to protect decode latency
 - [x] Short-prompt-first chunk ordering to recover TTFT under chunked prefill
 - [ ] Shortest-job-first and SLO-aware schedulers

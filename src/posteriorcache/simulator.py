@@ -128,6 +128,7 @@ def simulate(
 
         prefill_tokens = 0
         pairs = 0
+        load_s = 0.0
         resumed = set()
         for r in admitted:
             if r.start_time is None:
@@ -138,6 +139,9 @@ def simulate(
             r.cached_tokens = (
                 min(cache.lookup(r, t), r.prompt_len - 1) if cache is not None else 0
             )
+            load = getattr(cache, "load_seconds", None)
+            if load is not None:
+                load_s += load(r)  # e.g. copying KV back from a CPU tier
             context = r.prompt_len + r.generated
             if chunk_tokens:
                 progress[r.id] = r.cached_tokens
@@ -174,7 +178,7 @@ def simulate(
         decoding = [r for r in running if not r.done]
         batch = len(running) if scheduler.pads_batch else len(decoding)
         kv_tokens = sum(r.prompt_len + r.generated for r in running)
-        dt = cost.iteration_time(prefill_tokens, batch, kv_tokens, pairs)
+        dt = cost.iteration_time(prefill_tokens, batch, kv_tokens, pairs) + load_s
         if dt <= 0:
             raise RuntimeError("engine made no progress; scheduler admitted nothing")
         t += dt
