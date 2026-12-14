@@ -5,8 +5,8 @@ Each item is meant to be one small, tested commit. Check items off as they land.
 ## Phase 1: Simulator foundations
 - [x] Project scaffold: packaging, CI, roadmap
 - [x] Synthetic workload generator (Poisson arrivals, shared system prompts)
-- [ ] GPU cost model (prefill / decode step time, $ per GPU-hour)
-- [ ] Metrics: TTFT, TPOT, end-to-end latency percentiles, throughput, $ per 1M tokens
+- [x] GPU cost model (prefill / decode step time, $ per GPU-hour)
+- [x] Metrics: TTFT, TPOT, end-to-end latency percentiles, throughput, $ per 1M tokens
 - [ ] Discrete-event serving simulator
 - [ ] Static batching vs. continuous (iteration-level) batching
 - [ ] LRU prefix cache that skips prefill for shared prompt prefixes
