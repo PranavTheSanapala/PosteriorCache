@@ -123,6 +123,24 @@ continuous+lru+posterior | 467.52 |    110,501.21 |    233,759.93 |         67.0
   and on chat sessions it is neutral, because turns of one session arrive
   seconds apart and rarely sit in the queue together.
 
+### GPU memory pressure
+
+`posteriorcache-bench --requests 1500 --rate 4 --kv-capacity N --seed 3`, where N
+is GPU KV memory in tokens (paged in 16-token blocks, recompute preemption):
+
+| KV memory (tokens) | continuous: TTFT p50 / p99 | lpm+lru: TTFT p50 / p99 |
+|---|---|---|
+| 200,000 | 189 ms / 780 ms | 51 ms / 335 ms |
+| 50,000 | 239 ms / 2,619 ms | 51 ms / 335 ms |
+| 25,000 | 13,745 ms / 28,041 ms | 53 ms / 474 ms |
+
+Without a prefix cache, every request recomputes its prompt and holds the
+engine longer, so a smaller memory budget forces queueing and preemption and
+TTFT collapses. With prefix caching, requests finish fast enough that the same
+memory is never the bottleneck. In this model the prefix cache is a separate
+memory pool; sharing one pool between cached prefixes and running requests is
+a follow-up.
+
 ## Layout
 
 | Module | What it does |
