@@ -51,6 +51,14 @@ changes recompute cost. The reported gains likely need larger models, much
 longer contexts, or a cost model that includes FlashAttention's real scaling;
 revisit after calibrating the cost model against vLLM.
 
+### Our result: posterior admission on real traffic (Dec 14)
+On 3,000 requests of the Bailian traceA, a radix cache (200K tokens) that
+admits a prompt only when the Beta posterior says its session is likely to
+continue within 300 s (category prior per request type) gets 25.0% token hits
+vs. 20.3% for admit-everything, inserting 42% of prompts. This is consistent
+with the trace paper's observation that reuse is concentrated in a minority of
+multi-turn sessions, and it is the project's main positive result so far.
+
 ## Multi-tenant fairness
 - **Admission debt (PrefixShield).** One tenant flooding new prefixes evicts
   another tenant's warm cache. Meter newly materialized blocks into a per-tenant
