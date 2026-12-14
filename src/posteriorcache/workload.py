@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import random
 from dataclasses import dataclass, field
 
@@ -30,6 +31,8 @@ class Request:
     #: Traffic class (e.g. "chat", "batch-api"); reuse behaviour differs by
     #: class, which workload-aware cache policies learn.
     category: str = "default"
+    #: Customer / API key the request belongs to, for multi-tenant fairness.
+    tenant: str = "default"
 
     # Filled in by the simulator.
     start_time: float | None = field(default=None, compare=False)
@@ -204,3 +207,26 @@ def session_workload(
     for i, r in enumerate(requests):
         r.id = i
     return requests
+
+
+def merge_tenants(workloads: dict[str, list[Request]]) -> list[Request]:
+    """Label each workload with its tenant and interleave them by arrival time.
+
+    Prefix ids are offset per tenant so tenants never share a prefix (as with
+    per-customer system prompts).
+    """
+    merged: list[Request] = []
+    offset = 0
+    for tenant, reqs in workloads.items():
+        top = 0
+        for r in reqs:
+            r = copy.copy(r)
+            r.tenant = tenant
+            r.prefix_id += offset
+            top = max(top, r.prefix_id + 1)
+            merged.append(r)
+        offset = top
+    merged.sort(key=lambda r: r.arrival_time)
+    for i, r in enumerate(merged):
+        r.id = i
+    return merged
