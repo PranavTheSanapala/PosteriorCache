@@ -76,3 +76,33 @@ def test_whole_leaf_eviction_when_partial_disabled():
     c.insert_tokens((7, 7, 7), now=2)
     assert c.match_prefix((1, 2, 3, 4, 5, 6)) == 0
     assert c.evicted_tokens == 6
+
+
+def test_depth_eviction_prefers_shallow_victims():
+    deep_prompt = tuple(range(100, 140))  # leaf (130..139) sits at depth 30
+    # Large attn_ratio so the depth effect is visible in a small example.
+    c = RadixCache(60, partial_eviction=False, eviction="depth", attn_ratio=0.1)
+    c.insert_tokens(deep_prompt, now=0)
+    c.insert_tokens(deep_prompt[:30] + (7,) * 10, now=0)  # splits at 30
+    c.insert_tokens((5,) * 10, now=1)  # shallow leaf, accessed later
+    c.insert_tokens((6,) * 10, now=2)  # forces one 10-token eviction
+    # LRU would evict the oldest leaf (a deep branch); depth-aware evicts the
+    # cheap-to-recompute shallow (5,)*10 leaf instead.
+    assert c.match_prefix(deep_prompt) == 40
+    assert c.match_prefix(deep_prompt[:30] + (7,) * 10) == 40
+    assert c.match_prefix((5,) * 10) == 0
+
+
+def test_lru_eviction_would_drop_the_older_deep_branch():
+    deep_prompt = tuple(range(100, 140))
+    c = RadixCache(60, partial_eviction=False, eviction="lru")
+    c.insert_tokens(deep_prompt, now=0)
+    c.insert_tokens(deep_prompt[:30] + (7,) * 10, now=0)
+    c.insert_tokens((5,) * 10, now=1)
+    c.insert_tokens((6,) * 10, now=2)
+    assert c.match_prefix((5,) * 10) == 10
+
+
+def test_invalid_eviction_policy():
+    with pytest.raises(ValueError):
+        RadixCache(10, eviction="fifo")

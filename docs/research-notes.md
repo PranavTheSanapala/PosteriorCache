@@ -40,6 +40,17 @@ claims until we reproduce them in the simulator; each is marked **(to verify)**.
 - **Tier-adaptive granularity.** Block-level eviction on GPU HBM; session-level
   eviction in DRAM/SSD tiers (Mooncake, LMCache) to cut index overhead.
 
+### Our result: depth-aware eviction (Dec 14)
+Implemented as Greedy-Dual eviction in `RadixCache(eviction="depth")`, with
+per-token recompute cost `1 + 3.7e-5 * position` (7B attention / linear FLOP
+ratio). On chat sessions (16K-token cache) it matches LRU within noise (64.5%
+vs. 64.5% hits, p99 TTFT 622 vs. 625 ms), and on long-context sessions (8K
+system prompts, up to 47K-token prompts) it saves only 0.4% of GPU busy time.
+At this model size attention is a small share of prefill, so position barely
+changes recompute cost. The reported gains likely need larger models, much
+longer contexts, or a cost model that includes FlashAttention's real scaling;
+revisit after calibrating the cost model against vLLM.
+
 ## Multi-tenant fairness
 - **Admission debt (PrefixShield).** One tenant flooding new prefixes evicts
   another tenant's warm cache. Meter newly materialized blocks into a per-tenant

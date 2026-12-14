@@ -31,7 +31,7 @@ See [docs/research-notes.md](docs/research-notes.md) for the ideas behind these.
 - [x] Partial-leaf eviction in RadixCache (evict a leaf's tail, not the whole branch)
 - [x] Bayesian cache admission: Beta-Bernoulli posterior on prefix reuse probability
 - [ ] Workload-aware eviction: per-category reuse posteriors (API vs. chat, single vs. multi-turn)
-- [ ] Depth-aware eviction: weight victims by recompute cost, evict contiguous chunks
+- [x] Depth-aware eviction: weight victims by recompute cost, evict contiguous chunks (no measurable gain at 7B scale; see research notes)
 - [x] Compare LRU vs. LFU vs. posterior policies across workload skews ([results](docs/results/policy-sweep.md))
 - [ ] Repeat the policy sweep on multi-turn sessions (token-level LFU and posterior keys)
 
