@@ -19,3 +19,10 @@ def test_format_table_aligns_columns():
     args = build_parser().parse_args(["--requests", "50"])
     lines = format_table(run(args)).splitlines()
     assert len({len(line) for line in lines}) == 1
+
+
+def test_sessions_workload_adds_radix_policy():
+    args = build_parser().parse_args(["--workload", "sessions", "--sessions", "40", "--rate", "1"])
+    results = run(args)
+    assert "continuous+radix" in results
+    assert results["continuous+radix"].cache_hit_rate > results["continuous+lru"].cache_hit_rate

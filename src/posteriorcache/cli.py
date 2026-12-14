@@ -5,12 +5,12 @@ from __future__ import annotations
 import argparse
 from typing import Callable
 
-from .cache import LRUPrefixCache
+from .cache import LRUPrefixCache, RadixCache
 from .costmodel import CostModel
 from .metrics import Summary, summarize
 from .schedulers import ContinuousBatcher, StaticBatcher
-from .simulator import simulate
-from .workload import poisson_workload
+from .simulator import EngineStats, simulate
+from .workload import poisson_workload, session_workload
 
 Policy = Callable[[], tuple]
 
@@ -26,6 +26,16 @@ def policies(args: argparse.Namespace) -> dict[str, Policy]:
     }
 
 
+def token_policies(args: argparse.Namespace) -> dict[str, Policy]:
+    """Policies that need token ids, available on the sessions workload."""
+    return {
+        "continuous+radix": lambda: (
+            ContinuousBatcher(args.max_batch),
+            RadixCache(args.radix_tokens),
+        ),
+    }
+
+
 def format_table(rows: dict[str, Summary]) -> str:
     headers = ["policy", *next(iter(rows.values())).as_row().keys()]
     lines = [[name, *(f"{v:,.2f}" for v in s.as_row().values())] for name, s in rows.items()]
@@ -37,31 +47,54 @@ def format_table(rows: dict[str, Summary]) -> str:
 
 def run(args: argparse.Namespace) -> dict[str, Summary]:
     cost = CostModel(gpu_dollars_per_hour=args.gpu_price)
-    reqs = poisson_workload(
-        args.requests,
-        args.rate,
-        n_prefixes=args.prefixes,
-        zipf_s=args.zipf,
-        prefix_len=args.prefix_len,
-        seed=args.seed,
-    )
+    candidates = policies(args)
+    if args.workload == "sessions":
+        reqs = session_workload(
+            args.sessions,
+            args.rate,
+            n_system_prompts=args.prefixes,
+            zipf_s=args.zipf,
+            system_len=args.prefix_len,
+            seed=args.seed,
+        )
+        candidates.update(token_policies(args))
+    else:
+        reqs = poisson_workload(
+            args.requests,
+            args.rate,
+            n_prefixes=args.prefixes,
+            zipf_s=args.zipf,
+            prefix_len=args.prefix_len,
+            seed=args.seed,
+        )
     results = {}
-    for name, make in policies(args).items():
+    for name, make in candidates.items():
         scheduler, cache = make()
-        results[name] = summarize(simulate(reqs, scheduler, cost, cache), cost)
+        stats = EngineStats()
+        results[name] = summarize(simulate(reqs, scheduler, cost, cache, stats), cost, stats)
     return results
 
 
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--requests", type=int, default=1000)
-    p.add_argument("--rate", type=float, default=4.0, help="arrivals per second")
+    p.add_argument(
+        "--workload",
+        choices=["single", "sessions"],
+        default="single",
+        help="independent requests, or multi-turn chat sessions with token ids",
+    )
+    p.add_argument("--requests", type=int, default=1000, help="single workload size")
+    p.add_argument("--sessions", type=int, default=300, help="sessions workload size")
+    p.add_argument(
+        "--rate", type=float, default=4.0, help="arrivals per second (sessions/s for sessions)"
+    )
     p.add_argument("--prefixes", type=int, default=8, help="distinct shared system prompts")
     p.add_argument("--zipf", type=float, default=1.1, help="prefix popularity skew")
     p.add_argument("--prefix-len", type=int, default=1024)
     p.add_argument("--max-batch", type=int, default=64)
     p.add_argument("--static-batch", type=int, default=16)
-    p.add_argument("--cache-tokens", type=int, default=4096, help="prefix cache capacity")
+    p.add_argument("--cache-tokens", type=int, default=4096, help="LRU prefix cache capacity")
+    p.add_argument("--radix-tokens", type=int, default=16384, help="radix cache capacity")
     p.add_argument("--gpu-price", type=float, default=2.0, help="$ per GPU-hour")
     p.add_argument("--seed", type=int, default=0)
     return p
