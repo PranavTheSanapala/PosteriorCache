@@ -157,3 +157,26 @@ def test_latency_histogram_and_dollars_saved():
     assert 'posteriorcache_request_seconds_count{outcome="hit"} 2' in text
     assert 'posteriorcache_request_seconds_bucket{outcome="miss",le="+Inf"} 1' in text
     assert "posteriorcache_saved_dollars_total" in text
+
+
+def test_config_file_with_flag_override(tmp_path):
+    from posteriorcache.gateway.__main__ import parse_args
+
+    cfg = tmp_path / "gw.toml"
+    cfg.write_text('[gateway]\nupstream = "mock"\nport = 9000\nadmission_threshold = 0.3\n')
+    args = parse_args(["--config", str(cfg), "--port", "9100"])
+    assert args.upstream == "mock" and args.admission_threshold == 0.3
+    assert args.port == 9100
+
+
+def test_example_config_parses_and_unknown_keys_fail(tmp_path):
+    from pathlib import Path
+
+    from posteriorcache.gateway.__main__ import parse_args
+
+    example = Path(__file__).parent.parent / "examples" / "gateway.toml"
+    assert parse_args(["--config", str(example)]).semantic_threshold == 0.92
+    bad = tmp_path / "bad.toml"
+    bad.write_text("colour = 'blue'\n")
+    with pytest.raises(SystemExit):
+        parse_args(["--config", str(bad)])

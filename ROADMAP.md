@@ -57,7 +57,7 @@ See [docs/research-notes.md](docs/research-notes.md) for the ideas behind these.
 - [x] Prometheus-style metrics endpoint (outcomes, backend time, tokens saved)
 - [x] Gateway latency histograms and $ saved estimate in /metrics
 - [x] CLI entry point and Dockerfile
-- [ ] Config file for gateway settings
+- [x] Config file for gateway settings
 
 ## Phase 5 (week 4): Real-world grounding and release
 - [ ] Replay the Qwen Bailian production trace (alibaba-edu/qwen-bailian-usagetraces-anon) through the simulator

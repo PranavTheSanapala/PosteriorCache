@@ -11,8 +11,21 @@ from .response_cache import ResponseCache
 from .semantic import SemanticCache
 
 
+def load_config(path: str) -> dict:
+    """Read gateway settings from a TOML file; keys match the CLI flags
+    with dashes as underscores (``admission_threshold = 0.3``)."""
+    try:
+        import tomllib
+    except ModuleNotFoundError:  # Python < 3.11
+        import tomli as tomllib
+    with open(path, "rb") as f:
+        data = tomllib.load(f)
+    return data.get("gateway", data)
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description="OpenAI-compatible caching gateway")
+    p.add_argument("--config", help="TOML file with gateway settings; flags override it")
     p.add_argument(
         "--upstream",
         default=os.environ.get("POSTERIORCACHE_UPSTREAM", "mock"),
@@ -64,10 +77,24 @@ def build_app(args: argparse.Namespace):
     return create_app(backend, cache, semantic, dollars_per_mtok=args.price_per_mtok)
 
 
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if args.config:
+        config = load_config(args.config)
+        known = {a.dest for a in parser._actions}
+        unknown = set(config) - known
+        if unknown:
+            parser.error(f"unknown config keys: {', '.join(sorted(unknown))}")
+        parser.set_defaults(**config)
+        args = parser.parse_args(argv)  # explicit flags still win
+    return args
+
+
 def main(argv: list[str] | None = None) -> None:
     import uvicorn
 
-    args = build_parser().parse_args(argv)
+    args = parse_args(argv)
     uvicorn.run(build_app(args), host=args.host, port=args.port)
 
 

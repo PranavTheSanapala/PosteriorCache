@@ -43,6 +43,8 @@ pip install -e ".[gateway]"
 posteriorcache-gateway --upstream http://localhost:8000/v1 --admission-threshold 0.3
 # or try it without a GPU:
 posteriorcache-gateway --upstream mock
+# or keep settings in a file (flags still override it):
+posteriorcache-gateway --config examples/gateway.toml
 
 curl localhost:8080/v1/chat/completions -H 'content-type: application/json' \
   -d '{"model":"m","messages":[{"role":"user","content":"What is KV caching?"}],"temperature":0}'

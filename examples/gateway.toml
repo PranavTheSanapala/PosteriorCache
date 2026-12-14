@@ -1,0 +1,11 @@
+# posteriorcache-gateway --config examples/gateway.toml
+[gateway]
+upstream = "http://localhost:8000/v1"   # vLLM / SGLang / any OpenAI-compatible server
+host = "0.0.0.0"
+port = 8080
+max_entries = 20000
+ttl = 1800
+admission_threshold = 0.3   # Bayesian admission: cache only likely-repeated requests
+reuse_horizon = 300
+semantic_threshold = 0.92   # serve near-duplicate prompts
+price_per_mtok = 0.60       # report dollars saved
