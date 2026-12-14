@@ -1,0 +1,87 @@
+"""Discrete-event simulator of an iteration-based LLM serving engine."""
+
+from __future__ import annotations
+
+import copy
+from collections import deque
+from typing import Protocol, Sequence
+
+from .costmodel import CostModel
+from .schedulers import Scheduler
+from .workload import Request
+
+
+class PrefixCache(Protocol):
+    def lookup(self, request: Request, now: float) -> int:
+        """Return how many prompt tokens are already cached for ``request``."""
+        ...
+
+    def insert(self, request: Request, now: float) -> None:
+        """Offer the request's prefix to the cache after its prefill."""
+        ...
+
+
+def simulate(
+    requests: Sequence[Request],
+    scheduler: Scheduler,
+    cost: CostModel | None = None,
+    cache: PrefixCache | None = None,
+) -> list[Request]:
+    """Run the workload through one engine replica and return completed copies.
+
+    Each loop iteration models one forward pass: newly admitted requests are
+    prefilled (minus any cached prefix tokens) and emit their first token,
+    while already-running requests each decode one token.
+    """
+    cost = cost or CostModel()
+    reqs = sorted((copy.copy(r) for r in requests), key=lambda r: r.arrival_time)
+
+    queue: deque[Request] = deque()
+    running: list[Request] = []
+    t = 0.0
+    i = 0
+    n = len(reqs)
+
+    while i < n or queue or running:
+        while i < n and reqs[i].arrival_time <= t:
+            queue.append(reqs[i])
+            i += 1
+        if not queue and not running:
+            t = reqs[i].arrival_time
+            continue
+
+        admitted = scheduler.admit(queue, running)
+        prefill_tokens = 0
+        for r in admitted:
+            r.start_time = t
+            r.cached_tokens = min(cache.lookup(r, t), r.prefix_len) if cache else 0
+            prefill_tokens += r.prompt_len - r.cached_tokens
+
+        decoding = [r for r in running if not r.done]
+        batch = len(running) if scheduler.pads_batch else len(decoding)
+        kv_tokens = sum(r.prompt_len + r.generated for r in running)
+        dt = cost.iteration_time(prefill_tokens, batch, kv_tokens)
+        if dt <= 0:
+            raise RuntimeError("engine made no progress; scheduler admitted nothing")
+        t += dt
+
+        for r in decoding:
+            r.generated += 1
+            if r.done:
+                r.finish_time = t
+        for r in admitted:
+            r.generated = 1
+            r.first_token_time = t
+            if r.done:
+                r.finish_time = t
+            if cache:
+                cache.insert(r, t)
+
+        running = running + admitted
+        if scheduler.pads_batch:
+            if all(r.done for r in running):
+                running = []
+        else:
+            running = [r for r in running if not r.done]
+
+    return reqs

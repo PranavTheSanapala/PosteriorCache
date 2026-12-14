@@ -7,8 +7,8 @@ Each item is meant to be one small, tested commit. Check items off as they land.
 - [x] Synthetic workload generator (Poisson arrivals, shared system prompts)
 - [x] GPU cost model (prefill / decode step time, $ per GPU-hour)
 - [x] Metrics: TTFT, TPOT, end-to-end latency percentiles, throughput, $ per 1M tokens
-- [ ] Discrete-event serving simulator
-- [ ] Static batching vs. continuous (iteration-level) batching
+- [x] Discrete-event serving simulator
+- [x] Static batching vs. continuous (iteration-level) batching
 - [ ] LRU prefix cache that skips prefill for shared prompt prefixes
 - [ ] Benchmark CLI that prints a comparison table
 
