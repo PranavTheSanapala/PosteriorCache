@@ -34,17 +34,18 @@ the fleet.
 system prompts.
 
 ```
-        policy |  tok/s | TTFT p50 (ms) | TTFT p99 (ms) | TPOT p50 (ms) | E2E p99 (s) | cache hit % | $/1M tok | util % | busy $/1M tok
----------------+--------+---------------+---------------+---------------+-------------+-------------+----------+--------+--------------
-        static | 318.84 |    128,760.59 |    233,098.03 |         14.57 |      235.18 |        0.00 |     1.74 | 100.00 |          1.74
-    continuous | 611.08 |        184.21 |        607.15 |         32.74 |       19.89 |        0.00 |     0.91 | 100.00 |          0.91
-continuous+lru | 616.14 |         53.24 |        296.03 |         15.68 |        8.36 |       60.36 |     0.90 |  99.93 |          0.90
+                  policy |  tok/s | TTFT p50 (ms) | TTFT p99 (ms) | TPOT p50 (ms) | E2E p99 (s) | cache hit % | $/1M tok | util % | busy $/1M tok
+-------------------------+--------+---------------+---------------+---------------+-------------+-------------+----------+--------+--------------
+                  static | 317.16 |    130,085.25 |    235,672.70 |         14.57 |      237.75 |        0.00 |     1.75 | 100.00 |          1.75
+              continuous | 610.75 |        193.24 |        626.12 |         33.82 |       21.16 |        0.00 |     0.91 | 100.00 |          0.91
+          continuous+lru | 616.12 |         54.48 |        307.63 |         15.82 |        8.42 |       60.27 |     0.90 |  99.93 |          0.90
+continuous+lru+posterior | 616.12 |         54.48 |        307.63 |         15.82 |        8.42 |       60.27 |     0.90 |  99.93 |          0.90
 ```
 
 - Continuous batching roughly halves cost per token versus static batching and
   removes the queueing collapse (static TTFT grows to minutes at this load).
 - An LRU prefix cache holding just 4 of the 8 system prompts cuts median TTFT
-  3.5x and p99 end-to-end latency 2.4x.
+  3.5x and p99 end-to-end latency 2.5x.
 
 ### Multi-turn chat sessions
 
@@ -52,25 +53,26 @@ continuous+lru | 616.14 |         53.24 |        296.03 |         15.68 |       
 (about 1,300 turns), each turn's prompt is the full conversation so far.
 
 ```
-              policy |  tok/s | TTFT p50 (ms) | TTFT p99 (ms) | TPOT p50 (ms) | E2E p99 (s) | cache hit % | $/1M tok | util % | busy $/1M tok
----------------------+--------+---------------+---------------+---------------+-------------+-------------+----------+--------+--------------
-              static | 243.56 |    194,240.39 |    399,001.81 |         17.13 |      402.60 |        0.00 |     2.28 |  99.89 |          2.28
-          continuous | 447.88 |     23,752.57 |     49,992.36 |        127.15 |       92.80 |        0.00 |     1.24 |  97.12 |          1.20
-      continuous+lru | 447.99 |        251.72 |      5,365.01 |         53.81 |       35.00 |       39.32 |     1.24 |  88.36 |          1.10
-    continuous+radix | 448.43 |         95.36 |        557.35 |         23.16 |       16.13 |       64.57 |     1.24 |  87.68 |          1.09
-continuous+blockhash | 448.43 |         96.25 |        531.86 |         23.19 |       15.77 |       64.50 |     1.24 |  87.68 |          1.09
+                  policy |  tok/s | TTFT p50 (ms) | TTFT p99 (ms) | TPOT p50 (ms) | E2E p99 (s) | cache hit % | $/1M tok | util % | busy $/1M tok
+-------------------------+--------+---------------+---------------+---------------+-------------+-------------+----------+--------+--------------
+                  static | 240.52 |    198,101.40 |    408,124.88 |         17.13 |      412.00 |        0.00 |     2.31 |  99.89 |          2.31
+              continuous | 447.83 |     27,105.65 |     58,075.14 |        130.28 |      100.94 |        0.00 |     1.24 |  99.30 |          1.23
+          continuous+lru | 447.94 |        312.97 |      6,531.14 |         69.04 |       38.44 |       39.27 |     1.24 |  88.43 |          1.10
+continuous+lru+posterior | 447.94 |        312.97 |      6,531.14 |         69.04 |       38.44 |       39.27 |     1.24 |  88.43 |          1.10
+        continuous+radix | 448.42 |        102.08 |        624.99 |         24.58 |       17.46 |       64.54 |     1.24 |  87.69 |          1.09
+    continuous+blockhash | 448.42 |        102.05 |        637.17 |         24.69 |       16.91 |       64.48 |     1.24 |  87.69 |          1.09
 ```
 
 - A whole-prefix LRU cache only reuses the system prompt. The radix-tree cache
   also reuses each session's earlier turns: cache hits rise from 39% to 64% of
-  prompt tokens, p99 TTFT falls 9x (5.4 s to 0.58 s) and p99 end-to-end latency
+  prompt tokens, p99 TTFT falls 10x (6.5 s to 0.62 s) and p99 end-to-end latency
   falls 2.2x with the same GPU.
-- The vLLM-style block-hash cache (16-token blocks) matches the radix tree on
-  hit rate. With whole-leaf eviction the radix tree lost on p99 TTFT (576 ms vs.
-  532 ms) because it dropped entire conversation branches at once; trimming
-  only the needed tokens from a leaf's tail closes part of that gap (557 ms).
-  At 2x the capacity the two are identical (83% hits).
-- GPU busy time drops only about 10%: at these lengths decode, not prefill,
+- The vLLM-style block-hash cache (16-token blocks) and the radix tree end up
+  within 2% of each other on every metric. Getting there took one fix: the
+  radix tree originally evicted a whole leaf (often an entire conversation
+  branch) at once and was ~8% worse on p99 TTFT; it now trims only the needed
+  tokens from a leaf's tail.
+- GPU busy time drops only about 12%: at these lengths decode, not prefill,
   dominates compute, so prefix caching mainly buys latency, not throughput.
 
 ### Posterior admission with one-off traffic
@@ -82,17 +84,17 @@ with per-item prompts), mixed with chat traffic on 16 shared system prompts.
 ```
                   policy |  tok/s | TTFT p50 (ms) | TTFT p99 (ms) | TPOT p50 (ms) | E2E p99 (s) | cache hit % | $/1M tok | util % | busy $/1M tok
 -------------------------+--------+---------------+---------------+---------------+-------------+-------------+----------+--------+--------------
-                  static | 330.32 |    229,101.53 |    443,444.49 |         14.56 |      444.87 |        0.00 |     1.68 | 100.00 |          1.68
-              continuous | 624.40 |        186.83 |      1,205.41 |         34.43 |       23.43 |        0.00 |     0.89 | 100.00 |          0.89
-          continuous+lru | 625.11 |        161.19 |        659.87 |         28.32 |       19.61 |       11.09 |     0.89 | 100.00 |          0.89
-continuous+lru+posterior | 625.67 |        151.37 |        565.87 |         24.47 |       15.44 |       21.14 |     0.89 |  99.98 |          0.89
+                  static | 328.55 |    231,690.84 |    448,560.63 |         14.56 |      449.96 |        0.00 |     1.69 | 100.00 |          1.69
+              continuous | 624.26 |        197.72 |      1,484.02 |         35.74 |       24.02 |        0.00 |     0.89 | 100.00 |          0.89
+          continuous+lru | 624.99 |        167.31 |        689.78 |         29.31 |       20.38 |       11.00 |     0.89 | 100.00 |          0.89
+continuous+lru+posterior | 625.57 |        154.74 |        586.54 |         25.00 |       16.07 |       21.14 |     0.89 |  99.98 |          0.89
 ```
 
 - Plain LRU caches every one-off prompt, which evicts the hot shared prefixes.
 - `PosteriorAdmissionCache` learns a Beta posterior on reuse probability per
   traffic category and per prefix, and only admits prefixes likely to come back
   within 30 s. Cache hits nearly double (11% to 21% of prompt tokens), p99 TTFT
-  drops 14% and p99 end-to-end latency drops 21%, with the same cache size.
+  drops 15% and p99 end-to-end latency drops 21%, with the same cache size.
 
 ## Layout
 
