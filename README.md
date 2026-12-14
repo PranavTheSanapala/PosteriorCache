@@ -20,6 +20,31 @@ pip install -e ".[dev]"
 pytest -q
 ```
 
+## Gateway (the product)
+
+`posteriorcache-gateway` is a drop-in OpenAI-compatible endpoint you put in
+front of vLLM, SGLang or any OpenAI-style API. Point your client's base URL at
+it and it:
+
+- answers repeated deterministic requests (temperature 0) from cache,
+- coalesces identical requests that arrive while one is already in flight,
+- uses the Bayesian admission policy (optional) so one-off traffic does not
+  flush hot entries; tag traffic with an `X-PosteriorCache-Category` header,
+- tags every response `X-PosteriorCache: hit | miss | coalesced | bypass`, and
+  exposes `/stats` (JSON) and `/metrics` (Prometheus).
+
+```bash
+pip install -e ".[gateway]"
+posteriorcache-gateway --upstream http://localhost:8000/v1 --admission-threshold 0.3
+# or try it without a GPU:
+posteriorcache-gateway --upstream mock
+
+curl localhost:8080/v1/chat/completions -H 'content-type: application/json' \
+  -d '{"model":"m","messages":[{"role":"user","content":"What is KV caching?"}],"temperature":0}'
+```
+
+Docker: `docker build -t posteriorcache . && docker run -p 8080:8080 -e POSTERIORCACHE_UPSTREAM=http://host:8000/v1 posteriorcache`
+
 ## Results
 
 All numbers come from an analytical cost model (simulated 7B model on one
@@ -152,6 +177,7 @@ a follow-up.
 | `cache/` | Prefix caches (LRU, radix tree, block-hash chain) and Bayesian posterior admission |
 | `metrics.py` | TTFT, TPOT, latency percentiles, throughput, $ per 1M tokens |
 | `cli.py` | `posteriorcache-bench` comparison table |
+| `gateway/` | FastAPI gateway: backends, response cache, coalescing, metrics |
 
 ## Status
 

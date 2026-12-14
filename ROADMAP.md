@@ -53,8 +53,10 @@ See [docs/research-notes.md](docs/research-notes.md) for the ideas behind these.
 - [ ] Semantic cache: embedding similarity lookup for near-duplicate prompts
 - [ ] Prompt-layout linter: flag cache-busting prompts (dynamic content before static)
 - [x] Request coalescing and micro-batching of concurrent identical requests
-- [x] Prometheus-style metrics endpoint (hit rate, TTFT, tokens saved, $ saved)
-- [ ] Config file, CLI entry point and Dockerfile
+- [x] Prometheus-style metrics endpoint (outcomes, backend time, tokens saved)
+- [ ] Gateway latency histograms and $ saved estimate in /metrics
+- [x] CLI entry point and Dockerfile
+- [ ] Config file for gateway settings
 
 ## Phase 5 (week 4): Real-world grounding and release
 - [ ] Replay the Qwen Bailian production trace (alibaba-edu/qwen-bailian-usagetraces-anon) through the simulator
