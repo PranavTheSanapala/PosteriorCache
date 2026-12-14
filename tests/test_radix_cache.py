@@ -1,0 +1,59 @@
+import pytest
+
+from posteriorcache.cache import RadixCache
+from posteriorcache.workload import Request
+
+
+def test_longest_prefix_match_with_partial_edge():
+    c = RadixCache(100)
+    c.insert_tokens((1, 2, 3, 4, 5), now=0)
+    assert c.match_prefix((1, 2, 3, 4, 5, 6)) == 5
+    assert c.match_prefix((1, 2, 3, 9)) == 3
+    assert c.match_prefix((7,)) == 0
+
+
+def test_split_shares_common_prefix_storage():
+    c = RadixCache(100)
+    c.insert_tokens((1, 2, 3, 4), now=0)
+    c.insert_tokens((1, 2, 8, 9), now=1)
+    assert c.used_tokens == 6  # (1,2) shared + (3,4) + (8,9)
+    assert c.match_prefix((1, 2, 8, 9)) == 4
+    assert c.match_prefix((1, 2, 3, 4)) == 4
+
+
+def test_leaf_first_lru_eviction_keeps_shared_root():
+    c = RadixCache(7)
+    c.insert_tokens((1, 2, 3, 4), now=0)  # root 1,2 + branch 3,4
+    c.insert_tokens((1, 2, 5, 6), now=1)
+    c.insert_tokens((1, 2, 7, 8), now=2)  # needs 2 tokens: evicts (3,4)
+    assert c.match_prefix((1, 2, 3, 4)) == 2
+    assert c.match_prefix((1, 2, 5, 6)) == 4
+    assert c.match_prefix((1, 2, 7, 8)) == 4
+    assert c.used_tokens == 6
+    assert c.evicted_tokens == 2
+
+
+def test_referenced_nodes_are_not_evicted():
+    c = RadixCache(6)
+    a = Request(0, 0.0, 0, 0, 4, 1, prompt_tokens=(1, 2, 3, 4))
+    c.insert(a, now=0)  # pinned until release
+    c.insert_tokens((9, 9, 9, 9), now=1)  # only 2 tokens of room
+    assert c.match_prefix((1, 2, 3, 4)) == 4
+    assert c.match_prefix((9, 9, 9, 9)) == 2
+    c.release(a, now=2)
+    c.insert_tokens((5, 5, 5, 5), now=3)
+    assert c.match_prefix((5, 5, 5, 5)) == 4
+
+
+def test_release_caches_reply_for_next_turn():
+    c = RadixCache(100)
+    turn1 = Request(0, 0.0, 0, 2, 1, 2, prompt_tokens=(1, 2, 3), output_tokens=(4, 5))
+    c.insert(turn1, now=0)
+    c.release(turn1, now=1)
+    turn2 = Request(1, 2.0, 0, 2, 4, 1, prompt_tokens=(1, 2, 3, 4, 5, 6))
+    assert c.lookup(turn2, now=2) == 5
+
+
+def test_requires_token_ids():
+    with pytest.raises(ValueError):
+        RadixCache(10).lookup(Request(0, 0.0, 0, 1, 1, 1), now=0)

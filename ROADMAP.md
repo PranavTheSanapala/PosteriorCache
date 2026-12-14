@@ -25,8 +25,8 @@ tested commits. Check items off as they land.
 ## Phase 2 (week 1): Caching research (the "posterior" in PosteriorCache)
 See [docs/research-notes.md](docs/research-notes.md) for the ideas behind these.
 - [x] Token-level workloads: real token sequences and multi-turn sessions (append-only history)
-- [ ] Radix-tree prefix cache with longest-prefix (partial) hits
-- [ ] Leaf-first LRU eviction that protects referenced and shared root nodes
+- [x] Radix-tree prefix cache with longest-prefix (partial) hits
+- [x] Leaf-first LRU eviction that protects referenced and shared root nodes
 - [ ] Block-hash-chained cache (vLLM APC style) as a comparison index
 - [ ] Bayesian cache admission: Beta-Bernoulli posterior on prefix reuse probability
 - [ ] Workload-aware eviction: per-category reuse posteriors (API vs. chat, single vs. multi-turn)
