@@ -43,6 +43,25 @@ curl localhost:8080/v1/chat/completions -H 'content-type: application/json' \
   -d '{"model":"m","messages":[{"role":"user","content":"What is KV caching?"}],"temperature":0}'
 ```
 
+### Gateway load test
+
+`python benchmarks/gateway_load.py`: 3,000 requests at 400 req/s against the
+mock backend; 60% are repeated FAQ questions (Zipf over 50), 40% are one-off
+batch prompts tagged with their category. The cache holds only 20 responses.
+
+| policy | backend calls | hit rate | mean latency | p50 latency | p99 latency |
+|---|---|---|---|---|---|
+| no cache | 2,456 | 0.0% | 25.7 ms | 28.1 ms | 29.1 ms |
+| LRU (20 entries) | 1,937 | 31.3% | 18.9 ms | 27.8 ms | 29.1 ms |
+| LRU + posterior (20 entries) | 1,713 | 40.7% | 16.6 ms | 27.7 ms | 29.1 ms |
+
+- Coalescing alone (the "no cache" row) already removes 18% of backend calls,
+  because popular questions arrive while an identical one is in flight.
+- Posterior admission learns that `batch` traffic never repeats and stops
+  caching it, so the 20 slots hold FAQs: hit rate 31% to 41% and 30% fewer
+  backend calls than no caching (12% fewer than plain LRU), with mean latency
+  down 35%.
+
 Docker: `docker build -t posteriorcache . && docker run -p 8080:8080 -e POSTERIORCACHE_UPSTREAM=http://host:8000/v1 posteriorcache`
 
 ## Results
