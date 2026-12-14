@@ -8,7 +8,7 @@ from typing import Callable
 from .cache import BlockHashCache, LRUPrefixCache, PosteriorAdmissionCache, RadixCache
 from .costmodel import CostModel
 from .metrics import Summary, summarize
-from .schedulers import ContinuousBatcher, StaticBatcher
+from .schedulers import ContinuousBatcher, LongestPrefixBatcher, StaticBatcher
 from .simulator import EngineStats, simulate
 from .workload import poisson_workload, session_workload
 
@@ -23,6 +23,7 @@ def policies(args: argparse.Namespace) -> dict[str, Policy]:
             ContinuousBatcher(args.max_batch),
             LRUPrefixCache(args.cache_tokens),
         ),
+        "lpm+lru": lambda: _lpm(args, LRUPrefixCache(args.cache_tokens)),
         "continuous+lru+posterior": lambda: (
             ContinuousBatcher(args.max_batch),
             PosteriorAdmissionCache(
@@ -32,6 +33,10 @@ def policies(args: argparse.Namespace) -> dict[str, Policy]:
             ),
         ),
     }
+
+
+def _lpm(args: argparse.Namespace, cache) -> tuple:
+    return LongestPrefixBatcher(cache, args.max_batch, max_wait_s=args.max_wait), cache
 
 
 def token_policies(args: argparse.Namespace) -> dict[str, Policy]:
@@ -118,6 +123,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument("--admit-threshold", type=float, default=0.5, help="posterior admission bar")
     p.add_argument("--reuse-horizon", type=float, default=30.0, help="seconds counted as reuse")
+    p.add_argument(
+        "--max-wait", type=float, default=30.0, help="LPM starvation bound in seconds"
+    )
     p.add_argument("--block-size", type=int, default=16, help="block-hash cache block size")
     p.add_argument("--gpu-price", type=float, default=2.0, help="$ per GPU-hour")
     p.add_argument("--seed", type=int, default=0)
