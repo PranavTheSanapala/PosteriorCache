@@ -190,13 +190,33 @@ memory is never the bottleneck. In this model the prefix cache is a separate
 memory pool; sharing one pool between cached prefixes and running requests is
 a follow-up.
 
+### Chunked prefill: trading first-token latency for smooth decoding
+
+300 short chats (6 req/s) mixed with twenty 8K-token document prompts
+(`tests/test_chunked_prefill.py::mixed_workload`). "Stall p99" is the p99 over
+requests of the longest pause between two output tokens.
+
+| scheduler | stall p99 (ms) | TPOT p50 (ms) | TTFT p50 (ms) | TTFT p99 (ms) | tok/s |
+|---|---|---|---|---|---|
+| continuous (no chunking) | 1,066 | 21.0 | 52 | 2,093 | 838 |
+| chunked, 2048 tokens | 284 | 20.9 | 53 | 2,402 | 838 |
+| chunked, 512 tokens | 87 | 24.5 | 242 | 3,335 | 838 |
+| chunked, 256 tokens | 56 | 29.9 | 1,169 | 4,614 | 836 |
+
+- Without chunking, every 8K-token prompt freezes all streaming responses for
+  about a second. 512-token chunks cut the worst stall 12x.
+- The cost is time to first token: chunks are processed first come, first
+  served, so short prompts wait behind a long prompt's chunks. 2048-token
+  chunks get a 4x smaller stall almost for free. Letting short prompts jump
+  ahead of long ones is the obvious next experiment.
+
 ## Layout
 
 | Module | What it does |
 | --- | --- |
 | `workload.py` | Poisson requests and multi-turn token-level chat sessions |
 | `costmodel.py` | Prefill and decode step time, $ per GPU-hour |
-| `schedulers.py` | Static, continuous and longest-prefix-match batching |
+| `schedulers.py` | Static, continuous, chunked-prefill and longest-prefix-match batching |
 | `simulator.py` | Discrete-event engine loop |
 | `cache/` | Prefix caches (LRU, radix tree, block-hash chain) and Bayesian posterior admission |
 | `metrics.py` | TTFT, TPOT, latency percentiles, throughput, $ per 1M tokens |
