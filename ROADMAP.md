@@ -23,14 +23,21 @@ tested commits. Check items off as they land.
 - [x] Benchmark CLI that prints a comparison table
 
 ## Phase 2 (week 1): Caching research (the "posterior" in PosteriorCache)
+See [docs/research-notes.md](docs/research-notes.md) for the ideas behind these.
+- [ ] Token-level workloads: real token sequences and multi-turn sessions (append-only history)
+- [ ] Radix-tree prefix cache with longest-prefix (partial) hits
+- [ ] Leaf-first LRU eviction that protects referenced and shared root nodes
+- [ ] Block-hash-chained cache (vLLM APC style) as a comparison index
 - [ ] Bayesian cache admission: Beta-Bernoulli posterior on prefix reuse probability
-- [ ] Posterior-weighted eviction (expected saved prefill tokens per cached token)
-- [ ] Thompson-sampling admission variant
-- [ ] Compare LRU vs. LFU vs. posterior policies across workload skews (Zipf)
-- [ ] Paged KV block manager with memory capacity limits and preemption
-- [ ] Radix-tree prefix matching (partial prefix hits)
+- [ ] Workload-aware eviction: per-category reuse posteriors (API vs. chat, single vs. multi-turn)
+- [ ] Depth-aware eviction: weight victims by recompute cost, evict contiguous chunks
+- [ ] Compare LRU vs. LFU vs. posterior vs. depth-aware policies across workload skews
 
-## Phase 3 (week 2): Scheduling and latency SLOs
+## Phase 3 (week 2): Scheduling, memory and latency SLOs
+- [ ] Longest-prefix-match scheduling with an aging bound against starvation
+- [ ] Paged KV block manager with memory capacity limits and preemption
+- [ ] Multi-tenant admission debt (PrefixShield-style) to protect warm tenants
+- [ ] Two-tier memory (HBM + DRAM offload) with block- vs. session-level eviction
 - [ ] Chunked prefill to protect decode latency
 - [ ] Shortest-job-first and SLO-aware schedulers
 - [ ] Prefill/decode disaggregation model
@@ -42,6 +49,7 @@ tested commits. Check items off as they land.
 - [ ] Mock backend with the cost model's latency, for tests and demos
 - [ ] Exact prefix / response cache in the gateway with the posterior admission policy
 - [ ] Semantic cache: embedding similarity lookup for near-duplicate prompts
+- [ ] Prompt-layout linter: flag cache-busting prompts (dynamic content before static)
 - [ ] Request coalescing and micro-batching of concurrent identical requests
 - [ ] Prometheus-style metrics endpoint (hit rate, TTFT, tokens saved, $ saved)
 - [ ] Config file, CLI entry point and Dockerfile

@@ -1,0 +1,57 @@
+# Research notes
+
+Short summaries of ideas that shape the roadmap. Numbers quoted from papers are
+claims until we reproduce them in the simulator; each is marked **(to verify)**.
+
+## Prefix caching foundations
+- **Causal-mask invariance.** With a lower-triangular attention mask, two requests
+  that share an identical token prefix produce identical K/V tensors for that
+  prefix at every layer, so the prefix's KV cache can be shared.
+- **Radix-tree KV index (SGLang RadixAttention).** Store cached prefixes as a
+  compressed radix trie whose edges hold token runs pointing at KV pages. Gives
+  partial (longest-prefix) hits, not just whole-prompt hits.
+- **Block-hash chaining (vLLM automatic prefix caching).** With fixed-size blocks,
+  hash each block as `H_k = hash(H_{k-1}, tokens_k, metadata)` so a prefix is
+  found with O(1) lookups per block. Simpler than a trie; hits only at block
+  boundaries.
+- **Leaf-first LRU eviction.** In a radix tree, evict unreferenced leaves first, so
+  shared roots (system prompts, tool schemas) survive memory pressure.
+
+## Scheduling
+- **Longest-prefix-match (LPM) scheduling.** FCFS interleaves unrelated prompts
+  and thrashes the cache; ordering the queue by longest cached prefix groups
+  requests on the same branch. Reported up to 6.4x throughput and 3.7x lower TTFT
+  for SGLang **(to verify)**. Risk: starvation of cold prompts, so it needs an
+  aging bound.
+
+## Eviction policy
+- **Recency beats frequency for KV blocks.** Production KV blocks are reused
+  within short sessions (reported median intra-session gap ~8 s, p99 lifetime
+  under ~97 s for API traffic **(to verify)**), so LRU is a strong baseline and
+  LFU mostly measures session length.
+- **Workload-aware eviction.** Fit reuse-probability distributions per request
+  category (API vs. chat, single vs. multi-turn) and prioritize blocks by them;
+  reported +3.9% hit ratio and up to 41.9% lower queued TTFT **(to verify)**. This
+  is the natural home for PosteriorCache's per-category Beta posteriors.
+- **Depth-aware (compute-aware) eviction.** A miss deep in a long prompt costs
+  more to recompute because attention spans all earlier tokens. Weight victims by
+  recompute cost, and evict contiguous partial-node chunks to avoid
+  fragmentation; reported -19.9% TTFT, +18.8% prefill throughput **(to verify)**.
+- **Tier-adaptive granularity.** Block-level eviction on GPU HBM; session-level
+  eviction in DRAM/SSD tiers (Mooncake, LMCache) to cut index overhead.
+
+## Multi-tenant fairness
+- **Admission debt (PrefixShield).** One tenant flooding new prefixes evicts
+  another tenant's warm cache. Meter newly materialized blocks into a per-tenant
+  debt bucket, gate promotion while debt is outstanding, and pick eviction
+  victims by projected debt.
+
+## Prompt layout (product feature)
+- Hash chains start at token 0, so changing any early token invalidates every
+  later block. Order prompts static to dynamic: system instructions, sorted tool
+  schemas, reference context, few-shot examples, append-only history, then
+  timestamps / IDs / the current user turn. Reported up to 93.8% less prefill in
+  20+ turn agent sessions **(to verify)**. The gateway can lint for this.
+
+Source: research brief from Kalyan, Dec 14, 2026. Primary-paper links to be added
+as each item is implemented.
