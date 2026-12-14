@@ -263,6 +263,21 @@ simulated replica, with a 200K-token prefix cache.
   decode dominates and prefix caching buys latency, not GPU hours. The
   bigger cost lever for this workload is batching and decode efficiency.
 
+### Offloading the prefix cache to CPU memory
+
+300 chat sessions with 1K-token system prompts at 1 session/s, radix caches:
+
+| prefix cache | cache hit % | TTFT p50 (ms) | TTFT p99 (ms) | E2E p99 (s) |
+|---|---|---|---|---|
+| GPU only, 8K tokens | 50.1 | 179 | 1,868 | 28.5 |
+| GPU 8K + DRAM 256K (`TwoTierCache`) | 93.7 | 55 | 167 | 8.5 |
+| GPU 264K (ideal, not affordable) | 93.8 | 34 | 106 | 6.9 |
+
+Host DRAM is cheap and large. Copying KV back over PCIe (~20 us per token)
+costs about a fifth of recomputing it, so a DRAM tier recovers nearly all of
+the hit rate of an unaffordably large GPU cache and 11x of the p99 TTFT gap,
+paying only the copy time.
+
 ## Layout
 
 | Module | What it does |
@@ -271,7 +286,7 @@ simulated replica, with a 200K-token prefix cache.
 | `costmodel.py` | Prefill and decode step time, $ per GPU-hour |
 | `schedulers.py` | Static, continuous, chunked-prefill and longest-prefix-match batching |
 | `simulator.py` | Discrete-event engine loop |
-| `cache/` | Prefix caches (LRU, LFU, radix tree, block-hash chain, tenant-fair) and Bayesian posterior admission |
+| `cache/` | Prefix caches (LRU, LFU, radix, block-hash, tenant-fair, GPU+DRAM tiers) and Bayesian admission |
 | `metrics.py` | TTFT, TPOT, latency percentiles, throughput, $ per 1M tokens |
 | `cli.py` | `posteriorcache-bench` comparison table |
 | `traces.py` | Loader for the Qwen Bailian production traces |
