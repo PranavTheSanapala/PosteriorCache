@@ -62,6 +62,28 @@ class ContinuousBatcher:
         return admitted
 
 
+class ChunkedPrefillBatcher(ContinuousBatcher):
+    """Continuous batching with chunked prefill (Sarathi-Serve style).
+
+    Long prompts are split into ``chunk_tokens``-sized pieces spread across
+    iterations, so one 8K-token prompt cannot stall every decoding request for
+    a whole prefill. This bounds time-per-output-token for running requests at
+    the cost of a slightly later first token for the long prompt.
+    """
+
+    def __init__(self, max_batch: int = 64, chunk_tokens: int = 512):
+        if chunk_tokens < 1:
+            raise ValueError("chunk_tokens must be at least 1")
+        super().__init__(max_batch=max_batch, max_prefill_tokens=chunk_tokens)
+        self.chunk_tokens = chunk_tokens
+
+    def admit(self, queue, running):
+        admitted: list[Request] = []
+        while queue and len(running) + len(admitted) < self.max_batch:
+            admitted.append(queue.popleft())
+        return admitted
+
+
 def cached_prefix_len(cache, request: Request) -> int:
     """Tokens of ``request`` the cache holds, without touching cache state."""
     if cache is None:

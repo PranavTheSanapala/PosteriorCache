@@ -40,7 +40,7 @@ See [docs/research-notes.md](docs/research-notes.md) for the ideas behind these.
 - [x] Paged KV block manager with memory capacity limits and preemption
 - [ ] Multi-tenant admission debt (PrefixShield-style) to protect warm tenants
 - [ ] Two-tier memory (HBM + DRAM offload) with block- vs. session-level eviction
-- [ ] Chunked prefill to protect decode latency
+- [x] Chunked prefill to protect decode latency
 - [ ] Shortest-job-first and SLO-aware schedulers
 - [ ] Prefill/decode disaggregation model
 - [ ] Speculative decoding cost model (draft acceptance rate vs. speedup)

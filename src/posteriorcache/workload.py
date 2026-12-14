@@ -38,6 +38,9 @@ class Request:
     cached_tokens: int = field(default=0, compare=False)
     generated: int = field(default=0, compare=False)
     preemptions: int = field(default=0, compare=False)
+    last_token_time: float | None = field(default=None, compare=False)
+    #: Longest gap between two consecutive output tokens (a decode stall).
+    max_itl: float = field(default=0.0, compare=False)
 
     @property
     def prompt_len(self) -> int:

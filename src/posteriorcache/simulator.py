@@ -73,15 +73,20 @@ def simulate(
 
     queue: deque[Request] = deque()
     running: list[Request] = []
+    # Chunked prefill (Sarathi-style): admitted requests whose prompt is only
+    # partly computed, and how many context tokens each has done so far.
+    chunk_tokens = getattr(scheduler, "chunk_tokens", None)
+    prefilling: list[Request] = []
+    progress: dict[int, int] = {}
     t = 0.0
     i = 0
     n = len(reqs)
 
-    while i < n or queue or running:
+    while i < n or queue or running or prefilling:
         while i < n and reqs[i].arrival_time <= t:
             queue.append(reqs[i])
             i += 1
-        if not queue and not running:
+        if not queue and not running and not prefilling:
             t = reqs[i].arrival_time
             continue
 
@@ -92,6 +97,7 @@ def simulate(
             # Every running request grows by one token this step; preempt the
             # newest arrivals in the batch until the rest fit.
             used = sum(blocks(r, 1) for r in running if not r.done)
+            used += sum(blocks(r, 1) for r in prefilling)
             while used > capacity and len(running) > 1:
                 victim = running.pop()
                 if victim.done:
@@ -102,14 +108,14 @@ def simulate(
                 if stats is not None:
                     stats.preemptions += 1
 
-        admitted = scheduler.admit(queue, running)
+        admitted = scheduler.admit(queue, running + prefilling)
 
         if kv_capacity_tokens is not None:
             fits: list[Request] = []
             for k, r in enumerate(admitted):
                 need = blocks(r, 1)
                 if used + need > capacity:
-                    if not running and not fits:
+                    if not running and not prefilling and not fits:
                         raise ValueError(f"request {r.id} needs more KV memory than exists")
                     for back in reversed(admitted[k:]):
                         queue.appendleft(back)
@@ -133,8 +139,32 @@ def simulate(
                 min(cache.lookup(r, t), r.prompt_len - 1) if cache is not None else 0
             )
             context = r.prompt_len + r.generated
-            prefill_tokens += context - r.cached_tokens
-            pairs += attn_pairs(r.cached_tokens, context)
+            if chunk_tokens:
+                progress[r.id] = r.cached_tokens
+                prefilling.append(r)
+            else:
+                prefill_tokens += context - r.cached_tokens
+                pairs += attn_pairs(r.cached_tokens, context)
+
+        if chunk_tokens:
+            # Spend this iteration's prefill budget on prompts in admission
+            # order; only fully prefilled requests emit a first token.
+            budget = chunk_tokens
+            ready: list[Request] = []
+            for r in prefilling:
+                if budget <= 0:
+                    break
+                done_tokens = progress[r.id]
+                take = min(r.prompt_len + r.generated - done_tokens, budget)
+                prefill_tokens += take
+                pairs += attn_pairs(done_tokens, done_tokens + take)
+                progress[r.id] = done_tokens + take
+                budget -= take
+                if progress[r.id] == r.prompt_len + r.generated:
+                    ready.append(r)
+            ready_ids = {r.id for r in ready}
+            prefilling = [r for r in prefilling if r.id not in ready_ids]
+            admitted = ready
 
         decoding = [r for r in running if not r.done]
         batch = len(running) if scheduler.pads_batch else len(decoding)
@@ -150,11 +180,15 @@ def simulate(
 
         for r in decoding:
             r.generated += 1
+            if r.last_token_time is not None:
+                r.max_itl = max(r.max_itl, t - r.last_token_time)
+            r.last_token_time = t
             if r.done:
                 r.finish_time = t
                 _release(cache, r, t)
         for r in admitted:
             r.generated += 1
+            r.last_token_time = t
             if r.id not in resumed:
                 r.first_token_time = t
                 if cache is not None:

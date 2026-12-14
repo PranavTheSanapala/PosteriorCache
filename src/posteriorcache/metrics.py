@@ -41,6 +41,8 @@ class Summary:
     utilization: float = math.nan
     #: Cost if the GPU were billed only while busy, i.e. at full utilization.
     busy_dollars_per_million_tokens: float = math.nan
+    #: p99 over requests of their longest gap between output tokens.
+    stall_p99_s: float = math.nan
 
     def as_row(self) -> dict[str, float]:
         return {
@@ -89,6 +91,7 @@ def summarize(
         e2e_p99_s=percentile(e2e, 99),
         cache_hit_rate=cached / prompt_tokens if prompt_tokens else 0.0,
         dollars_per_million_tokens=cost.dollars(makespan) / out_tokens * 1e6,
+        stall_p99_s=percentile([r.max_itl for r in done], 99),
         utilization=stats.busy_s / makespan if stats and makespan > 0 else math.nan,
         busy_dollars_per_million_tokens=(
             cost.dollars(stats.busy_s) / out_tokens * 1e6 if stats else math.nan
