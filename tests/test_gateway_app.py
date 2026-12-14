@@ -125,3 +125,21 @@ def test_gateway_cli_semantic_flag():
     app = build_app(build_parser().parse_args(["--semantic-threshold", "0.9"]))
     assert app.state.semantic.threshold == 0.9
     assert build_app(build_parser().parse_args([])).state.semantic is None
+
+
+def test_lint_endpoint_and_counter():
+    client = TestClient(create_app(MockBackend(time_scale=0)))
+    bad = {
+        "model": "m",
+        "temperature": 0,
+        "messages": [
+            {"role": "system", "content": "Now: 2026-12-14T10:00:00Z"},
+            {"role": "user", "content": "hi"},
+        ],
+    }
+    r = client.post("/v1/lint", json=bad).json()
+    assert r["cache_friendly"] is False
+    assert r["findings"][0]["rule"] == "dynamic-content-early"
+    client.post("/v1/chat/completions", json=bad)
+    assert client.get("/stats").json()["gateway"]["lint_findings"] == 1
+    assert "posteriorcache_lint_findings_total 1" in client.get("/metrics").text

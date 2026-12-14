@@ -25,6 +25,7 @@ from fastapi.responses import JSONResponse, PlainTextResponse
 
 from .backends import Backend, ChatResponse
 from .response_cache import ResponseCache, is_cacheable, request_key
+from .lint import lint_request
 from .semantic import SemanticCache
 
 CATEGORY_HEADER = "x-posteriorcache-category"
@@ -37,6 +38,7 @@ class GatewayMetrics:
         self.backend_calls = 0
         self.backend_seconds = 0.0
         self.saved_tokens = 0
+        self.lint_findings = 0
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -45,6 +47,7 @@ class GatewayMetrics:
             "backend_calls": self.backend_calls,
             "backend_seconds": round(self.backend_seconds, 6),
             "saved_tokens": self.saved_tokens,
+            "lint_findings": self.lint_findings,
         }
 
 
@@ -78,6 +81,8 @@ def create_app(
     async def chat_completions(request: Request) -> JSONResponse:
         body = await request.json()
         metrics.requests += 1
+        lint_count = len(lint_request(body))
+        metrics.lint_findings += lint_count
         if not is_cacheable(body):
             return reply(await call_backend(body), "bypass")
 
@@ -110,6 +115,12 @@ def create_app(
         if semantic is not None:
             semantic.put(body, response)
         return reply(response, "miss")
+
+    @app.post("/v1/lint")
+    async def lint(request: Request) -> dict[str, Any]:
+        """Check a chat request's layout for prefix-cache busters."""
+        findings = lint_request(await request.json())
+        return {"findings": [f.as_dict() for f in findings], "cache_friendly": not findings}
 
     @app.get("/metrics", response_class=PlainTextResponse)
     async def prometheus() -> str:
@@ -151,5 +162,8 @@ def render_prometheus(metrics: GatewayMetrics, cache: ResponseCache) -> str:
         "# HELP posteriorcache_admission_rejected_total Responses the admission policy skipped.",
         "# TYPE posteriorcache_admission_rejected_total counter",
         f"posteriorcache_admission_rejected_total {c['rejected']}",
+        "# HELP posteriorcache_lint_findings_total Cache-busting prompt layouts seen.",
+        "# TYPE posteriorcache_lint_findings_total counter",
+        f"posteriorcache_lint_findings_total {metrics.lint_findings}",
     ]
     return "\n".join(lines) + "\n"

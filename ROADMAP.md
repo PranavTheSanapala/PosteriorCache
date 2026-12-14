@@ -51,7 +51,7 @@ See [docs/research-notes.md](docs/research-notes.md) for the ideas behind these.
 - [x] Mock backend with the cost model's latency, for tests and demos
 - [x] Exact prefix / response cache in the gateway with the posterior admission policy
 - [x] Semantic cache: embedding similarity lookup for near-duplicate prompts
-- [ ] Prompt-layout linter: flag cache-busting prompts (dynamic content before static)
+- [x] Prompt-layout linter: flag cache-busting prompts (dynamic content before static)
 - [x] Request coalescing and micro-batching of concurrent identical requests
 - [x] Prometheus-style metrics endpoint (outcomes, backend time, tokens saved)
 - [ ] Gateway latency histograms and $ saved estimate in /metrics

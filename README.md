@@ -32,6 +32,9 @@ it and it:
 - coalesces identical requests that arrive while one is already in flight,
 - uses the Bayesian admission policy (optional) so one-off traffic does not
   flush hot entries; tag traffic with an `X-PosteriorCache-Category` header,
+- lints prompt layout: `POST /v1/lint` flags timestamps, IDs and unsorted tool
+  schemas placed before the final user turn, which silently turn every request
+  into a prefix-cache miss upstream; the gateway counts them in `/metrics`,
 - tags every response `X-PosteriorCache: hit | semantic | miss | coalesced | bypass`, and
   exposes `/stats` (JSON) and `/metrics` (Prometheus).
 
