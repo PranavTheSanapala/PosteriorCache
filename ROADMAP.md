@@ -29,7 +29,7 @@ See [docs/research-notes.md](docs/research-notes.md) for the ideas behind these.
 - [x] Leaf-first LRU eviction that protects referenced and shared root nodes
 - [x] Block-hash-chained cache (vLLM APC style) as a comparison index
 - [x] Partial-leaf eviction in RadixCache (evict a leaf's tail, not the whole branch)
-- [ ] Bayesian cache admission: Beta-Bernoulli posterior on prefix reuse probability
+- [x] Bayesian cache admission: Beta-Bernoulli posterior on prefix reuse probability
 - [ ] Workload-aware eviction: per-category reuse posteriors (API vs. chat, single vs. multi-turn)
 - [ ] Depth-aware eviction: weight victims by recompute cost, evict contiguous chunks
 - [ ] Compare LRU vs. LFU vs. posterior vs. depth-aware policies across workload skews
