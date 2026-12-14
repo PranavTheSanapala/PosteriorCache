@@ -43,3 +43,9 @@ def test_posterior_admission_beats_lru_with_one_off_traffic():
         results["continuous+lru+posterior"].cache_hit_rate
         > results["continuous+lru"].cache_hit_rate
     )
+
+
+def test_kv_capacity_flag():
+    args = build_parser().parse_args(["--requests", "100", "--kv-capacity", "16384"])
+    assert args.kv_capacity == 16384
+    assert run(args)["continuous"].n == 100

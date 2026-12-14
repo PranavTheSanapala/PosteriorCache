@@ -89,7 +89,10 @@ def run(args: argparse.Namespace) -> dict[str, Summary]:
     for name, make in candidates.items():
         scheduler, cache = make()
         stats = EngineStats()
-        results[name] = summarize(simulate(reqs, scheduler, cost, cache, stats), cost, stats)
+        out = simulate(
+            reqs, scheduler, cost, cache, stats, kv_capacity_tokens=args.kv_capacity
+        )
+        results[name] = summarize(out, cost, stats)
     return results
 
 
@@ -127,6 +130,12 @@ def build_parser() -> argparse.ArgumentParser:
         "--max-wait", type=float, default=30.0, help="LPM starvation bound in seconds"
     )
     p.add_argument("--block-size", type=int, default=16, help="block-hash cache block size")
+    p.add_argument(
+        "--kv-capacity",
+        type=int,
+        default=None,
+        help="GPU KV memory in tokens for running requests (default: unlimited)",
+    )
     p.add_argument("--gpu-price", type=float, default=2.0, help="$ per GPU-hour")
     p.add_argument("--seed", type=int, default=0)
     return p
