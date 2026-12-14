@@ -97,4 +97,14 @@ multi-turn sessions, and it is the project's main positive result so far.
   a `vllm bench`-driven calibration script so anyone with a GPU can fit
   `CostModel` constants, and keep the current bandwidth-based estimates as defaults.
 
+## Speculative decoding
+
+- Expected tokens per verify step with per-token acceptance alpha and k drafts:
+  (1 - alpha^(k+1)) / (1 - alpha) ([Leviathan et al. 2023](https://arxiv.org/abs/2211.17192)).
+- Gains shrink at large batch because verification becomes compute bound; SmartSpec
+  picks the draft length per step to maximise goodput ([arXiv 2406.14066](https://arxiv.org/abs/2406.14066)).
+- MagicDec shows that with long contexts KV loading keeps decode memory bound, so
+  speculation helps even at high batch ([arXiv 2408.11049](https://arxiv.org/abs/2408.11049)).
+- Implemented in `posteriorcache.speculative`; results in [docs/results/speculative-decoding.md](results/speculative-decoding.md).
+
 Ideas brief from Kalyan, Dec 14, 2026; sources above checked the same day.

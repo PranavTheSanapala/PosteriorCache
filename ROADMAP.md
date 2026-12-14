@@ -44,7 +44,7 @@ See [docs/research-notes.md](docs/research-notes.md) for the ideas behind these.
 - [x] Short-prompt-first chunk ordering to recover TTFT under chunked prefill
 - [ ] Shortest-job-first and SLO-aware schedulers
 - [ ] Prefill/decode disaggregation model
-- [ ] Speculative decoding cost model (draft acceptance rate vs. speedup)
+- [x] Speculative decoding cost model (draft acceptance rate vs. speedup) ([results](docs/results/speculative-decoding.md))
 - [ ] Autoscaling simulation: replicas vs. cost under a p99 latency SLO
 
 ## Phase 4 (week 3): Inference gateway product
