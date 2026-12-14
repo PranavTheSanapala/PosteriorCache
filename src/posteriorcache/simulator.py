@@ -7,7 +7,7 @@ from collections import deque
 from dataclasses import dataclass
 from typing import Protocol, Sequence
 
-from .costmodel import CostModel
+from .costmodel import CostModel, attn_pairs
 from .schedulers import Scheduler
 from .workload import Request
 
@@ -70,6 +70,7 @@ def simulate(
 
         admitted = scheduler.admit(queue, running)
         prefill_tokens = 0
+        pairs = 0
         for r in admitted:
             r.start_time = t
             # At least one prompt token must be computed to produce logits.
@@ -77,11 +78,12 @@ def simulate(
                 min(cache.lookup(r, t), r.prompt_len - 1) if cache is not None else 0
             )
             prefill_tokens += r.prompt_len - r.cached_tokens
+            pairs += attn_pairs(r.cached_tokens, r.prompt_len)
 
         decoding = [r for r in running if not r.done]
         batch = len(running) if scheduler.pads_batch else len(decoding)
         kv_tokens = sum(r.prompt_len + r.generated for r in running)
-        dt = cost.iteration_time(prefill_tokens, batch, kv_tokens)
+        dt = cost.iteration_time(prefill_tokens, batch, kv_tokens, pairs)
         if dt <= 0:
             raise RuntimeError("engine made no progress; scheduler admitted nothing")
         t += dt

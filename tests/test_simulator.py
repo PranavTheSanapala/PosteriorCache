@@ -13,7 +13,7 @@ def test_single_request_timing():
     cm = CostModel()
     req = Request(0, arrival_time=1.0, prefix_id=0, prefix_len=100, suffix_len=50, output_len=3)
     (out,) = simulate([req], ContinuousBatcher(), cm)
-    ttft = cm.prefill_time(150)
+    ttft = cm.prefill_time(150, attn_pairs=150 * 149 // 2)
     assert out.first_token_time == pytest.approx(1.0 + ttft)
     step2 = cm.decode_step_time(1, 151)
     step3 = cm.decode_step_time(1, 152)

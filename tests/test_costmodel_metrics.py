@@ -60,3 +60,16 @@ def test_summarize():
 def test_summarize_requires_completed():
     with pytest.raises(ValueError):
         summarize([Request(0, 0.0, 0, 1, 1, 1)], CostModel())
+
+
+def test_attention_makes_deep_tokens_costlier():
+    from posteriorcache.costmodel import attn_pairs
+
+    assert attn_pairs(0, 4) == 0 + 1 + 2 + 3
+    assert attn_pairs(5, 5) == 0
+    cm = CostModel()
+    shallow = cm.prefill_time(16, attn_pairs(0, 16))
+    deep = cm.prefill_time(16, attn_pairs(8000, 8016))
+    # Per token, prefill at position ~8000 is ~30% costlier than at the start.
+    o = cm.prefill_overhead_s
+    assert (deep - o) / (shallow - o) > 1.25
