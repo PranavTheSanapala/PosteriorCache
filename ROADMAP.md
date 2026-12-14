@@ -4,7 +4,7 @@ Each item is meant to be one small, tested commit. Check items off as they land.
 
 ## Phase 1: Simulator foundations
 - [x] Project scaffold: packaging, CI, roadmap
-- [ ] Synthetic workload generator (Poisson arrivals, shared system prompts)
+- [x] Synthetic workload generator (Poisson arrivals, shared system prompts)
 - [ ] GPU cost model (prefill / decode step time, $ per GPU-hour)
 - [ ] Metrics: TTFT, TPOT, end-to-end latency percentiles, throughput, $ per 1M tokens
 - [ ] Discrete-event serving simulator
