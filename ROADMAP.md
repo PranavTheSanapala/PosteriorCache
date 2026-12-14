@@ -55,7 +55,7 @@ See [docs/research-notes.md](docs/research-notes.md) for the ideas behind these.
 - [ ] Config file, CLI entry point and Dockerfile
 
 ## Phase 5 (week 4): Real-world grounding and release
-- [ ] Load real trace formats (e.g. ShareGPT-style length distributions)
-- [ ] Calibrate the cost model against published vLLM / TensorRT-LLM numbers
+- [ ] Replay the Qwen Bailian production trace (alibaba-edu/qwen-bailian-usagetraces-anon) through the simulator
+- [ ] `vllm bench` calibration script that fits CostModel constants on real hardware
 - [ ] Optional adapter to benchmark a live OpenAI-compatible endpoint
 - [ ] Plots and a results report in docs/

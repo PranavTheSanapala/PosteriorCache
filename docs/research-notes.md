@@ -53,5 +53,29 @@ claims until we reproduce them in the simulator; each is marked **(to verify)**.
   timestamps / IDs / the current user turn. Reported up to 93.8% less prefill in
   20+ turn agent sessions **(to verify)**. The gateway can lint for this.
 
-Source: research brief from Kalyan, Dec 14, 2026. Primary-paper links to be added
-as each item is implemented.
+## Sources
+- Liu, Yu, Yang (Harvard). *When Fancy Eviction Fails: Rethinking Cache
+  Replacement For LLM Prefix Reuse.* [arXiv 2609.28870](https://arxiv.org/pdf/2609.28870).
+  Recency vs. frequency, 8.2 s median intra-session gap.
+- Wang et al. (Alibaba / SJTU). *KVCache Cache in the Wild: Characterizing and
+  Optimizing KVCache Cache at a Large Cloud Provider.* USENIX ATC 2025,
+  [arXiv 2506.02634](https://arxiv.org/abs/2506.02634). Workload-aware eviction.
+- Wang, Buyya (Melbourne). *Preserving Admission Responsibility in Multi-Tenant
+  Large Language Model Prefix Caches.* [arXiv 2608.01657](https://arxiv.org/pdf/2608.01657).
+  PrefixShield admission debt.
+
+## Traces
+- Qwen Bailian anonymized production traces (timestamps, categories, session
+  links, salted token-block hashes):
+  [alibaba-edu/qwen-bailian-usagetraces-anon](https://github.com/alibaba-edu/qwen-bailian-usagetraces-anon).
+  Verified to exist and reachable from CI; first trace to support.
+- FreeInference / Chutes traces (reported at `harvardMadsys/2026_prefixcache` on
+  Hugging Face) and Claude Code agent replays (reported at
+  `semianalysisai/cc-traces-weka-062126`): not yet verified.
+
+## Cost-model calibration
+- No published 8B-on-A100/H100 prefill and decode numbers found yet. Plan: provide
+  a `vllm bench`-driven calibration script so anyone with a GPU can fit
+  `CostModel` constants, and keep the current bandwidth-based estimates as defaults.
+
+Ideas brief from Kalyan, Dec 14, 2026; sources above checked the same day.
