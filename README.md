@@ -96,13 +96,40 @@ continuous+lru+posterior | 625.57 |        154.74 |        586.54 |         25.0
   within 30 s. Cache hits nearly double (11% to 21% of prompt tokens), p99 TTFT
   drops 15% and p99 end-to-end latency drops 21%, with the same cache size.
 
+### Longest-prefix-match scheduling under overload
+
+`posteriorcache-bench --requests 2000 --rate 5 --prefixes 32 --zipf 0.8 --prefix-len 2048 --cache-tokens 8192 --max-batch 32 --seed 1`: 32 shared 2K-token prefixes with a mild skew, a cache that holds 4
+of them, and more traffic than FCFS can serve.
+
+```
+                  policy |  tok/s | TTFT p50 (ms) | TTFT p99 (ms) | TPOT p50 (ms) | E2E p99 (s) | cache hit % | $/1M tok | util % | busy $/1M tok
+-------------------------+--------+---------------+---------------+---------------+-------------+-------------+----------+--------+--------------
+                  static | 216.91 |    482,019.39 |    969,772.00 |         18.63 |      971.81 |        0.00 |     2.56 | 100.00 |          2.56
+              continuous | 401.06 |    166,984.76 |    339,144.10 |         77.78 |      349.83 |        0.00 |     1.39 | 100.00 |          1.39
+          continuous+lru | 467.52 |    110,501.21 |    233,759.93 |         67.06 |      243.28 |       23.41 |     1.19 | 100.00 |          1.19
+                 lpm+lru | 718.57 |      8,570.86 |     28,577.30 |         42.69 |       38.05 |       72.33 |     0.77 | 100.00 |          0.77
+continuous+lru+posterior | 467.52 |    110,501.21 |    233,759.93 |         67.06 |      243.28 |       23.41 |     1.19 | 100.00 |          1.19
+```
+
+- FCFS admits requests in arrival order, so the cache churns through all 32
+  prefixes and only 23% of prompt tokens hit. Admitting queued requests whose
+  prefix is already cached first (`LongestPrefixBatcher`, as in SGLang) raises
+  hits to 72%, which frees enough GPU time for **54% more throughput** (468 to
+  719 tok/s), **35% lower cost per token** and **8x lower p99 TTFT**.
+- The starvation bound matters: with `--max-wait 5` the queue delay exceeds the
+  bound, nearly every request counts as starving, and the policy degrades to
+  FCFS (24% hits). It must be set above the expected queueing delay.
+- Below saturation the gain is smaller (at 3 req/s: p99 TTFT 9.0 s to 4.1 s),
+  and on chat sessions it is neutral, because turns of one session arrive
+  seconds apart and rarely sit in the queue together.
+
 ## Layout
 
 | Module | What it does |
 | --- | --- |
 | `workload.py` | Poisson requests and multi-turn token-level chat sessions |
 | `costmodel.py` | Prefill and decode step time, $ per GPU-hour |
-| `schedulers.py` | Static and continuous (iteration-level) batching |
+| `schedulers.py` | Static, continuous and longest-prefix-match batching |
 | `simulator.py` | Discrete-event engine loop |
 | `cache/` | Prefix caches (LRU, radix tree, block-hash chain) and Bayesian posterior admission |
 | `metrics.py` | TTFT, TPOT, latency percentiles, throughput, $ per 1M tokens |
