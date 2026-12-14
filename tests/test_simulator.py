@@ -96,3 +96,32 @@ def test_engine_stats_and_busy_cost():
     assert stats.prefill_tokens == sum(r.prompt_len for r in reqs)
     assert 0 < s.utilization <= 1
     assert s.busy_dollars_per_million_tokens <= s.dollars_per_million_tokens
+
+
+def test_speculative_decoding_completes_exact_tokens_and_speeds_up_light_load():
+    from posteriorcache.simulator import EngineStats
+    from posteriorcache.speculative import SpeculativeDecoding
+
+    reqs = poisson_workload(100, rate=2, seed=3)
+    cm = CostModel()
+    base = summarize(simulate(reqs, ContinuousBatcher(32)), cm)
+    stats = EngineStats()
+    spec = SpeculativeDecoding(k=4, alpha=0.8, seed=0)
+    out = simulate(reqs, ContinuousBatcher(32), stats=stats, speculative=spec)
+    assert all(r.generated == r.output_len for r in out)
+    fast = summarize(out, cm)
+    assert fast.tpot_p50_s < base.tpot_p50_s / 1.5
+    assert stats.mean_accepted_len == pytest.approx(spec.expected_tokens(), rel=0.1)
+
+
+def test_speculative_decoding_respects_kv_capacity():
+    from posteriorcache.speculative import SpeculativeDecoding
+
+    reqs = poisson_workload(60, rate=50, seed=1)
+    out = simulate(
+        reqs,
+        ContinuousBatcher(64),
+        kv_capacity_tokens=8192,
+        speculative=SpeculativeDecoding(k=4, alpha=0.9),
+    )
+    assert all(r.generated == r.output_len for r in out)

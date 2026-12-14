@@ -9,6 +9,7 @@ from typing import Protocol, Sequence
 
 from .costmodel import CostModel, attn_pairs
 from .schedulers import Scheduler
+from .speculative import SpeculativeDecoding
 from .workload import Request
 
 
@@ -31,6 +32,12 @@ class EngineStats:
     prefill_tokens: int = 0
     preemptions: int = 0
     peak_kv_tokens: int = 0
+    spec_steps: int = 0  # per-sequence speculative verify steps
+    spec_tokens: int = 0  # tokens those steps emitted
+
+    @property
+    def mean_accepted_len(self) -> float:
+        return self.spec_tokens / self.spec_steps if self.spec_steps else 0.0
 
 
 def _release(cache: PrefixCache | None, request: Request, now: float) -> None:
@@ -48,6 +55,7 @@ def simulate(
     stats: EngineStats | None = None,
     kv_capacity_tokens: int | None = None,
     block_size: int = 16,
+    speculative: SpeculativeDecoding | None = None,
 ) -> list[Request]:
     """Run the workload through one engine replica and return completed copies.
 
@@ -61,12 +69,19 @@ def simulate(
     memory, the most recently admitted requests are preempted and later
     recomputed from scratch (vLLM's recompute mode). Prefix-cache capacity is
     modelled as a separate pool.
+
+    With ``speculative`` set, each decode iteration is a draft-then-verify
+    round: it costs :meth:`SpeculativeDecoding.step_time` and every decoding
+    request emits a sampled 1..k+1 tokens instead of one.
     """
     if kv_capacity_tokens is not None and kv_capacity_tokens < block_size:
         raise ValueError("kv_capacity_tokens must hold at least one block")
 
     def blocks(r: Request, extra: int) -> int:
         return -(-(r.prompt_len + r.generated + extra) // block_size)
+
+    # Tokens a decoding request can add per iteration (KV growth bound).
+    grow = 1 if speculative is None else speculative.k + 1
 
     cost = cost or CostModel()
     reqs = sorted((copy.copy(r) for r in requests), key=lambda r: r.arrival_time)
@@ -96,13 +111,13 @@ def simulate(
             capacity = kv_capacity_tokens // block_size
             # Every running request grows by one token this step; preempt the
             # newest arrivals in the batch until the rest fit.
-            used = sum(blocks(r, 1) for r in running if not r.done)
+            used = sum(blocks(r, grow) for r in running if not r.done)
             used += sum(blocks(r, 1) for r in prefilling)
             while used > capacity and len(running) > 1:
                 victim = running.pop()
                 if victim.done:
                     continue
-                used -= blocks(victim, 1)
+                used -= blocks(victim, grow)
                 victim.preemptions += 1
                 queue.appendleft(victim)
                 if stats is not None:
@@ -178,7 +193,11 @@ def simulate(
         decoding = [r for r in running if not r.done]
         batch = len(running) if scheduler.pads_batch else len(decoding)
         kv_tokens = sum(r.prompt_len + r.generated for r in running)
-        dt = cost.iteration_time(prefill_tokens, batch, kv_tokens, pairs) + load_s
+        if speculative is not None and decoding:
+            decode_s = speculative.step_time(cost, batch, kv_tokens)
+        else:
+            decode_s = cost.decode_step_time(batch, kv_tokens)
+        dt = cost.prefill_time(prefill_tokens, pairs) + decode_s + load_s
         if dt <= 0:
             raise RuntimeError("engine made no progress; scheduler admitted nothing")
         t += dt
@@ -188,7 +207,14 @@ def simulate(
             stats.prefill_tokens += prefill_tokens
 
         for r in decoding:
-            r.generated += 1
+            if speculative is not None:
+                emitted = min(speculative.sample_tokens(), r.output_len - r.generated)
+                if stats is not None:
+                    stats.spec_steps += 1
+                    stats.spec_tokens += emitted
+            else:
+                emitted = 1
+            r.generated += emitted
             if r.last_token_time is not None:
                 r.max_itl = max(r.max_itl, t - r.last_token_time)
             r.last_token_time = t

@@ -10,6 +10,7 @@ from .costmodel import CostModel
 from .metrics import Summary, summarize
 from .schedulers import ContinuousBatcher, LongestPrefixBatcher, StaticBatcher
 from .simulator import EngineStats, simulate
+from .speculative import SpeculativeDecoding
 from .workload import poisson_workload, session_workload
 
 Policy = Callable[[], tuple]
@@ -89,8 +90,24 @@ def run(args: argparse.Namespace) -> dict[str, Summary]:
     for name, make in candidates.items():
         scheduler, cache = make()
         stats = EngineStats()
+        spec = (
+            SpeculativeDecoding(
+                k=args.spec_k,
+                alpha=args.spec_alpha,
+                draft_cost_ratio=args.spec_draft_ratio,
+                seed=args.seed,
+            )
+            if args.spec_k
+            else None
+        )
         out = simulate(
-            reqs, scheduler, cost, cache, stats, kv_capacity_tokens=args.kv_capacity
+            reqs,
+            scheduler,
+            cost,
+            cache,
+            stats,
+            kv_capacity_tokens=args.kv_capacity,
+            speculative=spec,
         )
         results[name] = summarize(out, cost, stats)
     return results
@@ -135,6 +152,13 @@ def build_parser() -> argparse.ArgumentParser:
         type=int,
         default=None,
         help="GPU KV memory in tokens for running requests (default: unlimited)",
+    )
+    p.add_argument(
+        "--spec-k", type=int, default=0, help="speculative draft tokens per step (0 = off)"
+    )
+    p.add_argument("--spec-alpha", type=float, default=0.7, help="draft token acceptance rate")
+    p.add_argument(
+        "--spec-draft-ratio", type=float, default=0.08, help="draft step cost / target step cost"
     )
     p.add_argument("--gpu-price", type=float, default=2.0, help="$ per GPU-hour")
     p.add_argument("--seed", type=int, default=0)
