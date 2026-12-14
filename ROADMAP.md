@@ -1,6 +1,16 @@
 # Roadmap
 
-Each item is meant to be one small, tested commit. Check items off as they land.
+Four-week plan (Dec 14, 2026 to Jan 11, 2027) from research simulator to a usable
+product: an OpenAI-compatible inference gateway that cuts latency and cost with
+posterior-driven caching and smart batching. Each item lands as a few small,
+tested commits. Check items off as they land.
+
+| Week | Dates | Focus |
+| --- | --- | --- |
+| 1 | Dec 14 to Dec 20 | Simulator foundations (done) and posterior caching research |
+| 2 | Dec 21 to Dec 27 | KV memory, scheduling, latency SLOs |
+| 3 | Dec 28 to Jan 3 | The product: inference gateway service |
+| 4 | Jan 4 to Jan 11 | Real-world grounding, benchmarks, docs, v1.0 release |
 
 ## Phase 1: Simulator foundations
 - [x] Project scaffold: packaging, CI, roadmap
@@ -12,7 +22,7 @@ Each item is meant to be one small, tested commit. Check items off as they land.
 - [x] LRU prefix cache that skips prefill for shared prompt prefixes
 - [x] Benchmark CLI that prints a comparison table
 
-## Phase 2: Caching research (the "posterior" in PosteriorCache)
+## Phase 2 (week 1): Caching research (the "posterior" in PosteriorCache)
 - [ ] Bayesian cache admission: Beta-Bernoulli posterior on prefix reuse probability
 - [ ] Posterior-weighted eviction (expected saved prefill tokens per cached token)
 - [ ] Thompson-sampling admission variant
@@ -20,14 +30,23 @@ Each item is meant to be one small, tested commit. Check items off as they land.
 - [ ] Paged KV block manager with memory capacity limits and preemption
 - [ ] Radix-tree prefix matching (partial prefix hits)
 
-## Phase 3: Scheduling and latency SLOs
+## Phase 3 (week 2): Scheduling and latency SLOs
 - [ ] Chunked prefill to protect decode latency
 - [ ] Shortest-job-first and SLO-aware schedulers
 - [ ] Prefill/decode disaggregation model
 - [ ] Speculative decoding cost model (draft acceptance rate vs. speedup)
 - [ ] Autoscaling simulation: replicas vs. cost under a p99 latency SLO
 
-## Phase 4: Real-world grounding
+## Phase 4 (week 3): Inference gateway product
+- [ ] Async OpenAI-compatible `/v1/chat/completions` gateway (FastAPI) in front of any backend
+- [ ] Mock backend with the cost model's latency, for tests and demos
+- [ ] Exact prefix / response cache in the gateway with the posterior admission policy
+- [ ] Semantic cache: embedding similarity lookup for near-duplicate prompts
+- [ ] Request coalescing and micro-batching of concurrent identical requests
+- [ ] Prometheus-style metrics endpoint (hit rate, TTFT, tokens saved, $ saved)
+- [ ] Config file, CLI entry point and Dockerfile
+
+## Phase 5 (week 4): Real-world grounding and release
 - [ ] Load real trace formats (e.g. ShareGPT-style length distributions)
 - [ ] Calibrate the cost model against published vLLM / TensorRT-LLM numbers
 - [ ] Optional adapter to benchmark a live OpenAI-compatible endpoint
