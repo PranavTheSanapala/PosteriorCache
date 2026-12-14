@@ -66,3 +66,19 @@ def test_sessions_share_system_prompts():
     assert len(firsts) <= 2
     assert [r.id for r in reqs] == list(range(len(reqs)))
     assert [r.arrival_time for r in reqs] == sorted(r.arrival_time for r in reqs)
+
+
+def test_one_off_prefixes_are_unique_and_labelled():
+    reqs = poisson_workload(2000, rate=10, n_prefixes=4, one_off_frac=0.3, seed=9)
+    one_off = [r for r in reqs if r.category == "one-off"]
+    shared = [r for r in reqs if r.category == "shared"]
+    assert 0.25 < len(one_off) / len(reqs) < 0.35
+    assert len({r.prefix_id for r in one_off}) == len(one_off)
+    assert {r.prefix_id for r in shared} <= set(range(4))
+
+
+def test_one_off_default_keeps_workload_unchanged():
+    a = poisson_workload(100, rate=5, seed=1)
+    b = poisson_workload(100, rate=5, seed=1, one_off_frac=0.0)
+    assert [r.prefix_id for r in a] == [r.prefix_id for r in b]
+    assert all(r.category == "shared" for r in a)

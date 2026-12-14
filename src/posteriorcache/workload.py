@@ -27,6 +27,9 @@ class Request:
     output_tokens: tuple[int, ...] | None = field(default=None, repr=False)
     #: Groups the turns of one multi-turn conversation.
     session_id: int | None = None
+    #: Traffic class (e.g. "chat", "batch-api"); reuse behaviour differs by
+    #: class, which workload-aware cache policies learn.
+    category: str = "default"
 
     # Filled in by the simulator.
     start_time: float | None = field(default=None, compare=False)
@@ -62,6 +65,7 @@ def poisson_workload(
     suffix_mean: float = 128,
     output_mean: float = 128,
     max_len: int = 4096,
+    one_off_frac: float = 0.0,
     seed: int = 0,
 ) -> list[Request]:
     """Generate requests with Poisson arrivals and Zipf-distributed shared prefixes.
@@ -75,6 +79,10 @@ def poisson_workload(
         suffix_mean: median request-specific prompt tokens.
         output_mean: median generated tokens.
         max_len: cap for sampled suffix and output lengths.
+        one_off_frac: fraction of requests whose prefix is unique and never
+            reused (category "one-off", e.g. batch jobs with per-item prompts);
+            the rest share Zipf-popular prefixes (category "shared"). Caching
+            one-off prefixes only pollutes the cache.
         seed: RNG seed for reproducibility.
     """
     if n_requests < 0:
@@ -83,6 +91,8 @@ def poisson_workload(
         raise ValueError("rate must be positive")
     if n_prefixes < 1:
         raise ValueError("n_prefixes must be at least 1")
+    if not 0.0 <= one_off_frac <= 1.0:
+        raise ValueError("one_off_frac must be in [0, 1]")
 
     rng = random.Random(seed)
     weights = [1.0 / (k ** zipf_s) for k in range(1, n_prefixes + 1)]
@@ -90,16 +100,25 @@ def poisson_workload(
 
     t = 0.0
     requests = []
+    next_unique = n_prefixes
     for i in range(n_requests):
         t += rng.expovariate(rate)
+        # Only draw the extra random number when needed, so workloads with
+        # one_off_frac=0 are identical to earlier versions.
+        if one_off_frac and rng.random() < one_off_frac:
+            prefix_id, category = next_unique, "one-off"
+            next_unique += 1
+        else:
+            prefix_id, category = rng.choices(prefix_ids, weights=weights)[0], "shared"
         requests.append(
             Request(
                 id=i,
                 arrival_time=t,
-                prefix_id=rng.choices(prefix_ids, weights=weights)[0],
+                prefix_id=prefix_id,
                 prefix_len=prefix_len,
                 suffix_len=_clamped_lognormal(rng, suffix_mean, 0.6, 1, max_len),
                 output_len=_clamped_lognormal(rng, output_mean, 0.6, 1, max_len),
+                category=category,
             )
         )
     return requests
