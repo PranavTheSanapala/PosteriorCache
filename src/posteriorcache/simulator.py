@@ -54,7 +54,7 @@ def simulate(
         prefill_tokens = 0
         for r in admitted:
             r.start_time = t
-            r.cached_tokens = min(cache.lookup(r, t), r.prefix_len) if cache else 0
+            r.cached_tokens = min(cache.lookup(r, t), r.prefix_len) if cache is not None else 0
             prefill_tokens += r.prompt_len - r.cached_tokens
 
         decoding = [r for r in running if not r.done]
@@ -74,7 +74,7 @@ def simulate(
             r.first_token_time = t
             if r.done:
                 r.finish_time = t
-            if cache:
+            if cache is not None:
                 cache.insert(r, t)
 
         running = running + admitted
