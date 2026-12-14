@@ -5,7 +5,7 @@ from __future__ import annotations
 import argparse
 from typing import Callable
 
-from .cache import BlockHashCache, LRUPrefixCache, RadixCache
+from .cache import BlockHashCache, LRUPrefixCache, PosteriorAdmissionCache, RadixCache
 from .costmodel import CostModel
 from .metrics import Summary, summarize
 from .schedulers import ContinuousBatcher, StaticBatcher
@@ -22,6 +22,14 @@ def policies(args: argparse.Namespace) -> dict[str, Policy]:
         "continuous+lru": lambda: (
             ContinuousBatcher(args.max_batch),
             LRUPrefixCache(args.cache_tokens),
+        ),
+        "continuous+lru+posterior": lambda: (
+            ContinuousBatcher(args.max_batch),
+            PosteriorAdmissionCache(
+                LRUPrefixCache(args.cache_tokens),
+                threshold=args.admit_threshold,
+                horizon=args.reuse_horizon,
+            ),
         ),
     }
 
@@ -69,6 +77,7 @@ def run(args: argparse.Namespace) -> dict[str, Summary]:
             n_prefixes=args.prefixes,
             zipf_s=args.zipf,
             prefix_len=args.prefix_len,
+            one_off_frac=args.one_off_frac,
             seed=args.seed,
         )
     results = {}
@@ -101,6 +110,14 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--radix-tokens", type=int, default=16384, help="radix / block-hash cache capacity"
     )
+    p.add_argument(
+        "--one-off-frac",
+        type=float,
+        default=0.0,
+        help="fraction of single-workload requests with unique, never-reused prefixes",
+    )
+    p.add_argument("--admit-threshold", type=float, default=0.5, help="posterior admission bar")
+    p.add_argument("--reuse-horizon", type=float, default=30.0, help="seconds counted as reuse")
     p.add_argument("--block-size", type=int, default=16, help="block-hash cache block size")
     p.add_argument("--gpu-price", type=float, default=2.0, help="$ per GPU-hour")
     p.add_argument("--seed", type=int, default=0)

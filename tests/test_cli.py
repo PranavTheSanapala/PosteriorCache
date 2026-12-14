@@ -4,7 +4,7 @@ from posteriorcache.cli import build_parser, format_table, main, run
 def test_run_returns_all_policies():
     args = build_parser().parse_args(["--requests", "100", "--rate", "4"])
     results = run(args)
-    assert set(results) == {"static", "continuous", "continuous+lru"}
+    assert set(results) == {"static", "continuous", "continuous+lru", "continuous+lru+posterior"}
     assert results["continuous+lru"].cache_hit_rate > 0
 
 
@@ -12,7 +12,7 @@ def test_main_prints_table(capsys):
     main(["--requests", "50"])
     out = capsys.readouterr().out
     assert "policy" in out and "continuous+lru" in out
-    assert len(out.strip().splitlines()) == 5
+    assert len(out.strip().splitlines()) == 6
 
 
 def test_format_table_aligns_columns():
@@ -26,3 +26,14 @@ def test_sessions_workload_adds_radix_policy():
     results = run(args)
     assert {"continuous+radix", "continuous+blockhash"} <= set(results)
     assert results["continuous+radix"].cache_hit_rate > results["continuous+lru"].cache_hit_rate
+
+
+def test_posterior_admission_beats_lru_with_one_off_traffic():
+    args = build_parser().parse_args(
+        ["--requests", "1500", "--prefixes", "16", "--one-off-frac", "0.5", "--seed", "5"]
+    )
+    results = run(args)
+    assert (
+        results["continuous+lru+posterior"].cache_hit_rate
+        > results["continuous+lru"].cache_hit_rate
+    )
