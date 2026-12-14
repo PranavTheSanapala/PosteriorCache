@@ -1,17 +1,36 @@
 # PosteriorCache
 
-An inference layer research toolkit that cuts LLM serving latency and compute cost.
+Cheaper, faster LLM inference through smarter caching and scheduling.
 
-PosteriorCache simulates an LLM serving engine in pure Python so that scheduling
-and caching ideas can be measured on a laptop, with no GPU:
+PosteriorCache has two parts:
 
-- **Throughput**: tokens per second under load
-- **Latency**: time to first token (TTFT), time per output token (TPOT), p50/p99
-- **Cost**: dollars per 1M generated tokens at a given GPU price
+1. **A serving simulator** (pure Python, no GPU needed) that models an LLM
+   engine's batching, prefix/KV caching, GPU memory and cost, and replays both
+   synthetic workloads and real production traces.
+2. **An OpenAI-compatible gateway** that puts the winning ideas in front of
+   any LLM server: response and semantic caching, request coalescing, Bayesian
+   cache admission, a prompt-layout linter and Prometheus metrics.
 
-The research focus is **posterior-driven caching**: deciding which prompt prefixes
-(and their KV cache) are worth keeping, using a Bayesian estimate of how likely
-each prefix is to be reused.
+The research focus is **posterior-driven caching**: deciding which prompts (and
+their KV cache) are worth keeping, using a Beta-Bernoulli posterior on how
+likely each one is to be reused, learned online per traffic category.
+
+## Highlights
+
+| Idea | Result |
+|---|---|
+| Bayesian cache admission on a **real production trace** (Alibaba Qwen Bailian) | prefix-cache hits 20.3% to 25.0% at the same memory |
+| Bayesian admission with one-off traffic (simulated) | cache hits nearly double, p99 latency -21% |
+| Longest-prefix-match scheduling under overload | +54% throughput, 8x lower p99 TTFT |
+| Radix-tree KV cache on multi-turn chat | 10x lower p99 TTFT vs. whole-prompt caching |
+| GPU + CPU-memory tiered KV cache | 11x lower p99 TTFT vs. GPU-only |
+| Chunked prefill with shortest-first chunks | 19x smaller decode stalls, median TTFT kept |
+| Tenant-fair caching next to a noisy neighbour | quiet tenant's hits 40% to 86% |
+| Gateway with posterior admission (load test) | 30% fewer backend calls, mean latency -35% |
+
+Simulated numbers come from an analytical cost model of a 7B model on one
+A100-class GPU; they compare policies, not absolute hardware speed. Negative
+results (depth-aware eviction, LFU vs. LRU) are reported below too.
 
 ## Quick start
 
@@ -275,8 +294,8 @@ simulated replica, with a 200K-token prefix cache.
 
 Host DRAM is cheap and large. Copying KV back over PCIe (~20 us per token)
 costs about a fifth of recomputing it, so a DRAM tier recovers nearly all of
-the hit rate of an unaffordably large GPU cache and 11x of the p99 TTFT gap,
-paying only the copy time.
+the hit rate of an unaffordably large GPU cache and cuts p99 TTFT 11x versus
+GPU-only, paying only the copy time.
 
 ## Layout
 
