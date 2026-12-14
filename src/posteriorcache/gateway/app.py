@@ -31,8 +31,30 @@ from .semantic import SemanticCache
 CATEGORY_HEADER = "x-posteriorcache-category"
 
 
+LATENCY_BUCKETS = (0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30)
+
+
+class LatencyHistogram:
+    """Cumulative-bucket latency histogram, Prometheus style."""
+
+    def __init__(self, buckets: tuple[float, ...] = LATENCY_BUCKETS):
+        self.buckets = buckets
+        self.counts = [0] * len(buckets)
+        self.total = 0
+        self.sum = 0.0
+
+    def observe(self, seconds: float) -> None:
+        self.total += 1
+        self.sum += seconds
+        for i, bound in enumerate(self.buckets):
+            if seconds <= bound:
+                self.counts[i] += 1
+
+
 class GatewayMetrics:
-    def __init__(self) -> None:
+    def __init__(self, dollars_per_mtok: float = 0.0) -> None:
+        self.dollars_per_mtok = dollars_per_mtok
+        self.latency: dict[str, LatencyHistogram] = {}
         self.requests = 0
         self.by_outcome = {"hit": 0, "semantic": 0, "miss": 0, "coalesced": 0, "bypass": 0}
         self.backend_calls = 0
@@ -47,18 +69,29 @@ class GatewayMetrics:
             "backend_calls": self.backend_calls,
             "backend_seconds": round(self.backend_seconds, 6),
             "saved_tokens": self.saved_tokens,
+            "saved_dollars": round(self.saved_dollars, 6),
             "lint_findings": self.lint_findings,
+            "mean_latency_s": {
+                k: round(h.sum / h.total, 6) for k, h in self.latency.items() if h.total
+            },
         }
+
+    @property
+    def saved_dollars(self) -> float:
+        return self.saved_tokens * self.dollars_per_mtok / 1e6
 
 
 def create_app(
     backend: Backend,
     cache: ResponseCache | None = None,
     semantic: SemanticCache | None = None,
+    dollars_per_mtok: float = 0.0,
 ) -> FastAPI:
+    """Build the gateway. ``dollars_per_mtok`` prices backend tokens so the
+    gateway can report the dollars its caches saved."""
     app = FastAPI(title="PosteriorCache gateway")
     cache = cache if cache is not None else ResponseCache()
-    metrics = GatewayMetrics()
+    metrics = GatewayMetrics(dollars_per_mtok)
     inflight: dict[str, asyncio.Future[ChatResponse]] = {}
     app.state.cache, app.state.metrics, app.state.backend = cache, metrics, backend
     app.state.semantic = semantic
@@ -76,6 +109,17 @@ def create_app(
         if outcome in ("hit", "semantic", "coalesced"):
             metrics.saved_tokens += response.get("usage", {}).get("total_tokens", 0)
         return JSONResponse(response, headers={"X-PosteriorCache": outcome})
+
+    @app.middleware("http")
+    async def time_requests(request: Request, call_next):
+        start = time.perf_counter()
+        response = await call_next(request)
+        outcome = response.headers.get("X-PosteriorCache")
+        if outcome is not None:
+            metrics.latency.setdefault(outcome, LatencyHistogram()).observe(
+                time.perf_counter() - start
+            )
+        return response
 
     @app.post("/v1/chat/completions")
     async def chat_completions(request: Request) -> JSONResponse:
@@ -165,5 +209,20 @@ def render_prometheus(metrics: GatewayMetrics, cache: ResponseCache) -> str:
         "# HELP posteriorcache_lint_findings_total Cache-busting prompt layouts seen.",
         "# TYPE posteriorcache_lint_findings_total counter",
         f"posteriorcache_lint_findings_total {metrics.lint_findings}",
+        "# HELP posteriorcache_saved_dollars_total Estimated backend spend avoided.",
+        "# TYPE posteriorcache_saved_dollars_total counter",
+        f"posteriorcache_saved_dollars_total {metrics.saved_dollars:.6f}",
+        "# HELP posteriorcache_request_seconds Gateway latency by cache outcome.",
+        "# TYPE posteriorcache_request_seconds histogram",
     ]
+    for outcome, h in sorted(metrics.latency.items()):
+        for bound, count in zip(h.buckets, h.counts):
+            lines.append(
+                f'posteriorcache_request_seconds_bucket{{outcome="{outcome}",le="{bound}"}} {count}'
+            )
+        lines += [
+            f'posteriorcache_request_seconds_bucket{{outcome="{outcome}",le="+Inf"}} {h.total}',
+            f'posteriorcache_request_seconds_sum{{outcome="{outcome}"}} {h.sum:.6f}',
+            f'posteriorcache_request_seconds_count{{outcome="{outcome}"}} {h.total}',
+        ]
     return "\n".join(lines) + "\n"

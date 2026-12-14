@@ -1,3 +1,4 @@
+import pytest
 import asyncio
 
 import httpx
@@ -143,3 +144,16 @@ def test_lint_endpoint_and_counter():
     client.post("/v1/chat/completions", json=bad)
     assert client.get("/stats").json()["gateway"]["lint_findings"] == 1
     assert "posteriorcache_lint_findings_total 1" in client.get("/metrics").text
+
+
+def test_latency_histogram_and_dollars_saved():
+    client = TestClient(create_app(MockBackend(time_scale=0), dollars_per_mtok=10.0))
+    for _ in range(3):
+        client.post("/v1/chat/completions", json=body("price check"))
+    stats = client.get("/stats").json()["gateway"]
+    assert stats["saved_dollars"] == pytest.approx(stats["saved_tokens"] * 10 / 1e6)
+    assert set(stats["mean_latency_s"]) == {"hit", "miss"}
+    text = client.get("/metrics").text
+    assert 'posteriorcache_request_seconds_count{outcome="hit"} 2' in text
+    assert 'posteriorcache_request_seconds_bucket{outcome="miss",le="+Inf"} 1' in text
+    assert "posteriorcache_saved_dollars_total" in text
