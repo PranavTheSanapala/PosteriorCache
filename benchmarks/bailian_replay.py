@@ -10,7 +10,7 @@ import argparse
 import urllib.request
 from pathlib import Path
 
-from posteriorcache.cache import BlockHashCache, RadixCache
+from posteriorcache.cache import BlockHashCache, PosteriorAdmissionCache, RadixCache
 from posteriorcache.costmodel import CostModel
 from posteriorcache.metrics import summarize
 from posteriorcache.schedulers import ContinuousBatcher, LongestPrefixBatcher
@@ -53,6 +53,14 @@ def main() -> None:
         "continuous + block-hash": lambda: (
             ContinuousBatcher(64),
             BlockUnitCache(BlockHashCache(blocks, block_size=1)),
+        ),
+        "radix + posterior admission": lambda: (
+            ContinuousBatcher(64),
+            # Reuse is learned per session (will this conversation continue?)
+            # with request type as the category prior.
+            PosteriorAdmissionCache(
+                radix(), threshold=0.3, horizon=300, key=lambda r: r.session_id
+            ),
         ),
         "LPM + radix": lambda: (lambda c: (LongestPrefixBatcher(c, 64, max_wait_s=30), c))(radix()),
     }

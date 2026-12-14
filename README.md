@@ -246,11 +246,17 @@ simulated replica, with a 200K-token prefix cache.
 | continuous, no cache | 0.0 | 161 | 2,267 | 52.8 | 2,524 |
 | continuous + radix | 20.3 | 98 | 2,117 | 44.4 | 2,517 |
 | continuous + block-hash | 20.3 | 99 | 2,118 | 44.4 | 2,517 |
+| radix + posterior admission | 25.0 | 91 | 2,073 | 42.1 | 2,516 |
 | LPM + radix | 20.4 | 97 | 2,141 | 44.4 | 2,517 |
 
 - Real chat traffic reuses far less than the synthetic workloads: a 200K-token
   cache serves 20% of prompt tokens, and a 1M-token cache 40% (TTFT p50 161 ms
   to 72 ms, E2E p99 52.8 s to 36.7 s).
+- **Posterior admission works on real traffic.** Learning, per session and
+  request type, whether a conversation is likely to continue within 5 minutes,
+  and caching only those, raises hits from 20.3% to 25.0% with the same memory
+  while inserting only 42% of prompts. Most sessions in the trace are single
+  turns whose prompts would otherwise push out live conversations.
 - Radix tree and block-hash caches are indistinguishable here, because the
   trace's prefix sharing happens on 16-token block boundaries.
 - GPU busy time barely moves: in this trace outputs average ~400 tokens, so
