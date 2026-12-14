@@ -1,0 +1,57 @@
+"""Run the gateway: ``posteriorcache-gateway --upstream http://localhost:8000/v1``."""
+
+from __future__ import annotations
+
+import argparse
+import os
+
+from .app import create_app
+from .backends import MockBackend, OpenAICompatibleBackend
+from .response_cache import ResponseCache
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(description="OpenAI-compatible caching gateway")
+    p.add_argument(
+        "--upstream",
+        default=os.environ.get("POSTERIORCACHE_UPSTREAM", "mock"),
+        help="OpenAI-compatible base URL (e.g. http://localhost:8000/v1), or 'mock'",
+    )
+    p.add_argument("--host", default="127.0.0.1")
+    p.add_argument("--port", type=int, default=8080)
+    p.add_argument("--max-entries", type=int, default=10_000)
+    p.add_argument("--ttl", type=float, default=3600.0, help="cache entry lifetime, seconds")
+    p.add_argument(
+        "--admission-threshold",
+        type=float,
+        default=None,
+        help="enable posterior admission: min reuse probability to cache a response",
+    )
+    p.add_argument("--reuse-horizon", type=float, default=300.0)
+    p.add_argument("--mock-time-scale", type=float, default=1.0)
+    return p
+
+
+def build_app(args: argparse.Namespace):
+    if args.upstream == "mock":
+        backend = MockBackend(time_scale=args.mock_time_scale)
+    else:
+        backend = OpenAICompatibleBackend(args.upstream, os.environ.get("POSTERIORCACHE_API_KEY"))
+    cache = ResponseCache(
+        max_entries=args.max_entries,
+        ttl_s=args.ttl,
+        admission_threshold=args.admission_threshold,
+        horizon=args.reuse_horizon,
+    )
+    return create_app(backend, cache)
+
+
+def main(argv: list[str] | None = None) -> None:
+    import uvicorn
+
+    args = build_parser().parse_args(argv)
+    uvicorn.run(build_app(args), host=args.host, port=args.port)
+
+
+if __name__ == "__main__":
+    main()

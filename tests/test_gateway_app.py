@@ -85,3 +85,12 @@ def test_category_header_drives_admission():
             headers={"X-PosteriorCache-Category": "batch"},
         )
     assert cache.rejected > 0
+
+
+def test_gateway_cli_builds_mock_app_with_admission():
+    from posteriorcache.gateway.__main__ import build_app, build_parser
+
+    app = build_app(build_parser().parse_args(["--admission-threshold", "0.4", "--ttl", "60"]))
+    assert app.state.cache.admission_threshold == 0.4
+    assert app.state.cache.ttl_s == 60
+    assert isinstance(app.state.backend, MockBackend)
