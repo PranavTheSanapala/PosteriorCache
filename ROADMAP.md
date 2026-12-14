@@ -32,7 +32,8 @@ See [docs/research-notes.md](docs/research-notes.md) for the ideas behind these.
 - [x] Bayesian cache admission: Beta-Bernoulli posterior on prefix reuse probability
 - [ ] Workload-aware eviction: per-category reuse posteriors (API vs. chat, single vs. multi-turn)
 - [ ] Depth-aware eviction: weight victims by recompute cost, evict contiguous chunks
-- [ ] Compare LRU vs. LFU vs. posterior vs. depth-aware policies across workload skews
+- [x] Compare LRU vs. LFU vs. posterior policies across workload skews ([results](docs/results/policy-sweep.md))
+- [ ] Repeat the policy sweep on multi-turn sessions (token-level LFU and posterior keys)
 
 ## Phase 3 (week 2): Scheduling, memory and latency SLOs
 - [ ] Longest-prefix-match scheduling with an aging bound against starvation
