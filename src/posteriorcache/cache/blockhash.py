@@ -55,7 +55,12 @@ class BlockHashCache:
                 if not self._make_room():
                     break
                 self._blocks[h] = 0
+            # Pin while inserting so making room for a deeper block cannot
+            # evict this chain's own earlier blocks.
+            self._blocks[h] += 1
             cached.append(h)
+        for h in cached:
+            self._blocks[h] -= 1
         # Touch deepest blocks first so a chain's tail is evicted before its root.
         for h in reversed(cached):
             self._blocks.move_to_end(h)

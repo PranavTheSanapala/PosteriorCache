@@ -37,3 +37,11 @@ def test_pinned_blocks_survive_until_release():
     c.release(r, now=1)
     c.insert_tokens([7] * 8)
     assert c.match_prefix([7] * 8) == 8
+
+
+def test_insert_never_evicts_its_own_chain():
+    c = BlockHashCache(8, block_size=4)  # 2 blocks
+    c.insert_tokens(list(range(12)))  # 3 blocks: only the first 2 fit
+    assert c.match_prefix(list(range(12))) == 8
+    c.insert_tokens([50] * 12)  # evicts the old chain, never its own blocks
+    assert c.match_prefix([50] * 12) == 8
