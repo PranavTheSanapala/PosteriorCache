@@ -53,7 +53,7 @@ See [docs/research-notes.md](docs/research-notes.md) for the ideas behind these.
 - [ ] Semantic cache: embedding similarity lookup for near-duplicate prompts
 - [ ] Prompt-layout linter: flag cache-busting prompts (dynamic content before static)
 - [x] Request coalescing and micro-batching of concurrent identical requests
-- [ ] Prometheus-style metrics endpoint (hit rate, TTFT, tokens saved, $ saved)
+- [x] Prometheus-style metrics endpoint (hit rate, TTFT, tokens saved, $ saved)
 - [ ] Config file, CLI entry point and Dockerfile
 
 ## Phase 5 (week 4): Real-world grounding and release

@@ -20,7 +20,7 @@ import time
 from typing import Any
 
 from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, PlainTextResponse
 
 from .backends import Backend, ChatResponse
 from .response_cache import ResponseCache, is_cacheable, request_key
@@ -98,6 +98,10 @@ def create_app(backend: Backend, cache: ResponseCache | None = None) -> FastAPI:
         cache.put(key, response, category)
         return reply(response, "miss")
 
+    @app.get("/metrics", response_class=PlainTextResponse)
+    async def prometheus() -> str:
+        return render_prometheus(metrics, cache)
+
     @app.get("/healthz")
     async def healthz() -> dict[str, str]:
         return {"status": "ok"}
@@ -107,3 +111,32 @@ def create_app(backend: Backend, cache: ResponseCache | None = None) -> FastAPI:
         return {"gateway": metrics.as_dict(), "cache": cache.stats()}
 
     return app
+
+
+def render_prometheus(metrics: GatewayMetrics, cache: ResponseCache) -> str:
+    """Metrics in the Prometheus text exposition format."""
+    lines = [
+        "# HELP posteriorcache_requests_total Chat completion requests by cache outcome.",
+        "# TYPE posteriorcache_requests_total counter",
+    ]
+    for outcome, n in metrics.by_outcome.items():
+        lines.append(f'posteriorcache_requests_total{{outcome="{outcome}"}} {n}')
+    c = cache.stats()
+    lines += [
+        "# HELP posteriorcache_backend_calls_total Requests forwarded to the backend.",
+        "# TYPE posteriorcache_backend_calls_total counter",
+        f"posteriorcache_backend_calls_total {metrics.backend_calls}",
+        "# HELP posteriorcache_backend_seconds_total Time spent waiting on the backend.",
+        "# TYPE posteriorcache_backend_seconds_total counter",
+        f"posteriorcache_backend_seconds_total {metrics.backend_seconds:.6f}",
+        "# HELP posteriorcache_saved_tokens_total Tokens served without a backend call.",
+        "# TYPE posteriorcache_saved_tokens_total counter",
+        f"posteriorcache_saved_tokens_total {metrics.saved_tokens}",
+        "# HELP posteriorcache_cache_entries Responses currently cached.",
+        "# TYPE posteriorcache_cache_entries gauge",
+        f"posteriorcache_cache_entries {c['entries']}",
+        "# HELP posteriorcache_admission_rejected_total Responses the admission policy skipped.",
+        "# TYPE posteriorcache_admission_rejected_total counter",
+        f"posteriorcache_admission_rejected_total {c['rejected']}",
+    ]
+    return "\n".join(lines) + "\n"

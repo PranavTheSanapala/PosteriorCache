@@ -94,3 +94,13 @@ def test_gateway_cli_builds_mock_app_with_admission():
     assert app.state.cache.admission_threshold == 0.4
     assert app.state.cache.ttl_s == 60
     assert isinstance(app.state.backend, MockBackend)
+
+
+def test_prometheus_metrics():
+    client = TestClient(create_app(MockBackend(time_scale=0)))
+    client.post("/v1/chat/completions", json=body())
+    client.post("/v1/chat/completions", json=body())
+    text = client.get("/metrics").text
+    assert 'posteriorcache_requests_total{outcome="hit"} 1' in text
+    assert "posteriorcache_backend_calls_total 1" in text
+    assert "# TYPE posteriorcache_saved_tokens_total counter" in text
