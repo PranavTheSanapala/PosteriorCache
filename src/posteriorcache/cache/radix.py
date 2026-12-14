@@ -36,10 +36,18 @@ class _Node:
 class RadixCache:
     """Token-level prefix cache with a capacity measured in tokens."""
 
-    def __init__(self, capacity_tokens: int):
+    def __init__(self, capacity_tokens: int, partial_eviction: bool = True):
+        """
+        Args:
+            capacity_tokens: KV capacity in tokens.
+            partial_eviction: trim only as many tokens as needed from the tail
+                of the least recently used leaf, instead of dropping the whole
+                leaf (often an entire conversation branch).
+        """
         if capacity_tokens < 0:
             raise ValueError("capacity_tokens must be non-negative")
         self.capacity_tokens = capacity_tokens
+        self.partial_eviction = partial_eviction
         self.root = _Node((), None, 0.0)
         self.used_tokens = 0
         self.evicted_tokens = 0
@@ -133,6 +141,13 @@ class RadixCache:
         heapq.heapify(heap)
         while heap and self.used_tokens + needed > self.capacity_tokens:
             _, _, leaf = heapq.heappop(heap)
+            excess = self.used_tokens + needed - self.capacity_tokens
+            if self.partial_eviction and excess < len(leaf.key):
+                # KV is prefix-ordered, so dropping the tail keeps the head valid.
+                leaf.key = leaf.key[: len(leaf.key) - excess]
+                self.used_tokens -= excess
+                self.evicted_tokens += excess
+                break
             parent = leaf.parent
             del parent.children[leaf.key[0]]
             self.used_tokens -= len(leaf.key)

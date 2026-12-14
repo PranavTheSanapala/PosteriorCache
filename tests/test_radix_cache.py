@@ -22,7 +22,7 @@ def test_split_shares_common_prefix_storage():
 
 
 def test_leaf_first_lru_eviction_keeps_shared_root():
-    c = RadixCache(7)
+    c = RadixCache(7, partial_eviction=False)
     c.insert_tokens((1, 2, 3, 4), now=0)  # root 1,2 + branch 3,4
     c.insert_tokens((1, 2, 5, 6), now=1)
     c.insert_tokens((1, 2, 7, 8), now=2)  # needs 2 tokens: evicts (3,4)
@@ -57,3 +57,22 @@ def test_release_caches_reply_for_next_turn():
 def test_requires_token_ids():
     with pytest.raises(ValueError):
         RadixCache(10).lookup(Request(0, 0.0, 0, 1, 1, 1), now=0)
+
+
+def test_partial_eviction_trims_leaf_tail():
+    c = RadixCache(8)
+    c.insert_tokens((1, 2, 3, 4, 5, 6), now=0)
+    c.insert_tokens((9, 9), now=1)  # full: frees 0 tokens, fits exactly
+    c.insert_tokens((7, 7, 7), now=2)  # trims 3 tokens off the oldest leaf
+    assert c.match_prefix((1, 2, 3, 4, 5, 6)) == 3
+    assert c.match_prefix((7, 7, 7)) == 3
+    assert c.used_tokens == 8 and c.evicted_tokens == 3
+
+
+def test_whole_leaf_eviction_when_partial_disabled():
+    c = RadixCache(8, partial_eviction=False)
+    c.insert_tokens((1, 2, 3, 4, 5, 6), now=0)
+    c.insert_tokens((9, 9), now=1)
+    c.insert_tokens((7, 7, 7), now=2)
+    assert c.match_prefix((1, 2, 3, 4, 5, 6)) == 0
+    assert c.evicted_tokens == 6
