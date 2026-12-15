@@ -135,3 +135,89 @@ class LongestPrefixBatcher(ContinuousBatcher):
             queue.clear()
             queue.extend(ordered)
         return super().admit(queue, running)
+
+
+class OutputLengthPredictor:
+    """Predicts a request's output length before it runs.
+
+    ``mode="oracle"`` returns the true length (an upper bound on what any
+    predictor can achieve). ``mode="category"`` learns a per-category running
+    mean of finished requests, a cheap stand-in for the learned rankers used in
+    production (e.g. Fu et al., 2024), falling back to ``prior`` until a
+    category has been seen.
+    """
+
+    def __init__(self, mode: str = "category", prior: float = 128.0):
+        if mode not in ("oracle", "category"):
+            raise ValueError("mode must be 'oracle' or 'category'")
+        self.mode = mode
+        self.prior = prior
+        self._sum: dict[str, float] = {}
+        self._count: dict[str, int] = {}
+
+    def observe(self, request: Request) -> None:
+        cat = request.category
+        self._sum[cat] = self._sum.get(cat, 0.0) + request.output_len
+        self._count[cat] = self._count.get(cat, 0) + 1
+
+    def predict(self, request: Request) -> float:
+        if self.mode == "oracle":
+            return float(request.output_len)
+        n = self._count.get(request.category, 0)
+        return self._sum[request.category] / n if n else self.prior
+
+
+class ShortestJobFirstBatcher(ContinuousBatcher):
+    """Continuous batching that admits the request with the least work first.
+
+    Work is the predicted output length (each token is one decode iteration)
+    plus the uncached prompt tokens scaled by ``prefill_tokens_per_step``, the
+    prefill tokens that cost about as much as one decode step. SJF minimises
+    mean latency under load; ``max_wait_s`` ages starving long jobs back to
+    FCFS so they cannot wait forever.
+    """
+
+    def __init__(
+        self,
+        max_batch: int = 64,
+        max_prefill_tokens: int = 4096,
+        predictor: OutputLengthPredictor | None = None,
+        cache=None,
+        prefill_tokens_per_step: float = 256.0,
+        max_wait_s: float = 5.0,
+    ):
+        super().__init__(max_batch, max_prefill_tokens)
+        self.predictor = predictor or OutputLengthPredictor()
+        self.cache = cache
+        self.prefill_tokens_per_step = prefill_tokens_per_step
+        self.max_wait_s = max_wait_s
+        self.now = 0.0
+        self._watching: dict[int, Request] = {}
+
+    def _learn(self, running: Sequence[Request]) -> None:
+        # Finished requests leave the batch between iterations, so learn from
+        # the ones we admitted earlier that are now done.
+        for rid, r in list(self._watching.items()):
+            if r.done:
+                self.predictor.observe(r)
+                del self._watching[rid]
+
+    def job_size(self, r: Request) -> float:
+        uncached = r.prompt_len - cached_prefix_len(self.cache, r)
+        return self.predictor.predict(r) + uncached / self.prefill_tokens_per_step
+
+    def admit(self, queue, running):
+        self._learn(running)
+        if len(queue) > 1:
+            def priority(r: Request):
+                if self.now - r.arrival_time > self.max_wait_s:
+                    return (0, r.arrival_time)
+                return (1, self.job_size(r), r.arrival_time)
+
+            ordered = sorted(queue, key=priority)
+            queue.clear()
+            queue.extend(ordered)
+        admitted = super().admit(queue, running)
+        for r in admitted:
+            self._watching[r.id] = r
+        return admitted
