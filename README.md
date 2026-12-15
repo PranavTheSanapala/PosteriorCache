@@ -315,6 +315,7 @@ GPU-only, paying only the copy time.
 | `metrics.py` | TTFT, TPOT, latency percentiles, throughput, $ per 1M tokens |
 | `cli.py` | `posteriorcache-bench` comparison table |
 | `calibrate.py` | `posteriorcache-calibrate`: fit cost-model constants to `vllm bench serve` runs ([guide](docs/calibration.md)) |
+| `loadgen.py` | `posteriorcache-loadgen`: streaming TTFT/TPOT benchmark of any live OpenAI-compatible endpoint ([guide](docs/live-endpoint.md)) |
 | `traces.py` | Loader for the Qwen Bailian production traces |
 | `gateway/` | FastAPI gateway: backends, response cache, coalescing, metrics |
 

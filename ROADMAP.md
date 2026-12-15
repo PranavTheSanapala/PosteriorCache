@@ -63,5 +63,5 @@ See [docs/research-notes.md](docs/research-notes.md) for the ideas behind these.
 - [x] Replay the Qwen Bailian production trace (alibaba-edu/qwen-bailian-usagetraces-anon) through the simulator
 - [x] Posterior admission on the Bailian trace (per-session keys, per-type categories)
 - [x] `vllm bench` calibration script that fits CostModel constants on real hardware
-- [ ] Optional adapter to benchmark a live OpenAI-compatible endpoint
+- [x] Optional adapter to benchmark a live OpenAI-compatible endpoint (`posteriorcache-loadgen`, docs/live-endpoint.md)
 - [ ] Plots and a results report in docs/
