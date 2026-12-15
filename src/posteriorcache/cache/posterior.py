@@ -1,0 +1,135 @@
+"""Bayesian (posterior-driven) cache admission: the idea PosteriorCache is named for.
+
+A prefix is worth caching only if it is likely to be requested again before it
+would be evicted. We estimate that probability online with a Beta-Bernoulli
+model:
+
+* Each time a key (a prefix) is seen, that is a trial. If the same key comes
+  back within ``horizon`` seconds the trial is a success, otherwise a failure.
+* Every traffic category ("chat", "batch-api", ...) has its own Beta posterior
+  over the reuse probability, so a never-seen key borrows strength from its
+  category (an empirical-Bayes prior). This is the workload-aware idea from
+  Wang et al., "KVCache Cache in the Wild" (USENIX ATC 2025).
+* A key's own history then updates that prior: posterior
+  ``Beta(m * p_cat + s_key, m * (1 - p_cat) + f_key)``, with prior strength ``m``.
+
+:class:`PosteriorAdmissionCache` wraps any cache and only inserts a prefix when
+the posterior mean (or a Thompson sample) clears a threshold.
+"""
+
+from __future__ import annotations
+
+import random
+from collections import deque
+from dataclasses import dataclass
+from typing import Callable, Hashable
+
+from ..workload import Request
+
+
+@dataclass
+class BetaPosterior:
+    alpha: float = 1.0
+    beta: float = 1.0
+
+    @property
+    def mean(self) -> float:
+        return self.alpha / (self.alpha + self.beta)
+
+    def update(self, success: bool) -> None:
+        if success:
+            self.alpha += 1
+        else:
+            self.beta += 1
+
+    def sample(self, rng: random.Random) -> float:
+        return rng.betavariate(self.alpha, self.beta)
+
+
+class ReuseModel:
+    """Online estimate of P(key is reused within ``horizon`` seconds)."""
+
+    def __init__(self, horizon: float = 60.0, prior_strength: float = 4.0):
+        if horizon <= 0 or prior_strength <= 0:
+            raise ValueError("horizon and prior_strength must be positive")
+        self.horizon = horizon
+        self.prior_strength = prior_strength
+        self.categories: dict[str, BetaPosterior] = {}
+        self._keys: dict[Hashable, list[int]] = {}  # key -> [successes, failures]
+        self._open: dict[Hashable, tuple[float, str]] = {}  # key -> (seen at, category)
+        self._expiry: deque[tuple[float, Hashable]] = deque()
+
+    def observe(self, key: Hashable, category: str, now: float) -> None:
+        """Record that ``key`` was requested at time ``now``."""
+        self._expire(now)
+        opened = self._open.get(key)
+        if opened is not None:
+            self._close(key, opened[1], success=now - opened[0] <= self.horizon)
+        self._open[key] = (now, category)
+        self._expiry.append((now, key))
+
+    def probability(self, key: Hashable, category: str) -> BetaPosterior:
+        """Posterior over the reuse probability of ``key``."""
+        cat = self.categories.get(category, BetaPosterior())
+        s, f = self._keys.get(key, (0, 0))
+        m = self.prior_strength
+        return BetaPosterior(m * cat.mean + s, m * (1 - cat.mean) + f)
+
+    def _expire(self, now: float) -> None:
+        while self._expiry and now - self._expiry[0][0] > self.horizon:
+            seen, key = self._expiry.popleft()
+            opened = self._open.get(key)
+            if opened is not None and opened[0] == seen:
+                del self._open[key]
+                self._close(key, opened[1], success=False)
+
+    def _close(self, key: Hashable, category: str, success: bool) -> None:
+        self.categories.setdefault(category, BetaPosterior()).update(success)
+        counts = self._keys.setdefault(key, [0, 0])
+        counts[0 if success else 1] += 1
+
+
+def prefix_key(request: Request) -> Hashable:
+    return request.prefix_id
+
+
+class PosteriorAdmissionCache:
+    """Wraps a prefix cache and admits only prefixes likely to be reused."""
+
+    def __init__(
+        self,
+        inner,
+        *,
+        threshold: float = 0.5,
+        horizon: float = 60.0,
+        prior_strength: float = 4.0,
+        thompson: bool = False,
+        key: Callable[[Request], Hashable] = prefix_key,
+        seed: int = 0,
+    ):
+        self.inner = inner
+        self.threshold = threshold
+        self.thompson = thompson
+        self.key = key
+        self.model = ReuseModel(horizon, prior_strength)
+        self.rng = random.Random(seed)
+        self.admitted = 0
+        self.rejected = 0
+
+    def lookup(self, request: Request, now: float) -> int:
+        self.model.observe(self.key(request), request.category, now)
+        return self.inner.lookup(request, now)
+
+    def insert(self, request: Request, now: float) -> None:
+        posterior = self.model.probability(self.key(request), request.category)
+        p = posterior.sample(self.rng) if self.thompson else posterior.mean
+        if p >= self.threshold:
+            self.admitted += 1
+            self.inner.insert(request, now)
+        else:
+            self.rejected += 1
+
+    def release(self, request: Request, now: float) -> None:
+        release = getattr(self.inner, "release", None)
+        if release is not None:
+            release(request, now)

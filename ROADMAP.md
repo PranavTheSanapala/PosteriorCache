@@ -1,0 +1,67 @@
+# Roadmap
+
+Four-week plan (Dec 14, 2026 to Jan 11, 2027) from research simulator to a usable
+product: an OpenAI-compatible inference gateway that cuts latency and cost with
+posterior-driven caching and smart batching. Each item lands as a few small,
+tested commits. Check items off as they land.
+
+| Week | Dates | Focus |
+| --- | --- | --- |
+| 1 | Dec 14 to Dec 20 | Simulator foundations (done) and posterior caching research |
+| 2 | Dec 21 to Dec 27 | KV memory, scheduling, latency SLOs |
+| 3 | Dec 28 to Jan 3 | The product: inference gateway service |
+| 4 | Jan 4 to Jan 11 | Real-world grounding, benchmarks, docs, v1.0 release |
+
+## Phase 1: Simulator foundations
+- [x] Project scaffold: packaging, CI, roadmap
+- [x] Synthetic workload generator (Poisson arrivals, shared system prompts)
+- [x] GPU cost model (prefill / decode step time, $ per GPU-hour)
+- [x] Metrics: TTFT, TPOT, end-to-end latency percentiles, throughput, $ per 1M tokens
+- [x] Discrete-event serving simulator
+- [x] Static batching vs. continuous (iteration-level) batching
+- [x] LRU prefix cache that skips prefill for shared prompt prefixes
+- [x] Benchmark CLI that prints a comparison table
+
+## Phase 2 (week 1): Caching research (the "posterior" in PosteriorCache)
+See [docs/research-notes.md](docs/research-notes.md) for the ideas behind these.
+- [x] Token-level workloads: real token sequences and multi-turn sessions (append-only history)
+- [x] Radix-tree prefix cache with longest-prefix (partial) hits
+- [x] Leaf-first LRU eviction that protects referenced and shared root nodes
+- [x] Block-hash-chained cache (vLLM APC style) as a comparison index
+- [x] Partial-leaf eviction in RadixCache (evict a leaf's tail, not the whole branch)
+- [x] Bayesian cache admission: Beta-Bernoulli posterior on prefix reuse probability
+- [ ] Workload-aware eviction: per-category reuse posteriors (API vs. chat, single vs. multi-turn)
+- [x] Depth-aware eviction: weight victims by recompute cost, evict contiguous chunks (no measurable gain at 7B scale; see research notes)
+- [x] Compare LRU vs. LFU vs. posterior policies across workload skews ([results](docs/results/policy-sweep.md))
+- [ ] Repeat the policy sweep on multi-turn sessions (token-level LFU and posterior keys)
+
+## Phase 3 (week 2): Scheduling, memory and latency SLOs
+- [x] Longest-prefix-match scheduling with an aging bound against starvation
+- [x] Paged KV block manager with memory capacity limits and preemption
+- [x] Multi-tenant fairness (PrefixShield-style responsibility) to protect warm tenants
+- [x] Two-tier memory (HBM + DRAM offload) with write-through and PCIe load cost
+- [x] Chunked prefill to protect decode latency
+- [x] Short-prompt-first chunk ordering to recover TTFT under chunked prefill
+- [x] Shortest-job-first and SLO-aware schedulers ([results](docs/results/sjf-slo-scheduling.md))
+- [ ] Prefill/decode disaggregation model
+- [x] Speculative decoding cost model (draft acceptance rate vs. speedup) ([results](docs/results/speculative-decoding.md))
+- [ ] Autoscaling simulation: replicas vs. cost under a p99 latency SLO
+
+## Phase 4 (week 3): Inference gateway product
+- [x] Async OpenAI-compatible `/v1/chat/completions` gateway (FastAPI) in front of any backend
+- [x] Mock backend with the cost model's latency, for tests and demos
+- [x] Exact prefix / response cache in the gateway with the posterior admission policy
+- [x] Semantic cache: embedding similarity lookup for near-duplicate prompts
+- [x] Prompt-layout linter: flag cache-busting prompts (dynamic content before static)
+- [x] Request coalescing and micro-batching of concurrent identical requests
+- [x] Prometheus-style metrics endpoint (outcomes, backend time, tokens saved)
+- [x] Gateway latency histograms and $ saved estimate in /metrics
+- [x] CLI entry point and Dockerfile
+- [x] Config file for gateway settings
+
+## Phase 5 (week 4): Real-world grounding and release
+- [x] Replay the Qwen Bailian production trace (alibaba-edu/qwen-bailian-usagetraces-anon) through the simulator
+- [x] Posterior admission on the Bailian trace (per-session keys, per-type categories)
+- [ ] `vllm bench` calibration script that fits CostModel constants on real hardware
+- [ ] Optional adapter to benchmark a live OpenAI-compatible endpoint
+- [ ] Plots and a results report in docs/

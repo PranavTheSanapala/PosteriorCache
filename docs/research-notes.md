@@ -1,0 +1,121 @@
+# Research notes
+
+Short summaries of ideas that shape the roadmap. Numbers quoted from papers are
+claims until we reproduce them in the simulator; each is marked **(to verify)**.
+
+## Prefix caching foundations
+- **Causal-mask invariance.** With a lower-triangular attention mask, two requests
+  that share an identical token prefix produce identical K/V tensors for that
+  prefix at every layer, so the prefix's KV cache can be shared.
+- **Radix-tree KV index (SGLang RadixAttention).** Store cached prefixes as a
+  compressed radix trie whose edges hold token runs pointing at KV pages. Gives
+  partial (longest-prefix) hits, not just whole-prompt hits.
+- **Block-hash chaining (vLLM automatic prefix caching).** With fixed-size blocks,
+  hash each block as `H_k = hash(H_{k-1}, tokens_k, metadata)` so a prefix is
+  found with O(1) lookups per block. Simpler than a trie; hits only at block
+  boundaries.
+- **Leaf-first LRU eviction.** In a radix tree, evict unreferenced leaves first, so
+  shared roots (system prompts, tool schemas) survive memory pressure.
+
+## Scheduling
+- **Longest-prefix-match (LPM) scheduling.** FCFS interleaves unrelated prompts
+  and thrashes the cache; ordering the queue by longest cached prefix groups
+  requests on the same branch. Reported up to 6.4x throughput and 3.7x lower TTFT
+  for SGLang **(to verify)**. Risk: starvation of cold prompts, so it needs an
+  aging bound.
+
+## Eviction policy
+- **Recency beats frequency for KV blocks.** Production KV blocks are reused
+  within short sessions (reported median intra-session gap ~8 s, p99 lifetime
+  under ~97 s for API traffic **(to verify)**), so LRU is a strong baseline and
+  LFU mostly measures session length.
+- **Workload-aware eviction.** Fit reuse-probability distributions per request
+  category (API vs. chat, single vs. multi-turn) and prioritize blocks by them;
+  reported +3.9% hit ratio and up to 41.9% lower queued TTFT **(to verify)**. This
+  is the natural home for PosteriorCache's per-category Beta posteriors.
+- **Depth-aware (compute-aware) eviction.** A miss deep in a long prompt costs
+  more to recompute because attention spans all earlier tokens. Weight victims by
+  recompute cost, and evict contiguous partial-node chunks to avoid
+  fragmentation; reported -19.9% TTFT, +18.8% prefill throughput **(to verify)**.
+- **Tier-adaptive granularity.** Block-level eviction on GPU HBM; session-level
+  eviction in DRAM/SSD tiers (Mooncake, LMCache) to cut index overhead.
+
+### Our result: depth-aware eviction (Dec 14)
+Implemented as Greedy-Dual eviction in `RadixCache(eviction="depth")`, with
+per-token recompute cost `1 + 3.7e-5 * position` (7B attention / linear FLOP
+ratio). On chat sessions (16K-token cache) it matches LRU within noise (64.5%
+vs. 64.5% hits, p99 TTFT 622 vs. 625 ms), and on long-context sessions (8K
+system prompts, up to 47K-token prompts) it saves only 0.4% of GPU busy time.
+At this model size attention is a small share of prefill, so position barely
+changes recompute cost. The reported gains likely need larger models, much
+longer contexts, or a cost model that includes FlashAttention's real scaling;
+revisit after calibrating the cost model against vLLM.
+
+### Our result: posterior admission on real traffic (Dec 14)
+On 3,000 requests of the Bailian traceA, a radix cache (200K tokens) that
+admits a prompt only when the Beta posterior says its session is likely to
+continue within 300 s (category prior per request type) gets 25.0% token hits
+vs. 20.3% for admit-everything, inserting 42% of prompts. This is consistent
+with the trace paper's observation that reuse is concentrated in a minority of
+multi-turn sessions, and it is the project's main positive result so far.
+
+## Multi-tenant fairness
+- **Admission debt (PrefixShield).** One tenant flooding new prefixes evicts
+  another tenant's warm cache. Meter newly materialized blocks into a per-tenant
+  debt bucket, gate promotion while debt is outstanding, and pick eviction
+  victims by projected debt.
+
+## Prompt layout (product feature)
+- Hash chains start at token 0, so changing any early token invalidates every
+  later block. Order prompts static to dynamic: system instructions, sorted tool
+  schemas, reference context, few-shot examples, append-only history, then
+  timestamps / IDs / the current user turn. Reported up to 93.8% less prefill in
+  20+ turn agent sessions **(to verify)**. The gateway can lint for this.
+
+## Sources
+- Liu, Yu, Yang (Harvard). *When Fancy Eviction Fails: Rethinking Cache
+  Replacement For LLM Prefix Reuse.* [arXiv 2609.28870](https://arxiv.org/pdf/2609.28870).
+  Recency vs. frequency, 8.2 s median intra-session gap.
+- Wang et al. (Alibaba / SJTU). *KVCache Cache in the Wild: Characterizing and
+  Optimizing KVCache Cache at a Large Cloud Provider.* USENIX ATC 2025,
+  [arXiv 2506.02634](https://arxiv.org/abs/2506.02634). Workload-aware eviction.
+- Wang, Buyya (Melbourne). *Preserving Admission Responsibility in Multi-Tenant
+  Large Language Model Prefix Caches.* [arXiv 2608.01657](https://arxiv.org/pdf/2608.01657).
+  PrefixShield admission debt.
+
+## Traces
+- Qwen Bailian anonymized production traces (timestamps, categories, session
+  links, salted token-block hashes):
+  [alibaba-edu/qwen-bailian-usagetraces-anon](https://github.com/alibaba-edu/qwen-bailian-usagetraces-anon).
+  Verified to exist and reachable from CI; first trace to support.
+- FreeInference / Chutes traces (reported at `harvardMadsys/2026_prefixcache` on
+  Hugging Face) and Claude Code agent replays (reported at
+  `semianalysisai/cc-traces-weka-062126`): not yet verified.
+
+## Cost-model calibration
+- No published 8B-on-A100/H100 prefill and decode numbers found yet. Plan: provide
+  a `vllm bench`-driven calibration script so anyone with a GPU can fit
+  `CostModel` constants, and keep the current bandwidth-based estimates as defaults.
+
+## Speculative decoding
+
+- Expected tokens per verify step with per-token acceptance alpha and k drafts:
+  (1 - alpha^(k+1)) / (1 - alpha) ([Leviathan et al. 2023](https://arxiv.org/abs/2211.17192)).
+- Gains shrink at large batch because verification becomes compute bound; SmartSpec
+  picks the draft length per step to maximise goodput ([arXiv 2406.14066](https://arxiv.org/abs/2406.14066)).
+- MagicDec shows that with long contexts KV loading keeps decode memory bound, so
+  speculation helps even at high batch ([arXiv 2408.11049](https://arxiv.org/abs/2408.11049)).
+- Implemented in `posteriorcache.speculative`; results in [docs/results/speculative-decoding.md](results/speculative-decoding.md).
+
+## SJF and SLO-aware scheduling (Dec 15, 2026)
+
+- FCFS causes head-of-line blocking; SJF needs output lengths, which are unknown, but a
+  learned *ranker* (relative order only) is enough to approximate it and cuts chatbot
+  latency 2.8x ([Fu et al., NeurIPS 2024, arXiv 2408.15792](https://arxiv.org/abs/2408.15792)).
+- Goodput (requests/s that meet TTFT and TPOT SLOs) is the serving metric that maps to
+  cost per useful request ([DistServe, arXiv 2401.09670](https://arxiv.org/abs/2401.09670)).
+- Implemented as `ShortestJobFirstBatcher` (uncached prefill + predicted decode) and
+  `SLOAwareBatcher` (EDF, defers hopeless requests); results in
+  [docs/results/sjf-slo-scheduling.md](results/sjf-slo-scheduling.md).
+
+Ideas brief from Kalyan, Dec 14, 2026; sources above checked the same day.

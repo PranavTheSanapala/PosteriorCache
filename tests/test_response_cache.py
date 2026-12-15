@@ -1,0 +1,55 @@
+from posteriorcache.gateway.response_cache import ResponseCache, is_cacheable, request_key
+
+
+class FakeClock:
+    def __init__(self):
+        self.t = 0.0
+
+    def __call__(self):
+        return self.t
+
+
+def body(text="hi", **kw):
+    return {"model": "m", "messages": [{"role": "user", "content": text}], "temperature": 0, **kw}
+
+
+def test_key_ignores_field_order_and_irrelevant_fields():
+    a = {"temperature": 0, "model": "m", "messages": [{"content": "x", "role": "user"}]}
+    b = {"model": "m", "messages": [{"role": "user", "content": "x"}], "temperature": 0, "user": "u"}
+    assert request_key(a) == request_key(b)
+    assert request_key(body("a")) != request_key(body("b"))
+
+
+def test_only_deterministic_requests_are_cacheable():
+    assert is_cacheable(body())
+    assert not is_cacheable({**body(), "temperature": 0.7})
+    assert not is_cacheable({"messages": []})  # default temperature is 1
+    assert not is_cacheable({**body(), "stream": True})
+    assert not is_cacheable({**body(), "n": 2})
+
+
+def test_hit_miss_ttl_and_lru():
+    clock = FakeClock()
+    c = ResponseCache(max_entries=2, ttl_s=10, clock=clock)
+    assert c.get("a") is None
+    c.put("a", {"r": 1})
+    assert c.get("a") == {"r": 1}
+    c.put("b", {"r": 2})
+    assert c.get("a") == {"r": 1}  # a is now more recent than b
+    c.put("c", {"r": 3})  # evicts b
+    assert c.get("b") is None and c.get("a") == {"r": 1}
+    clock.t = 11
+    assert c.get("a") is None  # expired
+    assert c.stats()["hits"] == 3
+
+
+def test_admission_learns_to_skip_one_off_category():
+    clock = FakeClock()
+    c = ResponseCache(admission_threshold=0.5, horizon=10, clock=clock)
+    for i in range(30):
+        clock.t += 1
+        for key, cat in (("faq", "chat"), (f"job-{i}", "batch")):
+            if c.get(key, cat) is None:
+                c.put(key, {"k": key}, cat)
+    assert c.get("faq", "chat") is not None
+    assert c.rejected > 10

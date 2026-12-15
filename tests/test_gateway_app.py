@@ -1,0 +1,182 @@
+import pytest
+import asyncio
+
+import httpx
+from fastapi.testclient import TestClient
+
+from posteriorcache.gateway.app import create_app
+from posteriorcache.gateway.backends import MockBackend
+from posteriorcache.gateway.response_cache import ResponseCache
+
+
+def body(text="hi", temperature=0):
+    return {"model": "m", "messages": [{"role": "user", "content": text}], "temperature": temperature}
+
+
+def test_miss_then_hit():
+    backend = MockBackend(time_scale=0)
+    client = TestClient(create_app(backend))
+    r1 = client.post("/v1/chat/completions", json=body())
+    r2 = client.post("/v1/chat/completions", json=body())
+    assert r1.headers["x-posteriorcache"] == "miss"
+    assert r2.headers["x-posteriorcache"] == "hit"
+    assert r1.json() == r2.json()
+    assert backend.calls == 1
+
+
+def test_sampling_requests_bypass_cache():
+    backend = MockBackend(time_scale=0)
+    client = TestClient(create_app(backend))
+    for _ in range(2):
+        r = client.post("/v1/chat/completions", json=body(temperature=0.8))
+        assert r.headers["x-posteriorcache"] == "bypass"
+    assert backend.calls == 2
+
+
+def test_concurrent_identical_requests_are_coalesced():
+    backend = MockBackend(time_scale=0)
+    backend_delay = asyncio.Event()
+
+    original = backend.complete
+
+    async def slow_complete(b):
+        await backend_delay.wait()
+        return await original(b)
+
+    backend.complete = slow_complete
+    app = create_app(backend)
+
+    async def scenario():
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://gw") as client:
+            tasks = [
+                asyncio.create_task(client.post("/v1/chat/completions", json=body("same")))
+                for _ in range(5)
+            ]
+            await asyncio.sleep(0.05)
+            backend_delay.set()
+            return await asyncio.gather(*tasks)
+
+    responses = asyncio.run(scenario())
+    outcomes = sorted(r.headers["x-posteriorcache"] for r in responses)
+    assert outcomes == ["coalesced"] * 4 + ["miss"]
+    assert backend.calls == 1
+
+
+def test_stats_endpoint_reports_savings():
+    client = TestClient(create_app(MockBackend(time_scale=0), ResponseCache()))
+    for _ in range(3):
+        client.post("/v1/chat/completions", json=body())
+    stats = client.get("/stats").json()
+    assert stats["gateway"]["requests_hit"] == 2
+    assert stats["gateway"]["saved_tokens"] > 0
+    assert stats["cache"]["hit_rate"] > 0.6
+    assert client.get("/healthz").json() == {"status": "ok"}
+
+
+def test_category_header_drives_admission():
+    ticks = iter(range(10_000))
+    # Each cache call advances a fake clock by 1 s, so unseen keys expire fast.
+    cache = ResponseCache(admission_threshold=0.5, horizon=5, clock=lambda: next(ticks))
+    client = TestClient(create_app(MockBackend(time_scale=0), cache))
+    for i in range(30):
+        client.post(
+            "/v1/chat/completions",
+            json=body(f"job {i}"),
+            headers={"X-PosteriorCache-Category": "batch"},
+        )
+    assert cache.rejected > 0
+
+
+def test_gateway_cli_builds_mock_app_with_admission():
+    from posteriorcache.gateway.__main__ import build_app, build_parser
+
+    app = build_app(build_parser().parse_args(["--admission-threshold", "0.4", "--ttl", "60"]))
+    assert app.state.cache.admission_threshold == 0.4
+    assert app.state.cache.ttl_s == 60
+    assert isinstance(app.state.backend, MockBackend)
+
+
+def test_prometheus_metrics():
+    client = TestClient(create_app(MockBackend(time_scale=0)))
+    client.post("/v1/chat/completions", json=body())
+    client.post("/v1/chat/completions", json=body())
+    text = client.get("/metrics").text
+    assert 'posteriorcache_requests_total{outcome="hit"} 1' in text
+    assert "posteriorcache_backend_calls_total 1" in text
+    assert "# TYPE posteriorcache_saved_tokens_total counter" in text
+
+
+def test_semantic_cache_serves_rewordings():
+    from posteriorcache.gateway.semantic import SemanticCache
+
+    backend = MockBackend(time_scale=0)
+    client = TestClient(create_app(backend, semantic=SemanticCache(threshold=0.85)))
+    r1 = client.post("/v1/chat/completions", json=body("How do I reset my password?"))
+    r2 = client.post("/v1/chat/completions", json=body("how do i reset my password"))
+    r3 = client.post("/v1/chat/completions", json=body("What is the capital of France?"))
+    assert [r.headers["x-posteriorcache"] for r in (r1, r2, r3)] == ["miss", "semantic", "miss"]
+    assert r2.json() == r1.json()
+    assert backend.calls == 2
+
+
+def test_gateway_cli_semantic_flag():
+    from posteriorcache.gateway.__main__ import build_app, build_parser
+
+    app = build_app(build_parser().parse_args(["--semantic-threshold", "0.9"]))
+    assert app.state.semantic.threshold == 0.9
+    assert build_app(build_parser().parse_args([])).state.semantic is None
+
+
+def test_lint_endpoint_and_counter():
+    client = TestClient(create_app(MockBackend(time_scale=0)))
+    bad = {
+        "model": "m",
+        "temperature": 0,
+        "messages": [
+            {"role": "system", "content": "Now: 2026-12-14T10:00:00Z"},
+            {"role": "user", "content": "hi"},
+        ],
+    }
+    r = client.post("/v1/lint", json=bad).json()
+    assert r["cache_friendly"] is False
+    assert r["findings"][0]["rule"] == "dynamic-content-early"
+    client.post("/v1/chat/completions", json=bad)
+    assert client.get("/stats").json()["gateway"]["lint_findings"] == 1
+    assert "posteriorcache_lint_findings_total 1" in client.get("/metrics").text
+
+
+def test_latency_histogram_and_dollars_saved():
+    client = TestClient(create_app(MockBackend(time_scale=0), dollars_per_mtok=10.0))
+    for _ in range(3):
+        client.post("/v1/chat/completions", json=body("price check"))
+    stats = client.get("/stats").json()["gateway"]
+    assert stats["saved_dollars"] == pytest.approx(stats["saved_tokens"] * 10 / 1e6)
+    assert set(stats["mean_latency_s"]) == {"hit", "miss"}
+    text = client.get("/metrics").text
+    assert 'posteriorcache_request_seconds_count{outcome="hit"} 2' in text
+    assert 'posteriorcache_request_seconds_bucket{outcome="miss",le="+Inf"} 1' in text
+    assert "posteriorcache_saved_dollars_total" in text
+
+
+def test_config_file_with_flag_override(tmp_path):
+    from posteriorcache.gateway.__main__ import parse_args
+
+    cfg = tmp_path / "gw.toml"
+    cfg.write_text('[gateway]\nupstream = "mock"\nport = 9000\nadmission_threshold = 0.3\n')
+    args = parse_args(["--config", str(cfg), "--port", "9100"])
+    assert args.upstream == "mock" and args.admission_threshold == 0.3
+    assert args.port == 9100
+
+
+def test_example_config_parses_and_unknown_keys_fail(tmp_path):
+    from pathlib import Path
+
+    from posteriorcache.gateway.__main__ import parse_args
+
+    example = Path(__file__).parent.parent / "examples" / "gateway.toml"
+    assert parse_args(["--config", str(example)]).semantic_threshold == 0.92
+    bad = tmp_path / "bad.toml"
+    bad.write_text("colour = 'blue'\n")
+    with pytest.raises(SystemExit):
+        parse_args(["--config", str(bad)])
