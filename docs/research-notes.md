@@ -131,6 +131,16 @@ multi-turn sessions, and it is the project's main positive result so far.
   round-robin colocated replicas); results in
   [docs/results/pd-disaggregation.md](results/pd-disaggregation.md).
 
+## Session policy sweep at token level (Dec 15, 2026)
+- Repeated the LRU/LFU/posterior sweep on multi-turn sessions in the radix tree
+  ([results](results/session-policy-sweep.md)). Token-level LFU confirms Liu et al.
+  ("When Fancy Eviction Fails", arXiv 2609.28870): counts reward stale branches.
+- Design lesson: admission must gate only a request's private tail. Rejecting a
+  whole one-shot request also drops the system prompt it shares with chat, which
+  made admission worse than plain LRU under overload; `keep_shared_prefix=True`
+  fixes it (+11.7 points of hits, p99 TTFT -26%). Mirrors the KVCache-in-the-Wild
+  observation (Wang et al., ATC 2025) that reuse is concentrated in shared heads.
+
 ## Autoscaling and cold starts (Dec 15, 2026)
 - LLM replicas are slow to add: loading checkpoints dominates cold start (tens of seconds to
   minutes). ServerlessLLM cuts it with multi-tier local checkpoint loading

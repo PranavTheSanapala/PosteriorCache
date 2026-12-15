@@ -27,6 +27,7 @@ likely each one is to be reused, learned online per traffic category.
 | Chunked prefill with shortest-first chunks | 19x smaller decode stalls, median TTFT kept |
 | Prefill/decode disaggregation (2P+2D vs. 4 colocated GPUs, chat overload) | 1.6x SLO goodput, 4x lower p99 TTFT ([results](docs/results/pd-disaggregation.md)) |
 | Autoscaling on a diurnal load (reactive vs. peak-sized fleet) | 23% fewer GPU-hours at 100% SLO; forecasting needed once cold starts reach 120 s ([results](docs/results/autoscaling.md)) |
+| Session-keyed admission on chat + one-shot API traffic (radix cache) | hits 48% to 60%, p99 TTFT -26%; token-level LFU loses 23 points to LRU ([results](docs/results/session-policy-sweep.md)) |
 | Tenant-fair caching next to a noisy neighbour | quiet tenant's hits 40% to 86% |
 | Gateway with posterior admission (load test) | 30% fewer backend calls, mean latency -35% |
 

@@ -33,7 +33,7 @@ See [docs/research-notes.md](docs/research-notes.md) for the ideas behind these.
 - [ ] Workload-aware eviction: per-category reuse posteriors (API vs. chat, single vs. multi-turn)
 - [x] Depth-aware eviction: weight victims by recompute cost, evict contiguous chunks (no measurable gain at 7B scale; see research notes)
 - [x] Compare LRU vs. LFU vs. posterior policies across workload skews ([results](docs/results/policy-sweep.md))
-- [ ] Repeat the policy sweep on multi-turn sessions (token-level LFU and posterior keys)
+- [x] Repeat the policy sweep on multi-turn sessions (token-level LFU and posterior keys) ([results](docs/results/session-policy-sweep.md))
 
 ## Phase 3 (week 2): Scheduling, memory and latency SLOs
 - [x] Longest-prefix-match scheduling with an aging bound against starvation
