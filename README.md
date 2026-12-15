@@ -25,6 +25,9 @@ likely each one is to be reused, learned online per traffic category.
 | Radix-tree KV cache on multi-turn chat | 10x lower p99 TTFT vs. whole-prompt caching |
 | GPU + CPU-memory tiered KV cache | 11x lower p99 TTFT vs. GPU-only |
 | Chunked prefill with shortest-first chunks | 19x smaller decode stalls, median TTFT kept |
+| Prefill/decode disaggregation (2P+2D vs. 4 colocated GPUs, chat overload) | 1.6x SLO goodput, 4x lower p99 TTFT ([results](docs/results/pd-disaggregation.md)) |
+| Autoscaling on a diurnal load (reactive vs. peak-sized fleet) | 23% fewer GPU-hours at 100% SLO; forecasting needed once cold starts reach 120 s ([results](docs/results/autoscaling.md)) |
+| Session-keyed admission on chat + one-shot API traffic (radix cache) | hits 48% to 60%, p99 TTFT -26%; token-level LFU loses 23 points to LRU ([results](docs/results/session-policy-sweep.md)) |
 | Tenant-fair caching next to a noisy neighbour | quiet tenant's hits 40% to 86% |
 | Gateway with posterior admission (load test) | 30% fewer backend calls, mean latency -35% |
 
@@ -38,6 +41,9 @@ results (depth-aware eviction, LFU vs. LRU) are reported below too.
 pip install -e ".[dev]"
 pytest -q
 ```
+
+To run the simulator on constants fitted to your own GPU instead of the
+built-in A100 estimates, see [docs/calibration.md](docs/calibration.md).
 
 ## Gateway (the product)
 
@@ -308,6 +314,8 @@ GPU-only, paying only the copy time.
 | `cache/` | Prefix caches (LRU, LFU, radix, block-hash, tenant-fair, GPU+DRAM tiers) and Bayesian admission |
 | `metrics.py` | TTFT, TPOT, latency percentiles, throughput, $ per 1M tokens |
 | `cli.py` | `posteriorcache-bench` comparison table |
+| `calibrate.py` | `posteriorcache-calibrate`: fit cost-model constants to `vllm bench serve` runs ([guide](docs/calibration.md)) |
+| `loadgen.py` | `posteriorcache-loadgen`: streaming TTFT/TPOT benchmark of any live OpenAI-compatible endpoint ([guide](docs/live-endpoint.md)) |
 | `traces.py` | Loader for the Qwen Bailian production traces |
 | `gateway/` | FastAPI gateway: backends, response cache, coalescing, metrics |
 

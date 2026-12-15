@@ -30,10 +30,10 @@ See [docs/research-notes.md](docs/research-notes.md) for the ideas behind these.
 - [x] Block-hash-chained cache (vLLM APC style) as a comparison index
 - [x] Partial-leaf eviction in RadixCache (evict a leaf's tail, not the whole branch)
 - [x] Bayesian cache admission: Beta-Bernoulli posterior on prefix reuse probability
-- [ ] Workload-aware eviction: per-category reuse posteriors (API vs. chat, single vs. multi-turn)
+- [x] Workload-aware eviction: per-category reuse posteriors (API vs. chat, single vs. multi-turn) ([results](docs/results/posterior-eviction.md))
 - [x] Depth-aware eviction: weight victims by recompute cost, evict contiguous chunks (no measurable gain at 7B scale; see research notes)
 - [x] Compare LRU vs. LFU vs. posterior policies across workload skews ([results](docs/results/policy-sweep.md))
-- [ ] Repeat the policy sweep on multi-turn sessions (token-level LFU and posterior keys)
+- [x] Repeat the policy sweep on multi-turn sessions (token-level LFU and posterior keys) ([results](docs/results/session-policy-sweep.md))
 
 ## Phase 3 (week 2): Scheduling, memory and latency SLOs
 - [x] Longest-prefix-match scheduling with an aging bound against starvation
@@ -43,9 +43,9 @@ See [docs/research-notes.md](docs/research-notes.md) for the ideas behind these.
 - [x] Chunked prefill to protect decode latency
 - [x] Short-prompt-first chunk ordering to recover TTFT under chunked prefill
 - [x] Shortest-job-first and SLO-aware schedulers ([results](docs/results/sjf-slo-scheduling.md))
-- [ ] Prefill/decode disaggregation model
+- [x] Prefill/decode disaggregation model ([results](docs/results/pd-disaggregation.md))
 - [x] Speculative decoding cost model (draft acceptance rate vs. speedup) ([results](docs/results/speculative-decoding.md))
-- [ ] Autoscaling simulation: replicas vs. cost under a p99 latency SLO
+- [x] Autoscaling simulation: replicas vs. cost under a p99 latency SLO ([results](docs/results/autoscaling.md))
 
 ## Phase 4 (week 3): Inference gateway product
 - [x] Async OpenAI-compatible `/v1/chat/completions` gateway (FastAPI) in front of any backend
@@ -62,6 +62,6 @@ See [docs/research-notes.md](docs/research-notes.md) for the ideas behind these.
 ## Phase 5 (week 4): Real-world grounding and release
 - [x] Replay the Qwen Bailian production trace (alibaba-edu/qwen-bailian-usagetraces-anon) through the simulator
 - [x] Posterior admission on the Bailian trace (per-session keys, per-type categories)
-- [ ] `vllm bench` calibration script that fits CostModel constants on real hardware
-- [ ] Optional adapter to benchmark a live OpenAI-compatible endpoint
+- [x] `vllm bench` calibration script that fits CostModel constants on real hardware
+- [x] Optional adapter to benchmark a live OpenAI-compatible endpoint (`posteriorcache-loadgen`, docs/live-endpoint.md)
 - [ ] Plots and a results report in docs/

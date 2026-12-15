@@ -23,7 +23,7 @@ _tick = itertools.count()
 
 
 class _Node:
-    __slots__ = ("key", "children", "parent", "last_access", "ref_count", "start", "h")
+    __slots__ = ("key", "children", "parent", "last_access", "ref_count", "start", "h", "hits")
 
     def __init__(self, key: tuple[int, ...], parent: _Node | None, now: float, start: int = 0):
         self.key = key
@@ -33,6 +33,7 @@ class _Node:
         self.ref_count = 0
         self.start = start  # position of key[0] in the full sequence
         self.h = now  # eviction priority (lowest is evicted first)
+        self.hits = 0  # accesses, for LFU eviction
 
 
 class RadixCache:
@@ -55,12 +56,13 @@ class RadixCache:
                 a leaf's priority is ``L + c`` where ``c`` is the per-token cost
                 to recompute it (``1 + attn_ratio * mean position``, so deep
                 tokens are dearer) and ``L`` rises to each evicted priority, which
-                ages entries that are not reused.
+                ages entries that are not reused. "lfu" evicts the leaf with the
+                fewest accesses (ties: least recent); a token-level LFU baseline.
             attn_ratio: attention cost per context token relative to a token's
                 linear-layer cost (see ``CostModel.prefill_s_per_attn_pair``).
         """
-        if eviction not in ("lru", "depth"):
-            raise ValueError("eviction must be 'lru' or 'depth'")
+        if eviction not in ("lru", "depth", "lfu"):
+            raise ValueError("eviction must be 'lru', 'depth' or 'lfu'")
         self.eviction = eviction
         self.attn_ratio = attn_ratio
         self._inflation = 0.0
@@ -145,6 +147,7 @@ class RadixCache:
         upper = _Node(child.key[:n], parent, child.last_access, start=child.start)
         upper.ref_count = child.ref_count
         upper.h = child.h
+        upper.hits = child.hits
         child.start += n
         parent.children[upper.key[0]] = upper
         child.key = child.key[n:]
@@ -154,8 +157,11 @@ class RadixCache:
 
     def _touch(self, node: _Node, now: float) -> None:
         node.last_access = now
+        node.hits += 1
         if self.eviction == "lru":
             node.h = now
+        elif self.eviction == "lfu":
+            node.h = (node.hits, now)
         else:
             mean_pos = node.start + len(node.key) / 2
             node.h = self._inflation + 1.0 + self.attn_ratio * mean_pos

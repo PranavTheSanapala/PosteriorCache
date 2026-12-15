@@ -93,9 +93,15 @@ multi-turn sessions, and it is the project's main positive result so far.
   `semianalysisai/cc-traces-weka-062126`): not yet verified.
 
 ## Cost-model calibration
-- No published 8B-on-A100/H100 prefill and decode numbers found yet. Plan: provide
-  a `vllm bench`-driven calibration script so anyone with a GPU can fit
-  `CostModel` constants, and keep the current bandwidth-based estimates as defaults.
+- No published 8B-on-A100/H100 prefill and decode numbers found yet, so defaults stay
+  bandwidth-based and `benchmarks/vllm_calibrate.sh` + `posteriorcache-calibrate` fit
+  constants on any GPU ([docs/calibration.md](calibration.md)).
+- `vllm bench serve --save-result` writes summary JSON (`completed`, `total_input_tokens`,
+  `mean_ttft_ms`, `mean_tpot_ms`, `max_concurrency`); TPOT excludes the first token, which
+  matches the simulator's split of prefill and decode
+  ([vLLM docs](https://docs.vllm.ai/en/v0.29.0/cli/bench/serve/)).
+- Prefill is fitted on concurrency-1 runs only: at higher concurrency TTFT mixes in
+  queueing delay, which the simulator models separately.
 
 ## Speculative decoding
 
@@ -117,5 +123,47 @@ multi-turn sessions, and it is the project's main positive result so far.
 - Implemented as `ShortestJobFirstBatcher` (uncached prefill + predicted decode) and
   `SLOAwareBatcher` (EDF, defers hopeless requests); results in
   [docs/results/sjf-slo-scheduling.md](results/sjf-slo-scheduling.md).
+
+## Prefill/decode disaggregation (Dec 15, 2026)
+
+- DistServe puts prefill and decode on separate GPUs to remove prefill-decode interference
+  and sizes each pool for its own SLO (TTFT vs. TPOT), reporting up to 7.4x more requests
+  within SLO ([arXiv 2401.09670](https://arxiv.org/abs/2401.09670)).
+- Gains depend on workload and on the KV transfer link; a pragmatic study finds
+  disaggregation pays off mainly for large models, long prompts and tight SLOs, with the
+  P:D ratio as the key knob ([arXiv 2506.05508](https://arxiv.org/abs/2506.05508);
+  [arXiv 2601.08833](https://arxiv.org/abs/2601.08833)).
+- Implemented in `posteriorcache.disagg` (prefill pool + KV transfer + decode pool vs.
+  round-robin colocated replicas); results in
+  [docs/results/pd-disaggregation.md](results/pd-disaggregation.md).
+
+## Session policy sweep at token level (Dec 15, 2026)
+- Repeated the LRU/LFU/posterior sweep on multi-turn sessions in the radix tree
+  ([results](results/session-policy-sweep.md)). Token-level LFU confirms Liu et al.
+  ("When Fancy Eviction Fails", arXiv 2609.28870): counts reward stale branches.
+- Design lesson: admission must gate only a request's private tail. Rejecting a
+  whole one-shot request also drops the system prompt it shares with chat, which
+  made admission worse than plain LRU under overload; `keep_shared_prefix=True`
+  fixes it (+11.7 points of hits, p99 TTFT -26%). Mirrors the KVCache-in-the-Wild
+  observation (Wang et al., ATC 2025) that reuse is concentrated in shared heads.
+
+## Autoscaling and cold starts (Dec 15, 2026)
+- LLM replicas are slow to add: loading checkpoints dominates cold start (tens of seconds to
+  minutes). ServerlessLLM cuts it with multi-tier local checkpoint loading
+  ([arXiv 2401.14351](https://arxiv.org/abs/2401.14351)); BlitzScale multicasts weights over the
+  compute network and serves while loading ([arXiv 2412.17246](https://arxiv.org/abs/2412.17246)).
+- Implemented in `posteriorcache.autoscale` (thinned diurnal Poisson load, static / reactive /
+  predictive policies, billed cold starts, draining scale-down); results in
+  [docs/results/autoscaling.md](results/autoscaling.md): with a 120 s cold start reactive
+  scaling misses SLO on the ramp, and a one-cold-start-ahead forecast recovers it.
+
+## Workload-aware posterior eviction (Dec 15, 2026)
+- Wang et al. find KV reuse probability and reuse-time distributions differ by request category
+  (API vs. chat, single- vs. multi-turn) and fit each with an exponential; eviction ranked by the
+  per-category predicted reuse beats LRU ([arXiv 2506.02634](https://arxiv.org/abs/2506.02634)).
+- Implemented as `PosteriorEvictionCache`: Beta posterior on reuse (key shrunk toward category) x
+  exponential survival of the category's mean reuse gap. Results in
+  [docs/results/posterior-eviction.md](results/posterior-eviction.md): ~LFU on stationary Zipf,
+  best of all policies under popularity drift, where LFU falls below LRU.
 
 Ideas brief from Kalyan, Dec 14, 2026; sources above checked the same day.

@@ -58,13 +58,20 @@ class ReuseModel:
         self._keys: dict[Hashable, list[int]] = {}  # key -> [successes, failures]
         self._open: dict[Hashable, tuple[float, str]] = {}  # key -> (seen at, category)
         self._expiry: deque[tuple[float, Hashable]] = deque()
+        self._gaps: dict[str, list[float]] = {}  # category -> [sum of reuse gaps, count]
 
     def observe(self, key: Hashable, category: str, now: float) -> None:
         """Record that ``key`` was requested at time ``now``."""
         self._expire(now)
         opened = self._open.get(key)
         if opened is not None:
-            self._close(key, opened[1], success=now - opened[0] <= self.horizon)
+            gap = now - opened[0]
+            success = gap <= self.horizon
+            if success:
+                stats = self._gaps.setdefault(opened[1], [0.0, 0])
+                stats[0] += gap
+                stats[1] += 1
+            self._close(key, opened[1], success=success)
         self._open[key] = (now, category)
         self._expiry.append((now, key))
 
@@ -74,6 +81,16 @@ class ReuseModel:
         s, f = self._keys.get(key, (0, 0))
         m = self.prior_strength
         return BetaPosterior(m * cat.mean + s, m * (1 - cat.mean) + f)
+
+    def mean_gap(self, category: str) -> float:
+        """Mean observed reuse gap (seconds) of ``category``'s successful reuses.
+
+        Defaults to half the horizon until the category has a reuse on record.
+        """
+        stats = self._gaps.get(category)
+        if not stats or stats[1] == 0:
+            return self.horizon / 2
+        return max(stats[0] / stats[1], 1e-6)
 
     def _expire(self, now: float) -> None:
         while self._expiry and now - self._expiry[0][0] > self.horizon:
@@ -106,7 +123,17 @@ class PosteriorAdmissionCache:
         thompson: bool = False,
         key: Callable[[Request], Hashable] = prefix_key,
         seed: int = 0,
+        keep_shared_prefix: bool = False,
     ):
+        """
+        Args:
+            keep_shared_prefix: when a request is rejected, still cache its
+                shared prefix (``prompt_tokens[:prefix_len]``, e.g. the system
+                prompt) in token-level inner caches; only the private tail is
+                gated. Without it, rejecting one-shot traffic also stops the
+                system prompts it shares with other traffic from being cached.
+        """
+        self.keep_shared_prefix = keep_shared_prefix
         self.inner = inner
         self.threshold = threshold
         self.thompson = thompson
@@ -115,6 +142,7 @@ class PosteriorAdmissionCache:
         self.rng = random.Random(seed)
         self.admitted = 0
         self.rejected = 0
+        self._rejected_ids: set[int] = set()
 
     def lookup(self, request: Request, now: float) -> int:
         self.model.observe(self.key(request), request.category, now)
@@ -128,8 +156,22 @@ class PosteriorAdmissionCache:
             self.inner.insert(request, now)
         else:
             self.rejected += 1
+            self._rejected_ids.add(request.id)
+            insert_tokens = getattr(self.inner, "insert_tokens", None)
+            if (
+                self.keep_shared_prefix
+                and insert_tokens is not None
+                and request.prompt_tokens is not None
+                and request.prefix_len > 0
+            ):
+                insert_tokens(request.prompt_tokens[: request.prefix_len], now)
 
     def release(self, request: Request, now: float) -> None:
+        if request.id in self._rejected_ids:
+            # Not admitted: don't let the inner cache store this turn's history
+            # (prompt + reply) on release either.
+            self._rejected_ids.discard(request.id)
+            return
         release = getattr(self.inner, "release", None)
         if release is not None:
             release(request, now)

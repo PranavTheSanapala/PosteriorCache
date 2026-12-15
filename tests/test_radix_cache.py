@@ -106,3 +106,34 @@ def test_lru_eviction_would_drop_the_older_deep_branch():
 def test_invalid_eviction_policy():
     with pytest.raises(ValueError):
         RadixCache(10, eviction="fifo")
+
+
+def test_lfu_eviction_keeps_frequent_leaf_over_recent_one():
+    c = RadixCache(20, partial_eviction=False, eviction="lfu")
+    c.insert_tokens((1,) * 10, now=0)
+    for t in (1, 2, 3):
+        c.match_prefix((1,) * 10, now=t)  # hot leaf, but touched long ago
+    c.insert_tokens((2,) * 10, now=4)  # cold leaf, touched most recently
+    c.insert_tokens((3,) * 10, now=5)  # forces one eviction
+    assert c.match_prefix((1,) * 10) == 10
+    assert c.match_prefix((2,) * 10) == 0
+
+
+def test_lfu_eviction_breaks_ties_by_recency():
+    c = RadixCache(20, partial_eviction=False, eviction="lfu")
+    c.insert_tokens((1,) * 10, now=0)
+    c.insert_tokens((2,) * 10, now=1)
+    c.insert_tokens((3,) * 10, now=2)
+    assert c.match_prefix((1,) * 10) == 0
+    assert c.match_prefix((2,) * 10) == 10
+
+
+def test_lfu_split_inherits_access_count():
+    c = RadixCache(100, eviction="lfu")
+    c.insert_tokens((1, 2, 3, 4), now=0)
+    c.match_prefix((1, 2, 3, 4), now=1)
+    c.insert_tokens((1, 2, 9), now=2)  # splits (1,2,3,4) after two tokens
+    upper = c.root.children[1]
+    assert upper.key == (1, 2)
+    assert upper.children[3].hits == 2
+    assert upper.hits >= 2

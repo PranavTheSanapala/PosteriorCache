@@ -71,3 +71,37 @@ def test_thompson_admission_is_reproducible():
         return out
 
     assert run() == run()
+
+
+def test_rejected_turn_history_is_not_cached_on_release():
+    from posteriorcache.cache import RadixCache
+
+    # threshold above 1 rejects everything, so nothing may reach the tree.
+    cache = PosteriorAdmissionCache(RadixCache(1000), threshold=1.1)
+    r = Request(0, 0.0, 0, 3, 1, 2, prompt_tokens=(1, 2, 3, 4), output_tokens=(5, 6))
+    cache.lookup(r, 0.0)
+    cache.insert(r, 0.0)
+    cache.release(r, 1.0)
+    assert cache.inner.used_tokens == 0
+
+
+def test_admitted_turn_history_is_cached_on_release():
+    from posteriorcache.cache import RadixCache
+
+    cache = PosteriorAdmissionCache(RadixCache(1000), threshold=0.0)
+    r = Request(0, 0.0, 0, 3, 1, 2, prompt_tokens=(1, 2, 3, 4), output_tokens=(5, 6))
+    cache.lookup(r, 0.0)
+    cache.insert(r, 0.0)
+    cache.release(r, 1.0)
+    assert cache.inner.match_prefix((1, 2, 3, 4, 5, 6)) == 6
+
+
+def test_keep_shared_prefix_caches_system_prompt_of_rejected_turn():
+    from posteriorcache.cache import RadixCache
+
+    cache = PosteriorAdmissionCache(RadixCache(1000), threshold=1.1, keep_shared_prefix=True)
+    r = Request(0, 0.0, 0, 3, 1, 2, prompt_tokens=(1, 2, 3, 4), output_tokens=(5, 6))
+    cache.lookup(r, 0.0)
+    cache.insert(r, 0.0)
+    cache.release(r, 1.0)
+    assert cache.inner.match_prefix((1, 2, 3, 4, 5, 6)) == 3  # system prompt only
