@@ -221,3 +221,45 @@ class ShortestJobFirstBatcher(ContinuousBatcher):
         for r in admitted:
             self._watching[r.id] = r
         return admitted
+
+
+class SLOAwareBatcher(ContinuousBatcher):
+    """Earliest-deadline-first admission against a time-to-first-token SLO.
+
+    Each request's deadline is ``arrival + ttft_slo_s`` (per category via
+    ``category_slo_s``, e.g. a tight SLO for interactive chat and a loose one
+    for batch API traffic). Under overload, plain EDF spends capacity on
+    requests that have already missed their deadline and then misses the
+    rest too. With ``drop_late=True`` hopeless requests are deferred behind
+    every request that can still make it, which maximises goodput: the
+    fraction of requests served within their SLO.
+    """
+
+    def __init__(
+        self,
+        max_batch: int = 64,
+        max_prefill_tokens: int = 4096,
+        ttft_slo_s: float = 1.0,
+        category_slo_s: dict[str, float] | None = None,
+        drop_late: bool = True,
+    ):
+        super().__init__(max_batch, max_prefill_tokens)
+        self.ttft_slo_s = ttft_slo_s
+        self.category_slo_s = dict(category_slo_s or {})
+        self.drop_late = drop_late
+        self.now = 0.0
+
+    def deadline(self, r: Request) -> float:
+        return r.arrival_time + self.category_slo_s.get(r.category, self.ttft_slo_s)
+
+    def admit(self, queue, running):
+        if len(queue) > 1:
+            def priority(r: Request):
+                d = self.deadline(r)
+                late = self.drop_late and d < self.now and r.preemptions == 0
+                return (late, d, r.arrival_time)
+
+            ordered = sorted(queue, key=priority)
+            queue.clear()
+            queue.extend(ordered)
+        return super().admit(queue, running)

@@ -97,3 +97,31 @@ def summarize(
             cost.dollars(stats.busy_s) / out_tokens * 1e6 if stats else math.nan
         ),
     )
+
+
+def slo_attainment(
+    requests: Sequence,
+    ttft_slo_s: float,
+    tpot_slo_s: float | None = None,
+    category_slo_s: dict[str, float] | None = None,
+) -> float:
+    """Fraction of requests that met their TTFT (and optional TPOT) SLO.
+
+    Multiplied by throughput this is DistServe's "goodput". Unfinished
+    requests count as misses.
+    """
+    if not requests:
+        return math.nan
+    slos = category_slo_s or {}
+    met = 0
+    for r in requests:
+        if r.first_token_time is None or r.finish_time is None:
+            continue
+        if r.first_token_time - r.arrival_time > slos.get(r.category, ttft_slo_s):
+            continue
+        if tpot_slo_s is not None and r.output_len > 1:
+            tpot = (r.finish_time - r.first_token_time) / (r.output_len - 1)
+            if tpot > tpot_slo_s:
+                continue
+        met += 1
+    return met / len(requests)
