@@ -131,4 +131,14 @@ multi-turn sessions, and it is the project's main positive result so far.
   round-robin colocated replicas); results in
   [docs/results/pd-disaggregation.md](results/pd-disaggregation.md).
 
+## Autoscaling and cold starts (Dec 15, 2026)
+- LLM replicas are slow to add: loading checkpoints dominates cold start (tens of seconds to
+  minutes). ServerlessLLM cuts it with multi-tier local checkpoint loading
+  ([arXiv 2401.14351](https://arxiv.org/abs/2401.14351)); BlitzScale multicasts weights over the
+  compute network and serves while loading ([arXiv 2412.17246](https://arxiv.org/abs/2412.17246)).
+- Implemented in `posteriorcache.autoscale` (thinned diurnal Poisson load, static / reactive /
+  predictive policies, billed cold starts, draining scale-down); results in
+  [docs/results/autoscaling.md](results/autoscaling.md): with a 120 s cold start reactive
+  scaling misses SLO on the ramp, and a one-cold-start-ahead forecast recovers it.
+
 Ideas brief from Kalyan, Dec 14, 2026; sources above checked the same day.

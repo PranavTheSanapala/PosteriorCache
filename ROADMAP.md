@@ -45,7 +45,7 @@ See [docs/research-notes.md](docs/research-notes.md) for the ideas behind these.
 - [x] Shortest-job-first and SLO-aware schedulers ([results](docs/results/sjf-slo-scheduling.md))
 - [x] Prefill/decode disaggregation model ([results](docs/results/pd-disaggregation.md))
 - [x] Speculative decoding cost model (draft acceptance rate vs. speedup) ([results](docs/results/speculative-decoding.md))
-- [ ] Autoscaling simulation: replicas vs. cost under a p99 latency SLO
+- [x] Autoscaling simulation: replicas vs. cost under a p99 latency SLO ([results](docs/results/autoscaling.md))
 
 ## Phase 4 (week 3): Inference gateway product
 - [x] Async OpenAI-compatible `/v1/chat/completions` gateway (FastAPI) in front of any backend
