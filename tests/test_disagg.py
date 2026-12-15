@@ -60,3 +60,20 @@ def test_colocated_matches_requests_and_cost_counts_all_gpus():
         simulate_colocated(reqs, 0)
     with pytest.raises(ValueError):
         simulate_disaggregated(reqs, 0, 1)
+
+
+def test_identical_requests_in_one_prefill_batch():
+    reqs = [
+        Request(
+            id=i,
+            arrival_time=0.0,
+            prefix_id=0,
+            prefix_len=64,
+            suffix_len=0,
+            output_len=4,
+        )
+        for i in range(3)
+    ]
+    res = simulate_disaggregated(reqs, 1, 1)
+    assert len({r.first_token_time for r in res.requests}) == 1
+    assert all(r.done for r in res.requests)

@@ -161,7 +161,7 @@ def _decode_instance(
     items: list[tuple[float, Request]], cost: CostModel, max_batch: int
 ) -> float:
     """Decode-only continuous batching; ``items`` are (KV ready time, request)."""
-    items.sort(key=lambda x: x[0])
+    items.sort(key=lambda x: (x[0], x[1].id))
     running: list[Request] = []
     t = 0.0
     busy = 0.0
@@ -211,9 +211,12 @@ def simulate_disaggregated(
     busy = _prefill_pool(reqs, prefill_instances, cost, max_prefill_tokens)
 
     pending = sorted(
-        (r.first_token_time + transfer.seconds(r.prompt_len), r)
-        for r in reqs
-        if not r.done
+        (
+            (r.first_token_time + transfer.seconds(r.prompt_len), r)
+            for r in reqs
+            if not r.done
+        ),
+        key=lambda x: (x[0], x[1].id),
     )
     assigned: list[list[tuple[float, Request]]] = [[] for _ in range(decode_instances)]
     load = [0] * decode_instances  # output tokens still owed, a proxy for batch size
