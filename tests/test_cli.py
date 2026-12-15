@@ -12,6 +12,7 @@ def test_run_returns_all_policies():
         "sjf+lru",
         "slo-edf+lru",
         "continuous+lru+posterior",
+        "continuous+posterior-evict",
     }
     assert results["continuous+lru"].cache_hit_rate > 0
     assert 0 <= results["slo-edf+lru"].slo_attainment <= 1
@@ -21,7 +22,7 @@ def test_main_prints_table(capsys):
     main(["--requests", "50"])
     out = capsys.readouterr().out
     assert "policy" in out and "continuous+lru" in out
-    assert len(out.strip().splitlines()) == 9
+    assert len(out.strip().splitlines()) == 10
 
 
 def test_format_table_aligns_columns():
@@ -44,6 +45,10 @@ def test_posterior_admission_beats_lru_with_one_off_traffic():
     results = run(args)
     assert (
         results["continuous+lru+posterior"].cache_hit_rate
+        > results["continuous+lru"].cache_hit_rate
+    )
+    assert (
+        results["continuous+posterior-evict"].cache_hit_rate
         > results["continuous+lru"].cache_hit_rate
     )
 

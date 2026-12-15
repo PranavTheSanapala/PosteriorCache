@@ -6,7 +6,13 @@ import argparse
 import dataclasses
 from typing import Callable
 
-from .cache import BlockHashCache, LRUPrefixCache, PosteriorAdmissionCache, RadixCache
+from .cache import (
+    BlockHashCache,
+    LRUPrefixCache,
+    PosteriorAdmissionCache,
+    PosteriorEvictionCache,
+    RadixCache,
+)
 from .costmodel import CostModel
 from .metrics import Summary, slo_attainment, summarize
 from .schedulers import (
@@ -44,6 +50,10 @@ def policies(args: argparse.Namespace) -> dict[str, Policy]:
                 threshold=args.admit_threshold,
                 horizon=args.reuse_horizon,
             ),
+        ),
+        "continuous+posterior-evict": lambda: (
+            ContinuousBatcher(args.max_batch),
+            PosteriorEvictionCache(args.cache_tokens, horizon=args.reuse_horizon),
         ),
     }
 

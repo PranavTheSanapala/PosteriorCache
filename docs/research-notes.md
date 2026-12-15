@@ -151,4 +151,13 @@ multi-turn sessions, and it is the project's main positive result so far.
   [docs/results/autoscaling.md](results/autoscaling.md): with a 120 s cold start reactive
   scaling misses SLO on the ramp, and a one-cold-start-ahead forecast recovers it.
 
+## Workload-aware posterior eviction (Dec 15, 2026)
+- Wang et al. find KV reuse probability and reuse-time distributions differ by request category
+  (API vs. chat, single- vs. multi-turn) and fit each with an exponential; eviction ranked by the
+  per-category predicted reuse beats LRU ([arXiv 2506.02634](https://arxiv.org/abs/2506.02634)).
+- Implemented as `PosteriorEvictionCache`: Beta posterior on reuse (key shrunk toward category) x
+  exponential survival of the category's mean reuse gap. Results in
+  [docs/results/posterior-eviction.md](results/posterior-eviction.md): ~LFU on stationary Zipf,
+  best of all policies under popularity drift, where LFU falls below LRU.
+
 Ideas brief from Kalyan, Dec 14, 2026; sources above checked the same day.
