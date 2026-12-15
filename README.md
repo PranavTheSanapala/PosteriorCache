@@ -25,6 +25,7 @@ likely each one is to be reused, learned online per traffic category.
 | Radix-tree KV cache on multi-turn chat | 10x lower p99 TTFT vs. whole-prompt caching |
 | GPU + CPU-memory tiered KV cache | 11x lower p99 TTFT vs. GPU-only |
 | Chunked prefill with shortest-first chunks | 19x smaller decode stalls, median TTFT kept |
+| Prefill/decode disaggregation (2P+2D vs. 4 colocated GPUs, chat overload) | 1.6x SLO goodput, 4x lower p99 TTFT ([results](docs/results/pd-disaggregation.md)) |
 | Tenant-fair caching next to a noisy neighbour | quiet tenant's hits 40% to 86% |
 | Gateway with posterior admission (load test) | 30% fewer backend calls, mean latency -35% |
 

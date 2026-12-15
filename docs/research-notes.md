@@ -118,4 +118,17 @@ multi-turn sessions, and it is the project's main positive result so far.
   `SLOAwareBatcher` (EDF, defers hopeless requests); results in
   [docs/results/sjf-slo-scheduling.md](results/sjf-slo-scheduling.md).
 
+## Prefill/decode disaggregation (Dec 15, 2026)
+
+- DistServe puts prefill and decode on separate GPUs to remove prefill-decode interference
+  and sizes each pool for its own SLO (TTFT vs. TPOT), reporting up to 7.4x more requests
+  within SLO ([arXiv 2401.09670](https://arxiv.org/abs/2401.09670)).
+- Gains depend on workload and on the KV transfer link; a pragmatic study finds
+  disaggregation pays off mainly for large models, long prompts and tight SLOs, with the
+  P:D ratio as the key knob ([arXiv 2506.05508](https://arxiv.org/abs/2506.05508);
+  [arXiv 2601.08833](https://arxiv.org/abs/2601.08833)).
+- Implemented in `posteriorcache.disagg` (prefill pool + KV transfer + decode pool vs.
+  round-robin colocated replicas); results in
+  [docs/results/pd-disaggregation.md](results/pd-disaggregation.md).
+
 Ideas brief from Kalyan, Dec 14, 2026; sources above checked the same day.
