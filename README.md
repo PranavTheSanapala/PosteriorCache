@@ -42,6 +42,9 @@ pip install -e ".[dev]"
 pytest -q
 ```
 
+To run the simulator on constants fitted to your own GPU instead of the
+built-in A100 estimates, see [docs/calibration.md](docs/calibration.md).
+
 ## Gateway (the product)
 
 `posteriorcache-gateway` is a drop-in OpenAI-compatible endpoint you put in
@@ -311,6 +314,7 @@ GPU-only, paying only the copy time.
 | `cache/` | Prefix caches (LRU, LFU, radix, block-hash, tenant-fair, GPU+DRAM tiers) and Bayesian admission |
 | `metrics.py` | TTFT, TPOT, latency percentiles, throughput, $ per 1M tokens |
 | `cli.py` | `posteriorcache-bench` comparison table |
+| `calibrate.py` | `posteriorcache-calibrate`: fit cost-model constants to `vllm bench serve` runs ([guide](docs/calibration.md)) |
 | `traces.py` | Loader for the Qwen Bailian production traces |
 | `gateway/` | FastAPI gateway: backends, response cache, coalescing, metrics |
 

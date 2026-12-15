@@ -93,9 +93,15 @@ multi-turn sessions, and it is the project's main positive result so far.
   `semianalysisai/cc-traces-weka-062126`): not yet verified.
 
 ## Cost-model calibration
-- No published 8B-on-A100/H100 prefill and decode numbers found yet. Plan: provide
-  a `vllm bench`-driven calibration script so anyone with a GPU can fit
-  `CostModel` constants, and keep the current bandwidth-based estimates as defaults.
+- No published 8B-on-A100/H100 prefill and decode numbers found yet, so defaults stay
+  bandwidth-based and `benchmarks/vllm_calibrate.sh` + `posteriorcache-calibrate` fit
+  constants on any GPU ([docs/calibration.md](calibration.md)).
+- `vllm bench serve --save-result` writes summary JSON (`completed`, `total_input_tokens`,
+  `mean_ttft_ms`, `mean_tpot_ms`, `max_concurrency`); TPOT excludes the first token, which
+  matches the simulator's split of prefill and decode
+  ([vLLM docs](https://docs.vllm.ai/en/v0.29.0/cli/bench/serve/)).
+- Prefill is fitted on concurrency-1 runs only: at higher concurrency TTFT mixes in
+  queueing delay, which the simulator models separately.
 
 ## Speculative decoding
 
