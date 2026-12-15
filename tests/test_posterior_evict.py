@@ -58,3 +58,21 @@ def test_rejects_oversized_and_negative_capacity():
     c = PosteriorEvictionCache(50)
     c.insert(req(0, 1, "chat", 0), 0)
     assert len(c) == 0 and c.used_tokens == 0
+
+
+def test_beats_lru_in_simulation_with_one_off_traffic():
+    from posteriorcache.cache import LRUPrefixCache
+    from posteriorcache.costmodel import CostModel
+    from posteriorcache.metrics import summarize
+    from posteriorcache.schedulers import ContinuousBatcher
+    from posteriorcache.simulator import simulate
+    from posteriorcache.workload import poisson_workload
+
+    reqs = poisson_workload(400, 3.0, n_prefixes=16, zipf_s=1.1, prefix_len=512,
+                            one_off_frac=0.3, seed=3)
+    cost = CostModel()
+
+    def hit(cache):
+        return summarize(simulate(reqs, ContinuousBatcher(32), cost, cache), cost).cache_hit_rate
+
+    assert hit(PosteriorEvictionCache(2048, horizon=30)) > hit(LRUPrefixCache(2048))
