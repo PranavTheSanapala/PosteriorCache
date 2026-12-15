@@ -43,6 +43,8 @@ class Summary:
     busy_dollars_per_million_tokens: float = math.nan
     #: p99 over requests of their longest gap between output tokens.
     stall_p99_s: float = math.nan
+    #: Fraction of requests within the TTFT SLO (nan unless one was given).
+    slo_attainment: float = math.nan
 
     def as_row(self) -> dict[str, float]:
         return {
@@ -55,6 +57,7 @@ class Summary:
             "$/1M tok": self.dollars_per_million_tokens,
             "util %": self.utilization * 100,
             "busy $/1M tok": self.busy_dollars_per_million_tokens,
+            "TTFT SLO %": self.slo_attainment * 100,
         }
 
 

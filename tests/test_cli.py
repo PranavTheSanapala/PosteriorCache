@@ -9,16 +9,19 @@ def test_run_returns_all_policies():
         "continuous",
         "continuous+lru",
         "lpm+lru",
+        "sjf+lru",
+        "slo-edf+lru",
         "continuous+lru+posterior",
     }
     assert results["continuous+lru"].cache_hit_rate > 0
+    assert 0 <= results["slo-edf+lru"].slo_attainment <= 1
 
 
 def test_main_prints_table(capsys):
     main(["--requests", "50"])
     out = capsys.readouterr().out
     assert "policy" in out and "continuous+lru" in out
-    assert len(out.strip().splitlines()) == 7
+    assert len(out.strip().splitlines()) == 9
 
 
 def test_format_table_aligns_columns():

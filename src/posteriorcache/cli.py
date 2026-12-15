@@ -3,12 +3,19 @@
 from __future__ import annotations
 
 import argparse
+import dataclasses
 from typing import Callable
 
 from .cache import BlockHashCache, LRUPrefixCache, PosteriorAdmissionCache, RadixCache
 from .costmodel import CostModel
-from .metrics import Summary, summarize
-from .schedulers import ContinuousBatcher, LongestPrefixBatcher, StaticBatcher
+from .metrics import Summary, slo_attainment, summarize
+from .schedulers import (
+    ContinuousBatcher,
+    LongestPrefixBatcher,
+    ShortestJobFirstBatcher,
+    SLOAwareBatcher,
+    StaticBatcher,
+)
 from .simulator import EngineStats, simulate
 from .speculative import SpeculativeDecoding
 from .workload import poisson_workload, session_workload
@@ -25,6 +32,11 @@ def policies(args: argparse.Namespace) -> dict[str, Policy]:
             LRUPrefixCache(args.cache_tokens),
         ),
         "lpm+lru": lambda: _lpm(args, LRUPrefixCache(args.cache_tokens)),
+        "sjf+lru": lambda: _sjf(args, LRUPrefixCache(args.cache_tokens)),
+        "slo-edf+lru": lambda: (
+            SLOAwareBatcher(args.max_batch, ttft_slo_s=args.ttft_slo),
+            LRUPrefixCache(args.cache_tokens),
+        ),
         "continuous+lru+posterior": lambda: (
             ContinuousBatcher(args.max_batch),
             PosteriorAdmissionCache(
@@ -38,6 +50,11 @@ def policies(args: argparse.Namespace) -> dict[str, Policy]:
 
 def _lpm(args: argparse.Namespace, cache) -> tuple:
     return LongestPrefixBatcher(cache, args.max_batch, max_wait_s=args.max_wait), cache
+
+
+def _sjf(args: argparse.Namespace, cache) -> tuple:
+    sched = ShortestJobFirstBatcher(args.max_batch, cache=cache, max_wait_s=args.max_wait)
+    return sched, cache
 
 
 def token_policies(args: argparse.Namespace) -> dict[str, Policy]:
@@ -109,7 +126,9 @@ def run(args: argparse.Namespace) -> dict[str, Summary]:
             kv_capacity_tokens=args.kv_capacity,
             speculative=spec,
         )
-        results[name] = summarize(out, cost, stats)
+        results[name] = dataclasses.replace(
+            summarize(out, cost, stats), slo_attainment=slo_attainment(out, args.ttft_slo)
+        )
     return results
 
 
@@ -145,6 +164,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--reuse-horizon", type=float, default=30.0, help="seconds counted as reuse")
     p.add_argument(
         "--max-wait", type=float, default=30.0, help="LPM starvation bound in seconds"
+    )
+    p.add_argument(
+        "--ttft-slo", type=float, default=2.0, help="TTFT SLO in seconds for SLO %% and slo-edf"
     )
     p.add_argument("--block-size", type=int, default=16, help="block-hash cache block size")
     p.add_argument(
