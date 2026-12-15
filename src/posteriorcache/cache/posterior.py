@@ -106,7 +106,17 @@ class PosteriorAdmissionCache:
         thompson: bool = False,
         key: Callable[[Request], Hashable] = prefix_key,
         seed: int = 0,
+        keep_shared_prefix: bool = False,
     ):
+        """
+        Args:
+            keep_shared_prefix: when a request is rejected, still cache its
+                shared prefix (``prompt_tokens[:prefix_len]``, e.g. the system
+                prompt) in token-level inner caches; only the private tail is
+                gated. Without it, rejecting one-shot traffic also stops the
+                system prompts it shares with other traffic from being cached.
+        """
+        self.keep_shared_prefix = keep_shared_prefix
         self.inner = inner
         self.threshold = threshold
         self.thompson = thompson
@@ -115,6 +125,7 @@ class PosteriorAdmissionCache:
         self.rng = random.Random(seed)
         self.admitted = 0
         self.rejected = 0
+        self._rejected_ids: set[int] = set()
 
     def lookup(self, request: Request, now: float) -> int:
         self.model.observe(self.key(request), request.category, now)
@@ -128,8 +139,22 @@ class PosteriorAdmissionCache:
             self.inner.insert(request, now)
         else:
             self.rejected += 1
+            self._rejected_ids.add(request.id)
+            insert_tokens = getattr(self.inner, "insert_tokens", None)
+            if (
+                self.keep_shared_prefix
+                and insert_tokens is not None
+                and request.prompt_tokens is not None
+                and request.prefix_len > 0
+            ):
+                insert_tokens(request.prompt_tokens[: request.prefix_len], now)
 
     def release(self, request: Request, now: float) -> None:
+        if request.id in self._rejected_ids:
+            # Not admitted: don't let the inner cache store this turn's history
+            # (prompt + reply) on release either.
+            self._rejected_ids.discard(request.id)
+            return
         release = getattr(self.inner, "release", None)
         if release is not None:
             release(request, now)
