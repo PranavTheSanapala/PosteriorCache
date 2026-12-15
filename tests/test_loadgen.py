@@ -96,3 +96,23 @@ def test_shared_prefix_prompts_reuse_prefixes():
 
 def test_tpot_single_token():
     assert RequestResult(ok=True, output_tokens=1, ttft_s=0.1, e2e_s=0.1).tpot_s == 0.0
+
+
+def test_cli_sweep_writes_json_lines(tmp_path, monkeypatch):
+    from posteriorcache import loadgen
+
+    seen = []
+
+    async def fake_run_load(cfg, prompts, client=None):
+        seen.append(cfg.concurrency)
+        return [RequestResult(ok=True, prompt_tokens=50, output_tokens=4,
+                              ttft_s=0.02, e2e_s=0.05)] * len(prompts), 1.0
+
+    monkeypatch.setattr(loadgen, "run_load", fake_run_load)
+    out = tmp_path / "sweep.jsonl"
+    loadgen.main(["--base-url", "http://x", "--num-prompts", "3",
+                  "--concurrency", "1", "4", "--out", str(out)])
+    assert seen == [1, 4]
+    lines = [json.loads(line) for line in out.read_text().splitlines()]
+    assert [line["max_concurrency"] for line in lines] == [1, 4]
+    assert abs(point_from_vllm_result(lines[0]).tpot_s - 0.01) < 1e-9

@@ -224,3 +224,58 @@ def summarize(results: Sequence[RequestResult], cfg: LoadConfig, duration_s: flo
         "mean_e2el_ms": mean(e2e) if e2e else 0.0,
         "p99_e2el_ms": _pct(e2e, 0.99),
     }
+
+
+def main(argv: list[str] | None = None) -> None:
+    """``posteriorcache-loadgen``: benchmark a live OpenAI-compatible endpoint."""
+    import argparse
+    import os
+
+    p = argparse.ArgumentParser(
+        prog="posteriorcache-loadgen",
+        description="Benchmark a live OpenAI-compatible /v1/chat/completions endpoint.",
+    )
+    p.add_argument("--base-url", required=True, help="e.g. http://localhost:8000")
+    p.add_argument("--model", default="default")
+    p.add_argument("--num-prompts", type=int, default=100)
+    p.add_argument(
+        "--concurrency", type=int, nargs="+", default=[8],
+        help="one or more max in-flight values; several values run a sweep",
+    )
+    p.add_argument("--rate", type=float, default=None, help="Poisson req/s (default: closed loop)")
+    p.add_argument("--max-tokens", type=int, default=64)
+    p.add_argument("--prefix-tokens", type=int, default=512)
+    p.add_argument("--unique-tokens", type=int, default=64)
+    p.add_argument("--n-prefixes", type=int, default=4)
+    p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--out", help="append one vllm-style JSON summary per run (JSON lines)")
+    args = p.parse_args(argv)
+
+    prompts = shared_prefix_prompts(
+        args.num_prompts, args.prefix_tokens, args.unique_tokens, args.n_prefixes, args.seed
+    )
+    for conc in args.concurrency:
+        cfg = LoadConfig(
+            base_url=args.base_url,
+            model=args.model,
+            max_tokens=args.max_tokens,
+            concurrency=conc,
+            rate=args.rate,
+            api_key=os.environ.get("OPENAI_API_KEY"),
+            seed=args.seed,
+        )
+        results, duration = asyncio.run(run_load(cfg, prompts))
+        s = summarize(results, cfg, duration)
+        print(
+            f"conc={conc:<4} done={s['completed']}/{s['num_prompts']} "
+            f"req/s={s['request_throughput']:.2f} tok/s={s['output_throughput']:.1f} "
+            f"TTFT mean/p99={s['mean_ttft_ms']:.0f}/{s['p99_ttft_ms']:.0f} ms "
+            f"TPOT mean={s['mean_tpot_ms']:.1f} ms"
+        )
+        if args.out:
+            with open(args.out, "a") as f:
+                f.write(json.dumps(s) + "\n")
+
+
+if __name__ == "__main__":
+    main()
