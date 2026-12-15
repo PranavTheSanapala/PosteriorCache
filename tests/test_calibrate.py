@@ -103,3 +103,39 @@ def test_load_json_and_jsonl(tmp_path):
     )
     pts = load_vllm_results([one, many])
     assert [p.input_len for p in pts] == [256, 128, 256]
+
+
+def test_cli_fits_and_bench_uses_cost_model(tmp_path, capsys):
+    from posteriorcache.calibrate import load_cost_model, main
+    from posteriorcache.cli import main as bench_main
+
+    files = []
+    for i, p in enumerate(synth_points(TRUE)):
+        f = tmp_path / f"r{i}.json"
+        f.write_text(
+            json.dumps(
+                vllm_result(
+                    int(p.input_len), int(p.output_len), p.concurrency,
+                    p.ttft_s * 1000, p.tpot_s * 1000,
+                )
+            )
+        )
+        files.append(str(f))
+    out = tmp_path / "cost.json"
+    main([*files, "--gpu-price", "3.0", "-o", str(out)])
+    assert "decode fit: 30 runs" in capsys.readouterr().out
+    model = load_cost_model(out)
+    assert model.gpu_dollars_per_hour == 3.0
+    assert model.decode_base_s == pytest.approx(TRUE.decode_base_s, rel=1e-3)
+
+    bench_main(["--requests", "40", "--cost-model", str(out)])
+    assert "continuous" in capsys.readouterr().out
+
+
+def test_load_cost_model_rejects_unknown_fields(tmp_path):
+    from posteriorcache.calibrate import load_cost_model
+
+    f = tmp_path / "bad.json"
+    f.write_text(json.dumps({"decode_base_s": 0.01, "typo_s": 1}))
+    with pytest.raises(ValueError, match="typo_s"):
+        load_cost_model(f)

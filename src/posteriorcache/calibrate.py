@@ -170,3 +170,69 @@ def load_vllm_results(paths: Iterable[str | Path]) -> list[BenchPoint]:
             objs = [json.loads(line) for line in text.splitlines() if line.strip()]
         points.extend(point_from_vllm_result(o) for o in objs)
     return points
+
+
+_FITTED = (
+    "prefill_overhead_s",
+    "prefill_s_per_token",
+    "prefill_s_per_attn_pair",
+    "decode_base_s",
+    "decode_s_per_seq",
+    "decode_s_per_kv_token",
+)
+
+
+def save_cost_model(model: CostModel, path: str | Path) -> None:
+    Path(path).write_text(json.dumps(dataclasses.asdict(model), indent=2) + "\n")
+
+
+def load_cost_model(path: str | Path, **overrides) -> CostModel:
+    """Load a cost model JSON written by ``posteriorcache-calibrate``."""
+    data = json.loads(Path(path).read_text())
+    known = {f.name for f in dataclasses.fields(CostModel)}
+    unknown = set(data) - known
+    if unknown:
+        raise ValueError(f"unknown cost model fields: {sorted(unknown)}")
+    data.update(overrides)
+    return CostModel(**data)
+
+
+def main(argv: list[str] | None = None) -> None:
+    import argparse
+
+    p = argparse.ArgumentParser(
+        prog="posteriorcache-calibrate",
+        description="Fit CostModel constants from vllm bench serve --save-result files.",
+    )
+    p.add_argument("results", nargs="+", help="result JSON / JSONL files")
+    p.add_argument("-o", "--output", help="write the fitted cost model JSON here")
+    p.add_argument("--gpu-price", type=float, default=2.0, help="$ per GPU-hour")
+    p.add_argument(
+        "--prefill-max-concurrency",
+        type=int,
+        default=1,
+        help="only runs at or below this concurrency are used for the prefill fit",
+    )
+    args = p.parse_args(argv)
+
+    points = load_vllm_results(args.results)
+    cal = fit_cost_model(
+        points,
+        base=CostModel(gpu_dollars_per_hour=args.gpu_price),
+        prefill_max_concurrency=args.prefill_max_concurrency,
+    )
+    default = CostModel()
+    print(f"{'constant':<26}{'default':>12}{'fitted':>12}")
+    for name in _FITTED:
+        print(f"{name:<26}{getattr(default, name):>12.3g}{getattr(cal.cost_model, name):>12.3g}")
+    print(
+        f"prefill fit: {cal.n_prefill} runs, RMSE {cal.prefill_rmse_s * 1000:.2f} ms; "
+        f"decode fit: {cal.n_decode} runs, RMSE {cal.decode_rmse_s * 1000:.2f} ms"
+    )
+    if args.output:
+        save_cost_model(cal.cost_model, args.output)
+        print(f"wrote {args.output}")
+
+
+if __name__ == "__main__":
+    main()

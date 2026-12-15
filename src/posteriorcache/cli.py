@@ -13,6 +13,7 @@ from .cache import (
     PosteriorEvictionCache,
     RadixCache,
 )
+from .calibrate import load_cost_model
 from .costmodel import CostModel
 from .metrics import Summary, slo_attainment, summarize
 from .schedulers import (
@@ -91,7 +92,10 @@ def format_table(rows: dict[str, Summary]) -> str:
 
 
 def run(args: argparse.Namespace) -> dict[str, Summary]:
-    cost = CostModel(gpu_dollars_per_hour=args.gpu_price)
+    if getattr(args, "cost_model", None):
+        cost = load_cost_model(args.cost_model, gpu_dollars_per_hour=args.gpu_price)
+    else:
+        cost = CostModel(gpu_dollars_per_hour=args.gpu_price)
     candidates = policies(args)
     if args.workload == "sessions":
         reqs = session_workload(
@@ -193,6 +197,9 @@ def build_parser() -> argparse.ArgumentParser:
         "--spec-draft-ratio", type=float, default=0.08, help="draft step cost / target step cost"
     )
     p.add_argument("--gpu-price", type=float, default=2.0, help="$ per GPU-hour")
+    p.add_argument(
+        "--cost-model", help="cost model JSON from posteriorcache-calibrate (default: built-in)"
+    )
     p.add_argument("--seed", type=int, default=0)
     return p
 
