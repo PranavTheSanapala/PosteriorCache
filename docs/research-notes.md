@@ -107,4 +107,15 @@ multi-turn sessions, and it is the project's main positive result so far.
   speculation helps even at high batch ([arXiv 2408.11049](https://arxiv.org/abs/2408.11049)).
 - Implemented in `posteriorcache.speculative`; results in [docs/results/speculative-decoding.md](results/speculative-decoding.md).
 
+## SJF and SLO-aware scheduling (Dec 15, 2026)
+
+- FCFS causes head-of-line blocking; SJF needs output lengths, which are unknown, but a
+  learned *ranker* (relative order only) is enough to approximate it and cuts chatbot
+  latency 2.8x ([Fu et al., NeurIPS 2024, arXiv 2408.15792](https://arxiv.org/abs/2408.15792)).
+- Goodput (requests/s that meet TTFT and TPOT SLOs) is the serving metric that maps to
+  cost per useful request ([DistServe, arXiv 2401.09670](https://arxiv.org/abs/2401.09670)).
+- Implemented as `ShortestJobFirstBatcher` (uncached prefill + predicted decode) and
+  `SLOAwareBatcher` (EDF, defers hopeless requests); results in
+  [docs/results/sjf-slo-scheduling.md](results/sjf-slo-scheduling.md).
+
 Ideas brief from Kalyan, Dec 14, 2026; sources above checked the same day.

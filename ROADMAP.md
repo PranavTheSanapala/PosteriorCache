@@ -42,7 +42,7 @@ See [docs/research-notes.md](docs/research-notes.md) for the ideas behind these.
 - [x] Two-tier memory (HBM + DRAM offload) with write-through and PCIe load cost
 - [x] Chunked prefill to protect decode latency
 - [x] Short-prompt-first chunk ordering to recover TTFT under chunked prefill
-- [ ] Shortest-job-first and SLO-aware schedulers
+- [x] Shortest-job-first and SLO-aware schedulers ([results](docs/results/sjf-slo-scheduling.md))
 - [ ] Prefill/decode disaggregation model
 - [x] Speculative decoding cost model (draft acceptance rate vs. speedup) ([results](docs/results/speculative-decoding.md))
 - [ ] Autoscaling simulation: replicas vs. cost under a p99 latency SLO
