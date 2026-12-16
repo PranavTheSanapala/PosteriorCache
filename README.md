@@ -31,6 +31,7 @@ likely each one is to be reused, learned online per traffic category.
 | Tenant-fair caching next to a noisy neighbour | quiet tenant's hits 40% to 86% |
 | Gateway with posterior admission (load test) | 30% fewer backend calls, mean latency -35% |
 | Gateway deadline scheduler at 2x overload (EDF + shedding vs. FIFO) | interactive in-SLO 4% to 100%, goodput 3.4x ([results](docs/results/gateway-scheduling.md)) |
+| Streaming (SSE) through the gateway with the response cache, Zipf FAQ mix | 2.6x req/s, p50 TTFT 7x lower, 63% fewer GPU calls ([results](docs/results/gateway-streaming.md)) |
 
 Simulated numbers come from an analytical cost model of a 7B model on one
 A100-class GPU; they compare policies, not absolute hardware speed. Negative
@@ -108,6 +109,14 @@ gets an OpenAI-style 429 with `Retry-After` instead of a slow timeout. Cache
 hits skip the queue. `/stats` and `/metrics` report queue depth, wait time and
 shed counts. Under 2x overload this keeps chat turns 100% inside their SLO
 versus 4% with FIFO ([results](docs/results/gateway-scheduling.md)).
+
+### Streaming
+
+`stream: true` requests are served as server-sent events. Cache hits replay as
+a chunk stream; misses are relayed from the upstream as they arrive, then
+reassembled and offered to the cache, so streaming and plain clients share
+entries. `/metrics` adds a time-to-first-token histogram per outcome
+([results](docs/results/gateway-streaming.md)).
 
 Docker: `docker build -t posteriorcache . && docker run -p 8080:8080 -e POSTERIORCACHE_UPSTREAM=http://host:8000/v1 posteriorcache`
 
