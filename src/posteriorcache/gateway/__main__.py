@@ -41,6 +41,24 @@ def build_parser() -> argparse.ArgumentParser:
         help="how misses are spread over several upstreams",
     )
     p.add_argument(
+        "--fail-threshold",
+        type=int,
+        default=3,
+        help="with several upstreams: consecutive failures that eject a replica",
+    )
+    p.add_argument(
+        "--eject-seconds",
+        type=float,
+        default=10.0,
+        help="with several upstreams: how long an ejected replica gets no traffic",
+    )
+    p.add_argument(
+        "--max-attempts",
+        type=int,
+        default=2,
+        help="with several upstreams: tries per request, retries going to another replica",
+    )
+    p.add_argument(
         "--mock-replicas",
         type=int,
         default=1,
@@ -101,7 +119,17 @@ def build_app(args: argparse.Namespace):
         key = os.environ.get("POSTERIORCACHE_API_KEY")
         urls = [u.strip() for u in args.upstream.split(",") if u.strip()]
         backends = [OpenAICompatibleBackend(u, key) for u in urls]
-    backend = backends[0] if len(backends) == 1 else ReplicaRouter(backends, policy=args.route)
+    backend = (
+        backends[0]
+        if len(backends) == 1
+        else ReplicaRouter(
+            backends,
+            policy=args.route,
+            fail_threshold=args.fail_threshold,
+            eject_s=args.eject_seconds,
+            max_attempts=args.max_attempts,
+        )
+    )
     cache = ResponseCache(
         max_entries=args.max_entries,
         ttl_s=args.ttl,

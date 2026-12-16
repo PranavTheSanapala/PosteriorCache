@@ -36,8 +36,9 @@ import asyncio
 import time
 from typing import Any
 
+import httpx
 from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse, PlainTextResponse, StreamingResponse
+from fastapi.responses import JSONResponse, PlainTextResponse, Response, StreamingResponse
 
 from .backends import Backend, ChatResponse
 from .response_cache import ResponseCache, is_cacheable, request_key
@@ -78,7 +79,9 @@ class GatewayMetrics:
         self.streams = 0
         self.streams_aborted = 0
         self.requests = 0
-        self.by_outcome = {"hit": 0, "semantic": 0, "miss": 0, "coalesced": 0, "bypass": 0, "shed": 0}
+        self.by_outcome = dict.fromkeys(
+            ("hit", "semantic", "miss", "coalesced", "bypass", "shed", "upstream_error"), 0
+        )
         self.backend_calls = 0
         self.backend_seconds = 0.0
         self.saved_tokens = 0
@@ -104,6 +107,10 @@ class GatewayMetrics:
     @property
     def saved_dollars(self) -> float:
         return self.saved_tokens * self.dollars_per_mtok / 1e6
+
+
+# Errors that mean the upstream (every replica tried) failed the request.
+UPSTREAM_ERRORS = (httpx.HTTPError, OSError, TimeoutError)
 
 
 async def _aiter(items):
@@ -259,6 +266,19 @@ def create_app(
             headers={"X-PosteriorCache": "shed", "Retry-After": "1"},
         )
 
+    def upstream_failed(exc: Exception) -> JSONResponse:
+        """Every replica we tried failed: answer like an OpenAI server would,
+        passing an upstream HTTP status through and using 502 otherwise."""
+        metrics.by_outcome["upstream_error"] += 1
+        status = getattr(getattr(exc, "response", None), "status_code", None) or 502
+        error = {
+            "message": f"upstream failed: {type(exc).__name__}: {exc}",
+            "type": "upstream_error",
+        }
+        return JSONResponse(
+            {"error": error}, status_code=status, headers={"X-PosteriorCache": "upstream_error"}
+        )
+
     def reply(response: ChatResponse, outcome: str) -> JSONResponse:
         metrics.by_outcome[outcome] += 1
         if outcome in ("hit", "semantic", "coalesced"):
@@ -277,7 +297,13 @@ def create_app(
         return response
 
     @app.post("/v1/chat/completions")
-    async def chat_completions(request: Request) -> JSONResponse:
+    async def chat_completions(request: Request) -> Response:
+        try:
+            return await _chat_completions(request)
+        except UPSTREAM_ERRORS as exc:  # a stream's errors surface later, mid-body
+            return upstream_failed(exc)
+
+    async def _chat_completions(request: Request) -> JSONResponse | StreamingResponse:
         request.state.arrival = scheduler.clock() if scheduler is not None else 0.0
         body = await request.json()
         metrics.requests += 1
@@ -413,6 +439,28 @@ def render_prometheus(
         ] + [
             f'posteriorcache_replica_requests_total{{replica="{i}"}} {r["requests"]}'
             for i, r in enumerate(rs["replicas"])
+        ]
+        lines += [
+            "# HELP posteriorcache_replica_healthy 1 if the replica takes traffic, 0 if ejected.",
+            "# TYPE posteriorcache_replica_healthy gauge",
+        ] + [
+            f'posteriorcache_replica_healthy{{replica="{i}"}} {int(r["healthy"])}'
+            for i, r in enumerate(rs["replicas"])
+        ]
+        lines += [
+            "# HELP posteriorcache_replica_failures_total Failed backend calls per replica.",
+            "# TYPE posteriorcache_replica_failures_total counter",
+        ] + [
+            f'posteriorcache_replica_failures_total{{replica="{i}"}} {r["failures"]}'
+            for i, r in enumerate(rs["replicas"])
+        ]
+        lines += [
+            "# HELP posteriorcache_router_retries_total Calls retried on another replica.",
+            "# TYPE posteriorcache_router_retries_total counter",
+            f"posteriorcache_router_retries_total {rs['retries']}",
+            "# HELP posteriorcache_router_failed_total Requests that failed on every try.",
+            "# TYPE posteriorcache_router_failed_total counter",
+            f"posteriorcache_router_failed_total {rs['failed_requests']}",
         ]
     lines += [
         "# HELP posteriorcache_streams_total Streaming (SSE) responses, and those cut short.",

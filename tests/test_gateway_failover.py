@@ -170,3 +170,50 @@ def test_stream_retried_only_before_first_chunk():
         asyncio.run(collect(router))
     assert router.retries == 0 and router.failed_requests == 1
     assert router.replicas[0].in_flight == 0
+
+
+def test_gateway_fails_over_and_reports_health():
+    from fastapi.testclient import TestClient
+
+    from posteriorcache.gateway.app import create_app
+
+    clock = Clock()
+    down = Down()
+    router = ReplicaRouter(
+        [down, MockBackend(time_scale=0)], policy="round_robin", fail_threshold=1, clock=clock
+    )
+    client = TestClient(create_app(router))
+    for i in range(4):
+        r = client.post("/v1/chat/completions", json=body(f"q{i}"))
+        assert r.status_code == 200
+    assert down.attempts == 1
+    metrics = client.get("/metrics").text
+    assert 'posteriorcache_replica_healthy{replica="0"} 0' in metrics
+    assert 'posteriorcache_replica_failures_total{replica="0"} 1' in metrics
+    assert "posteriorcache_router_retries_total 1" in metrics
+    assert client.get("/stats").json()["router"]["replicas"][0]["ejections"] == 1
+
+
+def test_gateway_returns_502_when_every_replica_fails():
+    from fastapi.testclient import TestClient
+
+    from posteriorcache.gateway.app import create_app
+
+    router = ReplicaRouter([Down(), Down()], policy="round_robin")
+    client = TestClient(create_app(router))
+    r = client.post("/v1/chat/completions", json=body("x"))
+    assert r.status_code == 502
+    assert r.json()["error"]["type"] == "upstream_error"
+    assert r.headers["X-PosteriorCache"] == "upstream_error"
+    assert "upstream_error" in client.get("/metrics").text
+
+
+def test_cli_wires_failover_flags():
+    from posteriorcache.gateway.__main__ import build_app, build_parser
+
+    args = build_parser().parse_args(
+        ["--mock-replicas", "2", "--fail-threshold", "5", "--eject-seconds", "2", "--max-attempts", "3"]
+    )
+    app = build_app(args)
+    router = app.state.backend
+    assert (router.fail_threshold, router.eject_s, router.max_attempts) == (5, 2.0, 3)
