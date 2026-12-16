@@ -124,11 +124,13 @@ def create_app(
     dollars_per_mtok: float = 0.0,
     scheduler: DeadlineScheduler | None = None,
     default_slo_s: float | None = None,
+    coalesce_streams: bool = True,
 ) -> FastAPI:
     """Build the gateway. ``dollars_per_mtok`` prices backend tokens so the
     gateway can report the dollars its caches saved. ``scheduler`` bounds
     upstream concurrency; ``default_slo_s`` is the deadline budget for requests
-    without a deadline header."""
+    without a deadline header. ``coalesce_streams=False`` sends every streamed
+    miss upstream on its own (for comparison benchmarks)."""
     app = FastAPI(title="PosteriorCache gateway")
     cache = cache if cache is not None else ResponseCache()
     metrics = GatewayMetrics(dollars_per_mtok)
@@ -219,12 +221,13 @@ def create_app(
             if near is not None:
                 return stream_reply(response_to_chunks(near[0]), "semantic")
 
-        fanout = stream_inflight.get(key)
-        if fanout is not None:
-            return stream_reply(fanout.subscribe(), "coalesced")
-        pending = inflight.get(key)
-        if pending is not None:
-            return stream_reply(_replay(asyncio.shield(pending)), "coalesced")
+        if coalesce_streams:
+            fanout = stream_inflight.get(key)
+            if fanout is not None:
+                return stream_reply(fanout.subscribe(), "coalesced")
+            pending = inflight.get(key)
+            if pending is not None:
+                return stream_reply(_replay(asyncio.shield(pending)), "coalesced")
 
         release = await open_slot(deadline)
         start = time.perf_counter()
@@ -242,7 +245,8 @@ def create_app(
                     semantic.put(body, response)
 
         fanout = StreamFanout(backend.stream(body), on_done=finish)
-        stream_inflight[key] = fanout
+        if coalesce_streams:
+            stream_inflight[key] = fanout
         return stream_reply(fanout.subscribe(), "miss")
 
     @app.exception_handler(Overloaded)

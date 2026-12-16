@@ -492,3 +492,20 @@ def test_streamed_fanout_failure_reaches_every_waiter_and_is_not_cached():
     gate.set()
     client = TestClient(app)
     assert client.post("/v1/chat/completions", json=body("boom")).headers["x-posteriorcache"] == "miss"
+
+
+def test_stream_coalescing_can_be_disabled():
+    backend, gate = _gated_backend()
+    app = create_app(backend, coalesce_streams=False)
+    req = {**body("solo"), "stream": True}
+
+    async def scenario():
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://gw") as client:
+            tasks = [asyncio.create_task(client.post("/v1/chat/completions", json=req)) for _ in range(3)]
+            await asyncio.sleep(0.05)
+            gate.set()
+            return await asyncio.gather(*tasks)
+
+    outcomes = [r.headers["x-posteriorcache"] for r in asyncio.run(scenario())]
+    assert outcomes == ["miss"] * 3 and backend.stream_calls == 3
