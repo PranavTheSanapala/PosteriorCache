@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="360" viewBox="0 0 960 360" font-family="sans-serif" font-size="12">
+<rect width="960" height="360" fill="white"/>
+<text x="480.0" y="20" text-anchor="middle" font-size="15" font-weight="bold">Autoscaling cost under diurnal load (lower is cheaper)</text>
+<text transform="translate(16 190.0) rotate(-90)" text-anchor="middle">GPU-hours</text>
+<line x1="64" x2="944" y1="304.0" y2="304.0" stroke="#ddd"/>
+<text x="58" y="308.0" text-anchor="end">0</text>
+<line x1="64" x2="944" y1="258.4" y2="258.4" stroke="#ddd"/>
+<text x="58" y="262.4" text-anchor="end">1</text>
+<line x1="64" x2="944" y1="212.8" y2="212.8" stroke="#ddd"/>
+<text x="58" y="216.8" text-anchor="end">2</text>
+<line x1="64" x2="944" y1="167.2" y2="167.2" stroke="#ddd"/>
+<text x="58" y="171.2" text-anchor="end">3</text>
+<line x1="64" x2="944" y1="121.6" y2="121.6" stroke="#ddd"/>
+<text x="58" y="125.6" text-anchor="end">4</text>
+<line x1="64" x2="944" y1="76.0" y2="76.0" stroke="#ddd"/>
+<text x="58" y="80.0" text-anchor="end">5</text>
+<rect x="93.3" y="121.6" width="43.2" height="182.4" fill="#0072B2"><title>cold start 5 s: 4</title></rect>
+<rect x="140.3" y="190.0" width="43.2" height="114.0" fill="#E69F00"><title>cold start 5 s: 2.5</title></rect>
+<rect x="187.2" y="164.0" width="43.2" height="140.0" fill="#009E73"><title>cold start 5 s: 3.07</title></rect>
+<rect x="234.1" y="120.2" width="43.2" height="183.8" fill="#D55E00"><title>cold start 5 s: 4.03</title></rect>
+<rect x="281.1" y="161.7" width="43.2" height="142.3" fill="#CC79A7"><title>cold start 5 s: 3.12</title></rect>
+<text x="210.7" y="320" text-anchor="middle">cold start 5 s</text>
+<rect x="386.7" y="121.6" width="43.2" height="182.4" fill="#0072B2"><title>cold start 30 s: 4</title></rect>
+<rect x="433.6" y="190.0" width="43.2" height="114.0" fill="#E69F00"><title>cold start 30 s: 2.5</title></rect>
+<rect x="480.5" y="164.0" width="43.2" height="140.0" fill="#009E73"><title>cold start 30 s: 3.07</title></rect>
+<rect x="527.5" y="120.2" width="43.2" height="183.8" fill="#D55E00"><title>cold start 30 s: 4.03</title></rect>
+<rect x="574.4" y="158.5" width="43.2" height="145.5" fill="#CC79A7"><title>cold start 30 s: 3.19</title></rect>
+<text x="504.0" y="320" text-anchor="middle">cold start 30 s</text>
+<rect x="680.0" y="121.6" width="43.2" height="182.4" fill="#0072B2"><title>cold start 120 s: 4</title></rect>
+<rect x="726.9" y="190.0" width="43.2" height="114.0" fill="#E69F00"><title>cold start 120 s: 2.5</title></rect>
+<rect x="773.9" y="164.0" width="43.2" height="140.0" fill="#009E73"><title>cold start 120 s: 3.07</title></rect>
+<rect x="820.8" y="120.2" width="43.2" height="183.8" fill="#D55E00"><title>cold start 120 s: 4.03</title></rect>
+<rect x="867.7" y="149.0" width="43.2" height="155.0" fill="#CC79A7"><title>cold start 120 s: 3.4</title></rect>
+<text x="797.3" y="320" text-anchor="middle">cold start 120 s</text>
+<rect x="64.0" y="27" width="10" height="10" fill="#0072B2"/>
+<text x="78.0" y="36">static x8 (peak)</text>
+<rect x="284.0" y="27" width="10" height="10" fill="#E69F00"/>
+<text x="298.0" y="36">static x5 (mean)</text>
+<rect x="504.0" y="27" width="10" height="10" fill="#009E73"/>
+<text x="518.0" y="36">reactive, 80% util</text>
+<rect x="724.0" y="27" width="10" height="10" fill="#D55E00"/>
+<text x="738.0" y="36">reactive, 60% util</text>
+<rect x="64.0" y="45" width="10" height="10" fill="#CC79A7"/>
+<text x="78.0" y="54">predictive (oracle forecast), 80% util</text>
+<line x1="64" x2="944" y1="304" y2="304" stroke="#333"/>
+<text x="504.0" y="352" text-anchor="middle"></text>
+</svg>

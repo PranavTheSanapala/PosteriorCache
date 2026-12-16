@@ -1,0 +1,81 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="360" viewBox="0 0 960 360" font-family="sans-serif" font-size="12">
+<rect width="960" height="360" fill="white"/>
+<text x="480.0" y="20" text-anchor="middle" font-size="15" font-weight="bold">Prefix-cache hit rate by policy (Zipf skew, one-off share)</text>
+<text transform="translate(16 190.0) rotate(-90)" text-anchor="middle">hit rate (%)</text>
+<line x1="64" x2="944" y1="304.0" y2="304.0" stroke="#ddd"/>
+<text x="58" y="308.0" text-anchor="end">0</text>
+<line x1="64" x2="944" y1="247.0" y2="247.0" stroke="#ddd"/>
+<text x="58" y="251.0" text-anchor="end">20</text>
+<line x1="64" x2="944" y1="190.0" y2="190.0" stroke="#ddd"/>
+<text x="58" y="194.0" text-anchor="end">40</text>
+<line x1="64" x2="944" y1="133.0" y2="133.0" stroke="#ddd"/>
+<text x="58" y="137.0" text-anchor="end">60</text>
+<line x1="64" x2="944" y1="76.0" y2="76.0" stroke="#ddd"/>
+<text x="58" y="80.0" text-anchor="end">80</text>
+<rect x="73.8" y="257.8" width="14.4" height="46.2" fill="#0072B2"><title>s=0.6, 0%: 16.2</title></rect>
+<rect x="89.4" y="231.3" width="14.4" height="72.7" fill="#E69F00"><title>s=0.6, 0%: 25.5</title></rect>
+<rect x="105.1" y="257.8" width="14.4" height="46.2" fill="#009E73"><title>s=0.6, 0%: 16.2</title></rect>
+<rect x="120.7" y="236.5" width="14.4" height="67.5" fill="#D55E00"><title>s=0.6, 0%: 23.7</title></rect>
+<rect x="136.4" y="236.5" width="14.4" height="67.5" fill="#CC79A7"><title>s=0.6, 0%: 23.7</title></rect>
+<text x="112.9" y="320" text-anchor="middle">s=0.6, 0%</text>
+<rect x="171.6" y="282.6" width="14.4" height="21.4" fill="#0072B2"><title>s=0.6, 30%: 7.5</title></rect>
+<rect x="187.2" y="255.3" width="14.4" height="48.7" fill="#E69F00"><title>s=0.6, 30%: 17.1</title></rect>
+<rect x="202.8" y="273.8" width="14.4" height="30.2" fill="#009E73"><title>s=0.6, 30%: 10.6</title></rect>
+<rect x="218.5" y="259.0" width="14.4" height="45.0" fill="#D55E00"><title>s=0.6, 30%: 15.8</title></rect>
+<rect x="234.1" y="257.3" width="14.4" height="46.7" fill="#CC79A7"><title>s=0.6, 30%: 16.4</title></rect>
+<text x="210.7" y="320" text-anchor="middle">s=0.6, 30%</text>
+<rect x="269.3" y="298.3" width="14.4" height="5.7" fill="#0072B2"><title>s=0.6, 60%: 2</title></rect>
+<rect x="285.0" y="277.2" width="14.4" height="26.8" fill="#E69F00"><title>s=0.6, 60%: 9.4</title></rect>
+<rect x="300.6" y="286.6" width="14.4" height="17.4" fill="#009E73"><title>s=0.6, 60%: 6.1</title></rect>
+<rect x="316.3" y="279.8" width="14.4" height="24.2" fill="#D55E00"><title>s=0.6, 60%: 8.5</title></rect>
+<rect x="331.9" y="278.6" width="14.4" height="25.4" fill="#CC79A7"><title>s=0.6, 60%: 8.9</title></rect>
+<text x="308.4" y="320" text-anchor="middle">s=0.6, 60%</text>
+<rect x="367.1" y="205.4" width="14.4" height="98.6" fill="#0072B2"><title>s=1.1, 0%: 34.6</title></rect>
+<rect x="382.8" y="170.1" width="14.4" height="133.9" fill="#E69F00"><title>s=1.1, 0%: 47</title></rect>
+<rect x="398.4" y="205.4" width="14.4" height="98.6" fill="#009E73"><title>s=1.1, 0%: 34.6</title></rect>
+<rect x="414.0" y="173.2" width="14.4" height="130.8" fill="#D55E00"><title>s=1.1, 0%: 45.9</title></rect>
+<rect x="429.7" y="173.2" width="14.4" height="130.8" fill="#CC79A7"><title>s=1.1, 0%: 45.9</title></rect>
+<text x="406.2" y="320" text-anchor="middle">s=1.1, 0%</text>
+<rect x="464.9" y="254.7" width="14.4" height="49.3" fill="#0072B2"><title>s=1.1, 30%: 17.3</title></rect>
+<rect x="480.5" y="217.4" width="14.4" height="86.6" fill="#E69F00"><title>s=1.1, 30%: 30.4</title></rect>
+<rect x="496.2" y="237.6" width="14.4" height="66.4" fill="#009E73"><title>s=1.1, 30%: 23.3</title></rect>
+<rect x="511.8" y="217.6" width="14.4" height="86.4" fill="#D55E00"><title>s=1.1, 30%: 30.3</title></rect>
+<rect x="527.5" y="215.7" width="14.4" height="88.3" fill="#CC79A7"><title>s=1.1, 30%: 31</title></rect>
+<text x="504.0" y="320" text-anchor="middle">s=1.1, 30%</text>
+<rect x="562.7" y="285.8" width="14.4" height="18.2" fill="#0072B2"><title>s=1.1, 60%: 6.4</title></rect>
+<rect x="578.3" y="253.8" width="14.4" height="50.2" fill="#E69F00"><title>s=1.1, 60%: 17.6</title></rect>
+<rect x="594.0" y="264.4" width="14.4" height="39.6" fill="#009E73"><title>s=1.1, 60%: 13.9</title></rect>
+<rect x="609.6" y="255.8" width="14.4" height="48.2" fill="#D55E00"><title>s=1.1, 60%: 16.9</title></rect>
+<rect x="625.2" y="254.1" width="14.4" height="49.9" fill="#CC79A7"><title>s=1.1, 60%: 17.5</title></rect>
+<text x="601.8" y="320" text-anchor="middle">s=1.1, 60%</text>
+<rect x="660.4" y="138.7" width="14.4" height="165.3" fill="#0072B2"><title>s=1.6, 0%: 58</title></rect>
+<rect x="676.1" y="121.0" width="14.4" height="183.0" fill="#E69F00"><title>s=1.6, 0%: 64.2</title></rect>
+<rect x="691.7" y="138.4" width="14.4" height="165.6" fill="#009E73"><title>s=1.6, 0%: 58.1</title></rect>
+<rect x="707.4" y="122.5" width="14.4" height="181.5" fill="#D55E00"><title>s=1.6, 0%: 63.7</title></rect>
+<rect x="723.0" y="122.5" width="14.4" height="181.5" fill="#CC79A7"><title>s=1.6, 0%: 63.7</title></rect>
+<text x="699.6" y="320" text-anchor="middle">s=1.6, 0%</text>
+<rect x="758.2" y="217.1" width="14.4" height="86.9" fill="#0072B2"><title>s=1.6, 30%: 30.5</title></rect>
+<rect x="773.9" y="178.0" width="14.4" height="126.0" fill="#E69F00"><title>s=1.6, 30%: 44.2</title></rect>
+<rect x="789.5" y="194.6" width="14.4" height="109.4" fill="#009E73"><title>s=1.6, 30%: 38.4</title></rect>
+<rect x="805.2" y="181.2" width="14.4" height="122.8" fill="#D55E00"><title>s=1.6, 30%: 43.1</title></rect>
+<rect x="820.8" y="179.5" width="14.4" height="124.5" fill="#CC79A7"><title>s=1.6, 30%: 43.7</title></rect>
+<text x="797.3" y="320" text-anchor="middle">s=1.6, 30%</text>
+<rect x="856.0" y="268.9" width="14.4" height="35.1" fill="#0072B2"><title>s=1.6, 60%: 12.3</title></rect>
+<rect x="871.6" y="231.9" width="14.4" height="72.1" fill="#E69F00"><title>s=1.6, 60%: 25.3</title></rect>
+<rect x="887.3" y="242.4" width="14.4" height="61.6" fill="#009E73"><title>s=1.6, 60%: 21.6</title></rect>
+<rect x="902.9" y="235.3" width="14.4" height="68.7" fill="#D55E00"><title>s=1.6, 60%: 24.1</title></rect>
+<rect x="918.6" y="233.9" width="14.4" height="70.1" fill="#CC79A7"><title>s=1.6, 60%: 24.6</title></rect>
+<text x="895.1" y="320" text-anchor="middle">s=1.6, 60%</text>
+<rect x="64.0" y="27" width="10" height="10" fill="#0072B2"/>
+<text x="78.0" y="36">LRU</text>
+<rect x="284.0" y="27" width="10" height="10" fill="#E69F00"/>
+<text x="298.0" y="36">LFU</text>
+<rect x="504.0" y="27" width="10" height="10" fill="#009E73"/>
+<text x="518.0" y="36">LRU+admit</text>
+<rect x="724.0" y="27" width="10" height="10" fill="#D55E00"/>
+<text x="738.0" y="36">Posterior evict</text>
+<rect x="64.0" y="45" width="10" height="10" fill="#CC79A7"/>
+<text x="78.0" y="54">Posterior evict+admit</text>
+<line x1="64" x2="944" y1="304" y2="304" stroke="#333"/>
+<text x="504.0" y="352" text-anchor="middle"></text>
+</svg>
