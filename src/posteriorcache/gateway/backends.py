@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import time
+from collections import OrderedDict
 from typing import Any, AsyncIterator, Protocol
 
 from ..costmodel import CostModel
@@ -36,34 +37,81 @@ def prompt_text(body: ChatRequest) -> str:
     return "\n".join(parts)
 
 
+BLOCK_CHARS = 64  # about 16 tokens, the usual paged-KV block size
+
+
+def prefix_blocks(text: str, block_chars: int = BLOCK_CHARS) -> list[str]:
+    """Chained hashes of the full ``block_chars`` blocks of ``text``, so block
+    ``i``'s hash identifies the whole prefix up to it (vLLM APC style)."""
+    hashes, h = [], ""
+    for i in range(0, len(text) - block_chars + 1, block_chars):
+        h = hashlib.blake2b((h + text[i : i + block_chars]).encode(), digest_size=8).hexdigest()
+        hashes.append(h)
+    return hashes
+
+
 class MockBackend:
     """Deterministic fake LLM whose latency follows the simulator's cost model.
 
     Useful for tests, demos and load tests without a GPU. ``time_scale``
     shrinks the simulated latency (0 means no sleeping at all).
+
+    ``prefix_cache_blocks`` > 0 gives the replica its own LRU KV prefix cache
+    of that many 64-character blocks, like a vLLM/SGLang server: the cached
+    prefix of a prompt skips prefill. This is what makes routing matter when
+    several replicas sit behind one gateway.
     """
 
-    def __init__(self, cost: CostModel | None = None, time_scale: float = 1.0):
+    def __init__(
+        self,
+        cost: CostModel | None = None,
+        time_scale: float = 1.0,
+        prefix_cache_blocks: int = 0,
+    ):
         self.cost = cost or CostModel()
         self.time_scale = time_scale
+        self.prefix_cache_blocks = prefix_cache_blocks
+        self._blocks: OrderedDict[str, None] = OrderedDict()
         self.calls = 0
         self.prompt_tokens_processed = 0
+        self.prefix_tokens_reused = 0
 
-    def _account(self, body: ChatRequest) -> tuple[str, int, int]:
+    def _prefix_hit_chars(self, prompt: str) -> int:
+        """Look up and then insert ``prompt``'s blocks; return cached chars."""
+        if self.prefix_cache_blocks <= 0:
+            return 0
+        blocks = prefix_blocks(prompt)
+        hit = 0
+        for h in blocks:
+            if h not in self._blocks:
+                break
+            hit += 1
+        for h in blocks:
+            self._blocks[h] = None
+            self._blocks.move_to_end(h)
+        while len(self._blocks) > self.prefix_cache_blocks:
+            self._blocks.popitem(last=False)
+        return hit * BLOCK_CHARS
+
+    def _account(self, body: ChatRequest) -> tuple[str, int, int, int]:
+        """Return the prompt, its token count, the output length, and how many
+        prompt tokens still need prefill after the replica's prefix cache."""
         self.calls += 1
         prompt = prompt_text(body)
         n_prompt = approx_tokens(prompt)
-        self.prompt_tokens_processed += n_prompt
-        return prompt, n_prompt, int(body.get("max_tokens") or 32)
+        cached = max(0, min(n_prompt - 1, self._prefix_hit_chars(prompt) // 4))
+        self.prefix_tokens_reused += cached
+        self.prompt_tokens_processed += n_prompt - cached
+        return prompt, n_prompt, int(body.get("max_tokens") or 32), n_prompt - cached
 
     async def _sleep(self, seconds: float) -> None:
         if self.time_scale > 0:
             await asyncio.sleep(seconds * self.time_scale)
 
     async def complete(self, body: ChatRequest) -> ChatResponse:
-        prompt, n_prompt, n_out = self._account(body)
+        prompt, n_prompt, n_out, n_prefill = self._account(body)
         await self._sleep(
-            self.cost.prefill_time(n_prompt) + n_out * self.cost.decode_step_time(1, n_prompt)
+            self.cost.prefill_time(n_prefill) + n_out * self.cost.decode_step_time(1, n_prompt)
         )
         return self._response(body, prompt, n_prompt, n_out)
 
@@ -72,8 +120,8 @@ class MockBackend:
         prefill, the rest are paced by the decode step time."""
         from .streaming import response_to_chunks
 
-        prompt, n_prompt, n_out = self._account(body)
-        await self._sleep(self.cost.prefill_time(n_prompt))
+        prompt, n_prompt, n_out, n_prefill = self._account(body)
+        await self._sleep(self.cost.prefill_time(n_prefill))
         chunks = list(response_to_chunks(self._response(body, prompt, n_prompt, n_out)))
         step = n_out * self.cost.decode_step_time(1, n_prompt) / max(1, len(chunks) - 1)
         for i, chunk in enumerate(chunks):

@@ -91,3 +91,37 @@ def test_openai_backend_relays_sse_stream():
     assert _collect(backend.stream(BODY)) == chunks
     assert seen["body"]["stream"] is True
     assert seen["body"]["stream_options"] == {"include_usage": True}
+
+
+def test_prefix_blocks_are_chained():
+    from posteriorcache.gateway.backends import prefix_blocks
+
+    a = prefix_blocks("x" * 64 + "a" * 64)
+    b = prefix_blocks("x" * 64 + "b" * 64)
+    assert len(a) == 2 and a[0] == b[0] and a[1] != b[1]
+    assert prefix_blocks("short") == []
+
+
+def test_mock_prefix_cache_skips_prefill_for_shared_prefix():
+    system = {"role": "system", "content": "You are a helpful assistant. " * 40}
+
+    def body(q):
+        return {"messages": [system, {"role": "user", "content": q}], "max_tokens": 1}
+
+    b = MockBackend(time_scale=0, prefix_cache_blocks=1000)
+    asyncio.run(b.complete(body("first question")))
+    first = b.prompt_tokens_processed
+    asyncio.run(b.complete(body("second question")))
+    assert b.prefix_tokens_reused > 0.8 * first
+    assert b.prompt_tokens_processed - first < 0.2 * first
+
+
+def test_mock_prefix_cache_is_bounded_lru():
+    b = MockBackend(time_scale=0, prefix_cache_blocks=4)
+    for i in range(3):
+        asyncio.run(b.complete({"messages": [{"role": "user", "content": str(i) * 400}]}))
+    assert len(b._blocks) == 4
+    no_cache = MockBackend(time_scale=0)
+    asyncio.run(no_cache.complete(BODY))
+    asyncio.run(no_cache.complete(BODY))
+    assert no_cache.prefix_tokens_reused == 0
