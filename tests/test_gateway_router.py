@@ -1,0 +1,83 @@
+import asyncio
+import random
+
+import pytest
+
+from posteriorcache.gateway.backends import MockBackend
+from posteriorcache.gateway.router import ReplicaRouter
+
+SYSTEMS = [f"System prompt for app {k}. " * 30 for k in range(4)]
+
+
+def body(app: int, q: str) -> dict:
+    return {
+        "messages": [
+            {"role": "system", "content": SYSTEMS[app]},
+            {"role": "user", "content": q},
+        ],
+        "max_tokens": 1,
+    }
+
+
+def run_all(router, bodies):
+    async def go():
+        for b in bodies:
+            await router.complete(b)
+
+    asyncio.run(go())
+
+
+def test_rejects_bad_config():
+    with pytest.raises(ValueError):
+        ReplicaRouter([])
+    with pytest.raises(ValueError):
+        ReplicaRouter([MockBackend(time_scale=0)], policy="random")
+
+
+def test_round_robin_cycles():
+    backends = [MockBackend(time_scale=0) for _ in range(3)]
+    router = ReplicaRouter(backends, policy="round_robin")
+    run_all(router, [body(0, str(i)) for i in range(6)])
+    assert [b.calls for b in backends] == [2, 2, 2]
+
+
+def test_cache_aware_keeps_an_app_on_one_replica():
+    backends = [MockBackend(time_scale=0, prefix_cache_blocks=10_000) for _ in range(4)]
+    router = ReplicaRouter(backends, policy="cache_aware")
+    rng = random.Random(7)
+    apps = [rng.randrange(4) for _ in range(40)]
+    run_all(router, [body(a, f"question {i}") for i, a in enumerate(apps)])
+    # Each app's system prompt is prefilled once, on its own replica.
+    assert sorted(b.calls for b in backends) == sorted(apps.count(a) for a in range(4))
+    assert router.affinity_routes == 36
+    rr = [MockBackend(time_scale=0, prefix_cache_blocks=10_000) for _ in range(4)]
+    run_all(
+        ReplicaRouter(rr, policy="round_robin"),
+        [body(a, f"question {i}") for i, a in enumerate(apps)],
+    )
+    aware_prefill = sum(b.prompt_tokens_processed for b in backends)
+    rr_prefill = sum(b.prompt_tokens_processed for b in rr)
+    assert aware_prefill < 0.5 * rr_prefill
+
+
+def test_cache_aware_falls_back_when_imbalanced():
+    router = ReplicaRouter(
+        [MockBackend(time_scale=0) for _ in range(2)], balance_abs=2, balance_rel=1.0
+    )
+    i0 = router._start(body(0, "a"))
+    for _ in range(2):  # pile in-flight requests on the warm replica
+        assert router._start(body(0, "b")) == i0
+    # The fleet is now imbalanced, so the hot prefix spills to the other one.
+    assert router._start(body(0, "c")) != i0
+    assert router.balanced_routes >= 2
+
+
+def test_stream_routes_and_releases():
+    backends = [MockBackend(time_scale=0) for _ in range(2)]
+    router = ReplicaRouter(backends, policy="least_loaded")
+
+    async def go():
+        return [c async for c in router.stream(body(1, "hi"))]
+
+    assert asyncio.run(go())
+    assert router.stats()["replicas"][0] == {"requests": 1, "in_flight": 0}
