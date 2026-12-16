@@ -1,6 +1,11 @@
+import asyncio
+
+import pytest
+
 from posteriorcache.gateway.streaming import (
     DONE,
     StreamAccumulator,
+    StreamFanout,
     parse_sse_line,
     response_to_chunks,
     split_text,
@@ -50,3 +55,76 @@ def test_accumulator_is_incomplete_without_finish_reason():
     assert not acc.complete
     assert acc.response()["choices"][0]["message"]["content"] == "par"
     assert "usage" not in acc.response()
+
+
+async def _gated(chunks, gate):
+    for i, chunk in enumerate(chunks):
+        if i == 2:
+            await gate.wait()
+        yield chunk
+
+
+async def _collect(it):
+    return [c async for c in it]
+
+
+def test_fanout_late_subscriber_gets_whole_stream():
+    chunks = list(response_to_chunks(RESPONSE))
+
+    async def scenario():
+        gate = asyncio.Event()
+        done = []
+        fan = StreamFanout(_gated(chunks, gate), on_done=done.append)
+        early = asyncio.create_task(_collect(fan.subscribe()))
+        await asyncio.sleep(0.01)  # pump is parked mid-stream
+        late = asyncio.create_task(_collect(fan.subscribe()))
+        await asyncio.sleep(0.01)
+        gate.set()
+        return await early, await late, await fan.result(), fan, done
+
+    early, late, result, fan, done = asyncio.run(scenario())
+    assert early == chunks and late == chunks
+    assert result == RESPONSE and done == [fan] and fan.subscribers == 2
+
+
+def test_fanout_survives_subscriber_leaving_and_propagates_errors():
+    chunks = list(response_to_chunks(RESPONSE))
+
+    async def failing():
+        yield chunks[0]
+        raise ConnectionError("upstream reset")
+
+    async def scenario():
+        fan = StreamFanout(_gated(chunks, asyncio.Event()))
+        quitter = fan.subscribe()
+        assert await quitter.__anext__() == chunks[0]
+        await quitter.aclose()  # client went away; pump carries on
+        assert not fan.task.done()
+
+        broken = StreamFanout(failing())
+        got = []
+        with pytest.raises(ConnectionError):
+            async for c in broken.subscribe():
+                got.append(c)
+        with pytest.raises(ConnectionError):
+            await broken.result()
+        fan.task.cancel()
+        return got
+
+    assert asyncio.run(scenario()) == chunks[:1]
+
+
+def test_fanout_result_rejects_truncated_stream():
+    chunks = [c for c in response_to_chunks(RESPONSE) if not c["choices"] or not c["choices"][0]["finish_reason"]]
+
+    async def source():
+        for c in chunks:
+            yield c
+
+    async def scenario():
+        fan = StreamFanout(source())
+        with pytest.raises(RuntimeError):
+            await fan.result()
+        return await _collect(fan.subscribe())
+
+    assert asyncio.run(scenario()) == chunks

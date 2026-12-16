@@ -7,13 +7,17 @@ OpenAI-compatible servers stream ``chat.completion.chunk`` objects as SSE
 * replay a cached, complete response as a chunk stream (``response_to_chunks``)
   so streaming clients get cache hits too,
 * rebuild a complete response from a streamed one (``StreamAccumulator``) so a
-  streamed miss can be offered to the cache like any other response.
+  streamed miss can be offered to the cache like any other response,
+* fan one upstream stream out to every client asking for the same thing at
+  the same time (``StreamFanout``), so N identical streamed misses cost one
+  backend call instead of N.
 """
 
 from __future__ import annotations
 
+import asyncio
 import json
-from typing import Any, Iterator
+from typing import Any, AsyncIterator, Callable, Iterator
 
 from .backends import ChatResponse
 
@@ -116,3 +120,72 @@ class StreamAccumulator:
         if self.usage is not None:
             out["usage"] = self.usage
         return out
+
+
+class StreamFanout:
+    """Broadcasts one upstream chunk stream to any number of subscribers.
+
+    A background task pumps ``source`` into a shared buffer. Each
+    ``subscribe()`` iterator replays the buffer from the first chunk and then
+    follows the live stream, so a client that joins late still receives the
+    whole response, and receives it as fast as the upstream produces it. The
+    pump does not depend on any one subscriber: if the client that started the
+    stream disconnects, the others keep going and the finished response can
+    still be cached. ``on_done`` runs once the upstream ends, with this fanout.
+    """
+
+    def __init__(
+        self,
+        source: AsyncIterator[Chunk],
+        on_done: Callable[["StreamFanout"], None] | None = None,
+    ) -> None:
+        self.chunks: list[Chunk] = []
+        self.accumulator = StreamAccumulator()
+        self.done = False
+        self.error: BaseException | None = None
+        self.subscribers = 0
+        self._changed = asyncio.Condition()
+        self._on_done = on_done
+        self.task = asyncio.create_task(self._pump(source))
+
+    async def _pump(self, source: AsyncIterator[Chunk]) -> None:
+        try:
+            async for chunk in source:
+                self.accumulator.add(chunk)
+                self.chunks.append(chunk)
+                async with self._changed:
+                    self._changed.notify_all()
+        except Exception as exc:  # surfaced to every subscriber
+            self.error = exc
+        finally:
+            self.done = True
+            async with self._changed:
+                self._changed.notify_all()
+            if self._on_done is not None:
+                self._on_done(self)
+
+    async def subscribe(self) -> AsyncIterator[Chunk]:
+        """Every chunk of the stream, from the start; raises the upstream
+        error, if any, after the chunks that arrived before it."""
+        self.subscribers += 1
+        sent = 0
+        while True:
+            while sent < len(self.chunks):
+                yield self.chunks[sent]
+                sent += 1
+            if self.done:
+                break
+            async with self._changed:
+                await self._changed.wait_for(lambda: self.done or len(self.chunks) > sent)
+        if self.error is not None:
+            raise self.error
+
+    async def result(self) -> ChatResponse:
+        """Wait for the stream to end and return it as one complete response,
+        for non-streaming clients that join a streamed miss."""
+        await asyncio.shield(self.task)
+        if self.error is not None:
+            raise self.error
+        if not self.accumulator.complete:
+            raise RuntimeError("upstream stream ended without a finish reason")
+        return self.accumulator.response()
