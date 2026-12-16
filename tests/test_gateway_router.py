@@ -80,7 +80,8 @@ def test_stream_routes_and_releases():
         return [c async for c in router.stream(body(1, "hi"))]
 
     assert asyncio.run(go())
-    assert router.stats()["replicas"][0] == {"requests": 1, "in_flight": 0}
+    rep = router.stats()["replicas"][0]
+    assert (rep["requests"], rep["in_flight"]) == (1, 0)
 
 
 def test_gateway_cli_builds_router_over_mock_replicas():

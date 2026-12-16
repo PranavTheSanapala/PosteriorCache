@@ -16,11 +16,23 @@ Policies:
   ``balance_rel`` times min), it falls back to least loaded (ties to the
   replica with the smallest cached tree), which spreads new prefixes over the
   fleet and keeps one hot prefix from piling onto a single replica.
+
+Health and failover (passive health checks, Envoy "outlier detection" style):
+a replica that fails ``fail_threshold`` calls in a row (connection error,
+timeout, 5xx or 429) is ejected for ``eject_s`` seconds and gets no traffic.
+Its cached-prefix copy is dropped, since a restarted server comes back cold.
+After the ejection the replica is half-open: one more failure ejects it again
+at once, one success makes it healthy. A failed call is retried on another
+replica, up to ``max_attempts`` tries in all; a stream is only retried if it
+failed before its first chunk, because the client has seen nothing yet.
+Client errors (other 4xx) are neither retried nor counted against a replica.
+If every replica is ejected the router fails open and still tries them, since
+an attempt beats a certain error.
 """
 
 from __future__ import annotations
 
-import itertools
+import time
 from collections import OrderedDict
 from collections.abc import AsyncIterator, Sequence
 from typing import Any
@@ -36,6 +48,10 @@ class _ReplicaState:
         self.blocks: OrderedDict[str, None] = OrderedDict()
         self.in_flight = 0
         self.requests = 0
+        self.failures = 0
+        self.consecutive_failures = 0
+        self.ejections = 0
+        self.ejected_until = 0.0
 
     def match(self, blocks: list[str]) -> int:
         n = 0
@@ -53,6 +69,16 @@ class _ReplicaState:
             self.blocks.popitem(last=False)
 
 
+def is_replica_fault(exc: BaseException) -> bool:
+    """True when ``exc`` says the replica is unhealthy rather than the request
+    being bad: anything without an HTTP status, or a 5xx/429 status."""
+    response = getattr(exc, "response", None)
+    status = getattr(response, "status_code", None)
+    if status is None:
+        return True
+    return status >= 500 or status == 429
+
+
 class ReplicaRouter:
     def __init__(
         self,
@@ -62,22 +88,55 @@ class ReplicaRouter:
         balance_abs: int = 4,
         balance_rel: float = 1.5,
         tree_blocks: int = 50_000,
+        fail_threshold: int = 3,
+        eject_s: float = 10.0,
+        max_attempts: int = 2,
+        clock=time.monotonic,
     ):
         if not backends:
             raise ValueError("ReplicaRouter needs at least one backend")
         if policy not in POLICIES:
             raise ValueError(f"unknown routing policy {policy!r}; pick one of {POLICIES}")
+        if fail_threshold < 1 or max_attempts < 1:
+            raise ValueError("fail_threshold and max_attempts must be at least 1")
         self.backends = list(backends)
         self.policy = policy
         self.cache_threshold = cache_threshold
         self.balance_abs = balance_abs
         self.balance_rel = balance_rel
         self.replicas = [_ReplicaState(tree_blocks) for _ in self.backends]
-        self._rr = itertools.cycle(range(len(self.backends)))
+        self.fail_threshold = fail_threshold
+        self.eject_s = eject_s
+        self.max_attempts = max_attempts
+        self.clock = clock
+        self._rr = 0
         self.affinity_routes = 0
         self.balanced_routes = 0
+        self.retries = 0
+        self.failed_requests = 0
 
-    def _least_loaded(self, by_cache: bool = False) -> int:
+    def healthy(self, i: int) -> bool:
+        return self.replicas[i].ejected_until <= self.clock()
+
+    def _candidates(self, exclude: set[int]) -> list[int]:
+        """Healthy replicas not tried yet; if none is healthy, every untried
+        replica (fail open)."""
+        untried = [i for i in range(len(self.replicas)) if i not in exclude]
+        return [i for i in untried if self.healthy(i)] or untried
+
+    def record_success(self, i: int) -> None:
+        self.replicas[i].consecutive_failures = 0
+
+    def record_failure(self, i: int) -> None:
+        r = self.replicas[i]
+        r.failures += 1
+        r.consecutive_failures += 1
+        if r.consecutive_failures >= self.fail_threshold and self.healthy(i):
+            r.ejections += 1
+            r.ejected_until = self.clock() + self.eject_s
+            r.blocks.clear()
+
+    def _least_loaded(self, candidates: list[int], by_cache: bool = False) -> int:
         """Fewest in-flight requests; ties go to the replica with the smallest
         cached tree (``by_cache``, so new prefixes spread out over the fleet)
         or else the fewest requests served."""
@@ -86,36 +145,47 @@ class ReplicaRouter:
             r = self.replicas[i]
             return (r.in_flight, len(r.blocks) if by_cache else r.requests, i)
 
-        return min(range(len(self.replicas)), key=key)
+        return min(candidates, key=key)
 
-    def _imbalanced(self) -> bool:
-        loads = [r.in_flight for r in self.replicas]
+    def _imbalanced(self, candidates: list[int]) -> bool:
+        loads = [self.replicas[i].in_flight for i in candidates]
         lo, hi = min(loads), max(loads)
         return hi - lo > self.balance_abs and hi > self.balance_rel * lo
 
-    def choose(self, body: ChatRequest) -> tuple[int, list[str]]:
-        """Pick a replica index for ``body``; also return its block hashes."""
+    def choose(
+        self, body: ChatRequest, exclude: set[int] | frozenset[int] = frozenset()
+    ) -> tuple[int, list[str]]:
+        """Pick a replica index for ``body`` among healthy replicas not in
+        ``exclude``; also return the prompt's block hashes."""
+        candidates = self._candidates(set(exclude))
+        if not candidates:
+            raise RuntimeError("no replica left to try")
         if self.policy == "round_robin":
-            return next(self._rr), []
+            n = len(self.replicas)
+            for step in range(n):
+                i = (self._rr + step) % n
+                if i in candidates:
+                    self._rr = i + 1
+                    return i, []
         if self.policy == "least_loaded":
-            return self._least_loaded(), []
+            return self._least_loaded(candidates), []
         blocks = prefix_blocks(prompt_text(body))
-        if blocks and not self._imbalanced():
-            matches = [r.match(blocks) for r in self.replicas]
-            best = max(matches)
+        if blocks and not self._imbalanced(candidates):
+            matches = {i: self.replicas[i].match(blocks) for i in candidates}
+            best = max(matches.values())
             if best / len(blocks) >= self.cache_threshold:
                 # Ties on the longest match go to the less loaded replica.
                 i = min(
-                    (i for i, m in enumerate(matches) if m == best),
+                    (i for i, m in matches.items() if m == best),
                     key=lambda i: (self.replicas[i].in_flight, i),
                 )
                 self.affinity_routes += 1
                 return i, blocks
         self.balanced_routes += 1
-        return self._least_loaded(by_cache=True), blocks
+        return self._least_loaded(candidates, by_cache=True), blocks
 
-    def _start(self, body: ChatRequest) -> int:
-        i, blocks = self.choose(body)
+    def _start(self, body: ChatRequest, exclude: set[int] | None = None) -> int:
+        i, blocks = self.choose(body, exclude or set())
         r = self.replicas[i]
         r.in_flight += 1
         r.requests += 1
@@ -123,28 +193,73 @@ class ReplicaRouter:
             r.insert(blocks)
         return i
 
+    def _give_up(self, tried: set[int]) -> bool:
+        """Count a replica failure; return True when the request must fail."""
+        if len(tried) >= self.max_attempts or len(tried) >= len(self.replicas):
+            self.failed_requests += 1
+            return True
+        self.retries += 1
+        return False
+
     async def complete(self, body: ChatRequest) -> ChatResponse:
-        i = self._start(body)
-        try:
-            return await self.backends[i].complete(body)
-        finally:
-            self.replicas[i].in_flight -= 1
+        tried: set[int] = set()
+        while True:
+            i = self._start(body, tried)
+            tried.add(i)
+            try:
+                resp = await self.backends[i].complete(body)
+            except Exception as exc:
+                if not is_replica_fault(exc):
+                    raise
+                self.record_failure(i)
+                if self._give_up(tried):
+                    raise
+                continue
+            finally:
+                self.replicas[i].in_flight -= 1
+            self.record_success(i)
+            return resp
 
     async def stream(self, body: ChatRequest) -> AsyncIterator[dict[str, Any]]:
-        i = self._start(body)
-        try:
-            async for chunk in self.backends[i].stream(body):
-                yield chunk
-        finally:
-            self.replicas[i].in_flight -= 1
+        tried: set[int] = set()
+        while True:
+            i = self._start(body, tried)
+            tried.add(i)
+            started = False
+            try:
+                async for chunk in self.backends[i].stream(body):
+                    started = True
+                    yield chunk
+            except Exception as exc:
+                if not is_replica_fault(exc):
+                    raise
+                self.record_failure(i)
+                if started or self._give_up(tried):
+                    if started:
+                        self.failed_requests += 1
+                    raise
+                continue
+            finally:
+                self.replicas[i].in_flight -= 1
+            self.record_success(i)
+            return
 
     def stats(self) -> dict[str, Any]:
         return {
             "policy": self.policy,
             "affinity_routes": self.affinity_routes,
             "balanced_routes": self.balanced_routes,
+            "retries": self.retries,
+            "failed_requests": self.failed_requests,
             "replicas": [
-                {"requests": r.requests, "in_flight": r.in_flight} for r in self.replicas
+                {
+                    "requests": r.requests,
+                    "in_flight": r.in_flight,
+                    "healthy": self.healthy(i),
+                    "failures": r.failures,
+                    "ejections": r.ejections,
+                }
+                for i, r in enumerate(self.replicas)
             ],
         }
 
