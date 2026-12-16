@@ -22,7 +22,8 @@ from __future__ import annotations
 
 import itertools
 from collections import OrderedDict
-from typing import Any, AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Sequence
+from typing import Any
 
 from .backends import Backend, ChatRequest, ChatResponse, prefix_blocks, prompt_text
 

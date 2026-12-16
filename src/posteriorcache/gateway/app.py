@@ -329,7 +329,7 @@ def create_app(
 
     @app.get("/metrics", response_class=PlainTextResponse)
     async def prometheus() -> str:
-        return render_prometheus(metrics, cache, scheduler)
+        return render_prometheus(metrics, cache, scheduler, router=getattr(backend, "stats", None))
 
     @app.get("/healthz")
     async def healthz() -> dict[str, str]:
@@ -340,13 +340,18 @@ def create_app(
         out = {"gateway": metrics.as_dict(), "cache": cache.stats()}
         if scheduler is not None:
             out["scheduler"] = scheduler.stats()
+        if hasattr(backend, "stats"):  # e.g. a ReplicaRouter
+            out["router"] = backend.stats()
         return out
 
     return app
 
 
 def render_prometheus(
-    metrics: GatewayMetrics, cache: ResponseCache, scheduler: DeadlineScheduler | None = None
+    metrics: GatewayMetrics,
+    cache: ResponseCache,
+    scheduler: DeadlineScheduler | None = None,
+    router: Any = None,
 ) -> str:
     """Metrics in the Prometheus text exposition format."""
     lines = [
@@ -395,6 +400,19 @@ def render_prometheus(
             "# HELP posteriorcache_queue_wait_seconds_total Time requests spent queued.",
             "# TYPE posteriorcache_queue_wait_seconds_total counter",
             f"posteriorcache_queue_wait_seconds_total {st['queue_wait_seconds']:.6f}",
+        ]
+    if router is not None:  # a ReplicaRouter's stats() method
+        rs = router()
+        lines += [
+            "# HELP posteriorcache_routed_total Backend calls per replica and route kind.",
+            "# TYPE posteriorcache_routed_total counter",
+            f'posteriorcache_routed_total{{route="affinity"}} {rs["affinity_routes"]}',
+            f'posteriorcache_routed_total{{route="balanced"}} {rs["balanced_routes"]}',
+            "# HELP posteriorcache_replica_requests_total Backend calls sent to each replica.",
+            "# TYPE posteriorcache_replica_requests_total counter",
+        ] + [
+            f'posteriorcache_replica_requests_total{{replica="{i}"}} {r["requests"]}'
+            for i, r in enumerate(rs["replicas"])
         ]
     lines += [
         "# HELP posteriorcache_streams_total Streaming (SSE) responses, and those cut short.",

@@ -81,3 +81,33 @@ def test_stream_routes_and_releases():
 
     assert asyncio.run(go())
     assert router.stats()["replicas"][0] == {"requests": 1, "in_flight": 0}
+
+
+def test_gateway_cli_builds_router_over_mock_replicas():
+    from fastapi.testclient import TestClient
+
+    from posteriorcache.gateway.__main__ import build_app, build_parser
+
+    args = ["--mock-replicas", "3", "--route", "cache_aware", "--mock-time-scale", "0"]
+    app = build_app(build_parser().parse_args(args))
+    assert isinstance(app.state.backend, ReplicaRouter)
+    assert len(app.state.backend.backends) == 3
+    client = TestClient(app)
+    for i in range(4):
+        client.post("/v1/chat/completions", json=body(0, f"question {i}"))
+    stats = client.get("/stats").json()["router"]
+    assert stats["affinity_routes"] == 3
+    assert sum(r["requests"] for r in stats["replicas"]) == 4
+    text = client.get("/metrics").text
+    assert 'posteriorcache_routed_total{route="affinity"} 3' in text
+    assert 'posteriorcache_replica_requests_total{replica="2"}' in text
+
+
+def test_gateway_cli_splits_upstream_list():
+    from posteriorcache.gateway.__main__ import build_app, build_parser
+
+    args = build_parser().parse_args(["--upstream", "http://a/v1, http://b/v1", "--route", "round_robin"])
+    router = build_app(args).state.backend
+    assert router.policy == "round_robin" and len(router.backends) == 2
+    one = build_app(build_parser().parse_args(["--upstream", "http://a/v1"])).state.backend
+    assert not isinstance(one, ReplicaRouter)

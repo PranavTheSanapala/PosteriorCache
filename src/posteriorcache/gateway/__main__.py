@@ -8,6 +8,7 @@ import os
 from .app import create_app
 from .backends import MockBackend, OpenAICompatibleBackend
 from .response_cache import ResponseCache
+from .router import POLICIES, ReplicaRouter
 from .scheduler import DeadlineScheduler
 from .semantic import SemanticCache
 
@@ -30,7 +31,20 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--upstream",
         default=os.environ.get("POSTERIORCACHE_UPSTREAM", "mock"),
-        help="OpenAI-compatible base URL (e.g. http://localhost:8000/v1), or 'mock'",
+        help="OpenAI-compatible base URL (e.g. http://localhost:8000/v1), or 'mock'; "
+        "a comma-separated list puts the replica router in front of several servers",
+    )
+    p.add_argument(
+        "--route",
+        choices=POLICIES,
+        default="cache_aware",
+        help="how misses are spread over several upstreams",
+    )
+    p.add_argument(
+        "--mock-replicas",
+        type=int,
+        default=1,
+        help="with --upstream mock: number of mock replicas, each with its own KV prefix cache",
     )
     p.add_argument("--host", default="127.0.0.1")
     p.add_argument("--port", type=int, default=8080)
@@ -76,9 +90,18 @@ def build_parser() -> argparse.ArgumentParser:
 
 def build_app(args: argparse.Namespace):
     if args.upstream == "mock":
-        backend = MockBackend(time_scale=args.mock_time_scale)
+        backends = [
+            MockBackend(
+                time_scale=args.mock_time_scale,
+                prefix_cache_blocks=10_000 if args.mock_replicas > 1 else 0,
+            )
+            for _ in range(max(1, args.mock_replicas))
+        ]
     else:
-        backend = OpenAICompatibleBackend(args.upstream, os.environ.get("POSTERIORCACHE_API_KEY"))
+        key = os.environ.get("POSTERIORCACHE_API_KEY")
+        urls = [u.strip() for u in args.upstream.split(",") if u.strip()]
+        backends = [OpenAICompatibleBackend(u, key) for u in urls]
+    backend = backends[0] if len(backends) == 1 else ReplicaRouter(backends, policy=args.route)
     cache = ResponseCache(
         max_entries=args.max_entries,
         ttl_s=args.ttl,
