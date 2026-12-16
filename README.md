@@ -33,6 +33,7 @@ likely each one is to be reused, learned online per traffic category.
 | Gateway deadline scheduler at 2x overload (EDF + shedding vs. FIFO) | interactive in-SLO 4% to 100%, goodput 3.4x ([results](docs/results/gateway-scheduling.md)) |
 | Streaming (SSE) through the gateway with the response cache, Zipf FAQ mix | 2.6x req/s, p50 TTFT 7x lower, 63% fewer GPU calls ([results](docs/results/gateway-streaming.md)) |
 | Bursts of identical streamed misses, one upstream stream fanned out | 16x fewer backend calls, p50 TTFT 5.9x lower, 3.1x req/s ([results](docs/results/gateway-fanout.md)) |
+| Cache-aware routing over 4 replicas vs. round robin | prefill tokens halved, p50 TTFT 36% lower, 35% more req/s ([results](docs/results/gateway-routing.md)) |
 
 Simulated numbers come from an analytical cost model of a 7B model on one
 A100-class GPU; they compare policies, not absolute hardware speed. Negative
@@ -120,6 +121,13 @@ entries. `/metrics` adds a time-to-first-token histogram per outcome
 ([results](docs/results/gateway-streaming.md)). Concurrent identical misses
 share one upstream stream: late joiners replay the chunks already sent and then
 follow it live ([results](docs/results/gateway-fanout.md)).
+
+Several upstreams: `--upstream http://gpu0:8000/v1,http://gpu1:8000/v1` puts a
+replica router in front of them. `--route cache_aware` (the default) sends each
+prompt to the replica that already holds its prefix in KV cache and falls back
+to least loaded when the fleet is imbalanced; `round_robin` and `least_loaded`
+are there for comparison ([results](docs/results/gateway-routing.md)). Try it
+without GPUs with `--upstream mock --mock-replicas 4`.
 
 Docker: `docker build -t posteriorcache . && docker run -p 8080:8080 -e POSTERIORCACHE_UPSTREAM=http://host:8000/v1 posteriorcache`
 

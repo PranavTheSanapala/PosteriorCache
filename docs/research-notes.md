@@ -166,4 +166,17 @@ multi-turn sessions, and it is the project's main positive result so far.
   [docs/results/posterior-eviction.md](results/posterior-eviction.md): ~LFU on stationary Zipf,
   best of all policies under popularity drift, where LFU falls below LRU.
 
+## Cache-aware replica routing (Dec 16, 2026)
+- SGLang's router keeps an approximate radix tree per worker of the prompts it routed there,
+  sends a request to the worker with the longest prefix match when it clears a cache threshold,
+  and switches to shortest-queue when load is imbalanced by absolute and relative thresholds
+  ([SGLang router docs](https://docs.sglang.ai/router/router.html)). Ray Serve
+  ([PrefixCacheAffinityRouter](https://docs.ray.io/en/latest/serve/llm/prefix-aware-request-router.html))
+  and NVIDIA Dynamo's KV router
+  ([design](https://docs.nvidia.com/dynamo/latest/components/router/configuration-and-tuning))
+  apply the same idea.
+- Implemented as `gateway.router.ReplicaRouter` with chained block hashes instead of a tree;
+  results in [docs/results/gateway-routing.md](results/gateway-routing.md): prefill halved,
+  p50 TTFT -36% vs. round robin on 4 replicas.
+
 Ideas brief from Kalyan, Dec 14, 2026; sources above checked the same day.
