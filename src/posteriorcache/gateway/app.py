@@ -2,7 +2,7 @@
 
 Request path:
 
-1. Non-deterministic requests (temperature > 0, streaming) bypass the cache.
+1. Non-deterministic requests (temperature > 0, n > 1) bypass the cache.
 2. Deterministic requests are looked up in the response cache (hit: no GPU).
 3. On a miss, identical requests already in flight are coalesced: they all
    await one backend call instead of each paying for it.
@@ -17,6 +17,13 @@ With ``scheduler`` set, backend calls (never cache hits) pass through a
 deadline-ordered admission queue. A request's deadline is its arrival time
 plus the ``X-PosteriorCache-Deadline-Ms`` header, or the gateway's default
 SLO; requests that cannot make it are shed with a 429.
+
+``stream: true`` requests get server-sent events. Cache hits are replayed as a
+chunk stream; misses are relayed from the backend chunk by chunk while being
+reassembled, and the complete response is offered to the cache afterwards, so
+streamed and non-streamed clients share entries. A scheduler slot is taken
+before the first byte (so overload is still a clean 429) and held until the
+stream ends. Time to first token is recorded per outcome.
 """
 
 from __future__ import annotations
@@ -26,13 +33,14 @@ import time
 from typing import Any
 
 from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse, PlainTextResponse
+from fastapi.responses import JSONResponse, PlainTextResponse, StreamingResponse
 
 from .backends import Backend, ChatResponse
 from .response_cache import ResponseCache, is_cacheable, request_key
 from .lint import lint_request
 from .scheduler import DeadlineScheduler, Overloaded
 from .semantic import SemanticCache
+from .streaming import DONE, StreamAccumulator, response_to_chunks, sse
 
 CATEGORY_HEADER = "x-posteriorcache-category"
 DEADLINE_HEADER = "x-posteriorcache-deadline-ms"
@@ -62,6 +70,9 @@ class GatewayMetrics:
     def __init__(self, dollars_per_mtok: float = 0.0) -> None:
         self.dollars_per_mtok = dollars_per_mtok
         self.latency: dict[str, LatencyHistogram] = {}
+        self.ttft: dict[str, LatencyHistogram] = {}
+        self.streams = 0
+        self.streams_aborted = 0
         self.requests = 0
         self.by_outcome = {"hit": 0, "semantic": 0, "miss": 0, "coalesced": 0, "bypass": 0, "shed": 0}
         self.backend_calls = 0
@@ -78,6 +89,9 @@ class GatewayMetrics:
             "saved_tokens": self.saved_tokens,
             "saved_dollars": round(self.saved_dollars, 6),
             "lint_findings": self.lint_findings,
+            "streams": self.streams,
+            "streams_aborted": self.streams_aborted,
+            "mean_ttft_s": {k: round(h.sum / h.total, 6) for k, h in self.ttft.items() if h.total},
             "mean_latency_s": {
                 k: round(h.sum / h.total, 6) for k, h in self.latency.items() if h.total
             },
@@ -86,6 +100,11 @@ class GatewayMetrics:
     @property
     def saved_dollars(self) -> float:
         return self.saved_tokens * self.dollars_per_mtok / 1e6
+
+
+async def _aiter(items):
+    for item in items:
+        yield item
 
 
 def create_app(
@@ -128,6 +147,77 @@ def create_app(
             metrics.backend_calls += 1
             metrics.backend_seconds += time.perf_counter() - start
 
+    async def open_slot(deadline: float | None):
+        """Take a scheduler slot now (raising Overloaded before any bytes are
+        sent); returns the callback that frees it."""
+        if scheduler is None:
+            return lambda: None
+        await scheduler.acquire(deadline)
+        return scheduler.release
+
+    def stream_reply(chunks, outcome: str, from_backend: bool = False, on_complete=None,
+                     release=lambda: None) -> StreamingResponse:
+        """SSE response over an async or plain iterator of chunks."""
+        metrics.by_outcome[outcome] += 1
+        metrics.streams += 1
+        start = time.perf_counter()
+        source = chunks if hasattr(chunks, "__aiter__") else _aiter(chunks)
+
+        async def events():
+            acc = StreamAccumulator()
+            try:
+                async for chunk in source:
+                    if not acc.chunks:
+                        metrics.ttft.setdefault(outcome, LatencyHistogram()).observe(
+                            time.perf_counter() - start
+                        )
+                    acc.add(chunk)
+                    yield sse(chunk)
+                yield DONE
+            except BaseException:  # client went away or upstream failed
+                metrics.streams_aborted += 1
+                raise
+            finally:
+                if from_backend:
+                    metrics.backend_calls += 1
+                    metrics.backend_seconds += time.perf_counter() - start
+                release()
+            if on_complete is not None and acc.complete:
+                on_complete(acc.response())
+            if outcome in ("hit", "semantic"):
+                metrics.saved_tokens += (acc.usage or {}).get("total_tokens", 0)
+
+        return StreamingResponse(
+            events(),
+            media_type="text/event-stream",
+            headers={"X-PosteriorCache": outcome, "Cache-Control": "no-cache"},
+        )
+
+    async def streaming(body: dict, request: Request) -> StreamingResponse:
+        deadline = deadline_for(request)
+        if not is_cacheable(body):
+            release = await open_slot(deadline)
+            return stream_reply(backend.stream(body), "bypass", from_backend=True, release=release)
+        category = request.headers.get(CATEGORY_HEADER, "default")
+        key = request_key(body)
+        cached = cache.get(key, category)
+        if cached is not None:
+            return stream_reply(response_to_chunks(cached), "hit")
+        if semantic is not None:
+            near = semantic.get(body)
+            if near is not None:
+                return stream_reply(response_to_chunks(near[0]), "semantic")
+
+        def store(response: ChatResponse) -> None:
+            cache.put(key, response, category)
+            if semantic is not None:
+                semantic.put(body, response)
+
+        release = await open_slot(deadline)
+        return stream_reply(
+            backend.stream(body), "miss", from_backend=True, on_complete=store, release=release
+        )
+
     @app.exception_handler(Overloaded)
     async def shed(request: Request, exc: Overloaded) -> JSONResponse:
         metrics.by_outcome["shed"] += 1
@@ -162,6 +252,8 @@ def create_app(
         metrics.requests += 1
         lint_count = len(lint_request(body))
         metrics.lint_findings += lint_count
+        if body.get("stream"):
+            return await streaming(body, request)
         if not is_cacheable(body):
             return reply(await call_backend(body, deadline_for(request)), "bypass")
 
@@ -271,17 +363,32 @@ def render_prometheus(
             f"posteriorcache_queue_wait_seconds_total {st['queue_wait_seconds']:.6f}",
         ]
     lines += [
-        "# HELP posteriorcache_request_seconds Gateway latency by cache outcome.",
-        "# TYPE posteriorcache_request_seconds histogram",
+        "# HELP posteriorcache_streams_total Streaming (SSE) responses, and those cut short.",
+        "# TYPE posteriorcache_streams_total counter",
+        f'posteriorcache_streams_total{{state="started"}} {metrics.streams}',
+        f'posteriorcache_streams_total{{state="aborted"}} {metrics.streams_aborted}',
     ]
-    for outcome, h in sorted(metrics.latency.items()):
-        for bound, count in zip(h.buckets, h.counts):
-            lines.append(
-                f'posteriorcache_request_seconds_bucket{{outcome="{outcome}",le="{bound}"}} {count}'
-            )
-        lines += [
-            f'posteriorcache_request_seconds_bucket{{outcome="{outcome}",le="+Inf"}} {h.total}',
-            f'posteriorcache_request_seconds_sum{{outcome="{outcome}"}} {h.sum:.6f}',
-            f'posteriorcache_request_seconds_count{{outcome="{outcome}"}} {h.total}',
-        ]
+    lines += _histogram(
+        "posteriorcache_request_seconds",
+        "Gateway latency by cache outcome (headers sent, for streams).",
+        metrics.latency,
+    )
+    lines += _histogram(
+        "posteriorcache_ttft_seconds",
+        "Time to first streamed chunk by cache outcome.",
+        metrics.ttft,
+    )
     return "\n".join(lines) + "\n"
+
+
+def _histogram(name: str, help_text: str, by_outcome: dict[str, LatencyHistogram]) -> list[str]:
+    lines = [f"# HELP {name} {help_text}", f"# TYPE {name} histogram"]
+    for outcome, h in sorted(by_outcome.items()):
+        for bound, count in zip(h.buckets, h.counts):
+            lines.append(f'{name}_bucket{{outcome="{outcome}",le="{bound}"}} {count}')
+        lines += [
+            f'{name}_bucket{{outcome="{outcome}",le="+Inf"}} {h.total}',
+            f'{name}_sum{{outcome="{outcome}"}} {h.sum:.6f}',
+            f'{name}_count{{outcome="{outcome}"}} {h.total}',
+        ]
+    return lines

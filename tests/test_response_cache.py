@@ -24,7 +24,8 @@ def test_only_deterministic_requests_are_cacheable():
     assert is_cacheable(body())
     assert not is_cacheable({**body(), "temperature": 0.7})
     assert not is_cacheable({"messages": []})  # default temperature is 1
-    assert not is_cacheable({**body(), "stream": True})
+    assert is_cacheable({**body(), "stream": True})
+    assert request_key({**body(), "stream": True}) == request_key(body())
     assert not is_cacheable({**body(), "n": 2})
 
 

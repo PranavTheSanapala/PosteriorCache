@@ -24,8 +24,8 @@ KEY_FIELDS = (
 
 
 def is_cacheable(body: ChatRequest) -> bool:
-    if body.get("stream"):
-        return False
+    """Deterministic requests can be cached. ``stream`` is not part of the
+    key: a streamed request and a plain one share the same cache entry."""
     if body.get("n", 1) != 1:
         return False
     return body.get("temperature", 1.0) == 0

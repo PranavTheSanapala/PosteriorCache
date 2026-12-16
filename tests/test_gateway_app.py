@@ -280,3 +280,106 @@ def test_scheduler_metrics_and_cli_flags():
     assert 'posteriorcache_shed_total{reason="deadline"} 0' in text
     assert "posteriorcache_queue_depth 0" in text
     assert build_app(build_parser().parse_args([])).state.scheduler is None
+
+
+def _sse_text(resp) -> tuple[str, list[dict]]:
+    import json
+
+    lines = [l for l in resp.text.splitlines() if l.startswith("data: ")]
+    assert lines[-1] == "data: [DONE]"
+    chunks = [json.loads(l[6:]) for l in lines[:-1]]
+    text = "".join(
+        c["choices"][0]["delta"].get("content", "") for c in chunks if c["choices"]
+    )
+    return text, chunks
+
+
+def test_streamed_miss_is_cached_and_replayed_to_both_client_kinds():
+    backend = MockBackend(time_scale=0)
+    client = TestClient(create_app(backend))
+    req = {**body("stream me"), "stream": True}
+    r1 = client.post("/v1/chat/completions", json=req)
+    assert r1.headers["x-posteriorcache"] == "miss"
+    assert r1.headers["content-type"].startswith("text/event-stream")
+    text, chunks = _sse_text(r1)
+    assert chunks[-1]["usage"]["completion_tokens"] == 32
+
+    r2 = client.post("/v1/chat/completions", json=req)
+    assert r2.headers["x-posteriorcache"] == "hit"
+    assert _sse_text(r2)[0] == text
+    plain = client.post("/v1/chat/completions", json=body("stream me"))
+    assert plain.headers["x-posteriorcache"] == "hit"
+    assert plain.json()["choices"][0]["message"]["content"] == text
+    assert backend.calls == 1
+
+    stats = client.get("/stats").json()["gateway"]
+    assert stats["streams"] == 2 and stats["streams_aborted"] == 0
+    assert stats["saved_tokens"] > 0 and set(stats["mean_ttft_s"]) == {"miss", "hit"}
+    prom = client.get("/metrics").text
+    assert 'posteriorcache_ttft_seconds_count{outcome="hit"} 1' in prom
+    assert 'posteriorcache_streams_total{state="started"} 2' in prom
+
+
+def test_sampled_stream_bypasses_cache():
+    backend = MockBackend(time_scale=0)
+    client = TestClient(create_app(backend))
+    req = {**body("x", temperature=0.9), "stream": True}
+    for _ in range(2):
+        r = client.post("/v1/chat/completions", json=req)
+        assert r.headers["x-posteriorcache"] == "bypass"
+        assert _sse_text(r)[0].startswith("mock reply")
+    assert backend.calls == 2
+
+
+def test_stream_holds_scheduler_slot_and_sheds_before_first_byte():
+    from posteriorcache.gateway.scheduler import DeadlineScheduler
+
+    backend = MockBackend(time_scale=0)
+    gate = asyncio.Event()
+    inner = backend.stream
+
+    async def gated_stream(b):
+        await gate.wait()
+        async for chunk in inner(b):
+            yield chunk
+
+    backend.stream = gated_stream
+    scheduler = DeadlineScheduler(1, max_queue=0)
+    app = create_app(backend, scheduler=scheduler)
+
+    async def scenario():
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://gw") as client:
+            first = asyncio.create_task(
+                client.post("/v1/chat/completions", json={**body("a", 0.5), "stream": True})
+            )
+            await asyncio.sleep(0.05)
+            assert scheduler.active == 1
+            second = await client.post(
+                "/v1/chat/completions", json={**body("b", 0.5), "stream": True}
+            )
+            gate.set()
+            return await first, second
+
+    first, second = asyncio.run(scenario())
+    assert second.status_code == 429 and second.headers["x-posteriorcache"] == "shed"
+    assert first.status_code == 200 and _sse_text(first)[0]
+    assert scheduler.active == 0
+
+
+def test_incomplete_stream_is_not_cached():
+    backend = MockBackend(time_scale=0)
+    inner = backend.stream
+
+    async def truncated(b):
+        async for chunk in inner(b):
+            if chunk["choices"] and chunk["choices"][0]["finish_reason"]:
+                return
+            yield chunk
+
+    backend.stream = truncated
+    cache = ResponseCache()
+    client = TestClient(create_app(backend, cache=cache))
+    r = client.post("/v1/chat/completions", json={**body("cut"), "stream": True})
+    assert r.headers["x-posteriorcache"] == "miss"
+    assert cache.stats()["entries"] == 0
