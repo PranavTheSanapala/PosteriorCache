@@ -383,3 +383,112 @@ def test_incomplete_stream_is_not_cached():
     r = client.post("/v1/chat/completions", json={**body("cut"), "stream": True})
     assert r.headers["x-posteriorcache"] == "miss"
     assert cache.stats()["entries"] == 0
+
+
+def _gated_backend():
+    backend = MockBackend(time_scale=0)
+    gate = asyncio.Event()
+    inner_stream, inner_complete = backend.stream, backend.complete
+
+    async def gated_stream(b):
+        backend.stream_calls = getattr(backend, "stream_calls", 0) + 1
+        await gate.wait()
+        async for chunk in inner_stream(b):
+            yield chunk
+
+    async def gated_complete(b):
+        await gate.wait()
+        return await inner_complete(b)
+
+    backend.stream, backend.complete = gated_stream, gated_complete
+    return backend, gate
+
+
+def test_concurrent_identical_streams_share_one_upstream_stream():
+    backend, gate = _gated_backend()
+    cache = ResponseCache()
+    app = create_app(backend, cache=cache)
+    req = {**body("fan out"), "stream": True}
+
+    async def scenario():
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://gw") as client:
+            tasks = [asyncio.create_task(client.post("/v1/chat/completions", json=req)) for _ in range(4)]
+            await asyncio.sleep(0.05)
+            plain = asyncio.create_task(client.post("/v1/chat/completions", json=body("fan out")))
+            await asyncio.sleep(0.05)
+            gate.set()
+            return await asyncio.gather(*tasks), await plain
+
+    streams, plain = asyncio.run(scenario())
+    assert sorted(r.headers["x-posteriorcache"] for r in streams) == ["coalesced"] * 3 + ["miss"]
+    texts = {_sse_text(r)[0] for r in streams}
+    assert len(texts) == 1 and all(_sse_text(r)[1] for r in streams)
+    assert plain.headers["x-posteriorcache"] == "coalesced"
+    assert plain.json()["choices"][0]["message"]["content"] == texts.pop()
+    assert backend.stream_calls == 1 and cache.stats()["entries"] == 1
+    stats = app.state.metrics.as_dict()
+    assert stats["backend_calls"] == 1 and stats["saved_tokens"] > 0
+
+
+def test_stream_joins_inflight_plain_request():
+    backend, gate = _gated_backend()
+    app = create_app(backend)
+
+    async def scenario():
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://gw") as client:
+            plain = asyncio.create_task(client.post("/v1/chat/completions", json=body("mixed")))
+            await asyncio.sleep(0.05)
+            streamed = asyncio.create_task(
+                client.post("/v1/chat/completions", json={**body("mixed"), "stream": True})
+            )
+            await asyncio.sleep(0.05)
+            gate.set()
+            return await plain, await streamed
+
+    plain, streamed = asyncio.run(scenario())
+    assert plain.headers["x-posteriorcache"] == "miss"
+    assert streamed.headers["x-posteriorcache"] == "coalesced"
+    assert _sse_text(streamed)[0] == plain.json()["choices"][0]["message"]["content"]
+    assert backend.calls == 1 and not hasattr(backend, "stream_calls")
+
+
+def test_streamed_fanout_failure_reaches_every_waiter_and_is_not_cached():
+    backend = MockBackend(time_scale=0)
+    gate = asyncio.Event()
+
+    async def broken(b):
+        await gate.wait()
+        yield {"id": "x", "object": "chat.completion.chunk", "model": "m",
+               "choices": [{"index": 0, "delta": {"role": "assistant", "content": "par"}, "finish_reason": None}]}
+        raise ConnectionError("upstream reset")
+
+    backend.stream = broken
+    cache = ResponseCache()
+    app = create_app(backend, cache=cache)
+    req = {**body("boom"), "stream": True}
+
+    async def scenario():
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://gw") as client:
+            async def attempt():
+                try:
+                    r = await client.post("/v1/chat/completions", json=req)
+                    return r.text
+                except ConnectionError:
+                    return "error"
+
+            tasks = [asyncio.create_task(attempt()) for _ in range(3)]
+            await asyncio.sleep(0.05)
+            gate.set()
+            return await asyncio.gather(*tasks)
+
+    results = asyncio.run(scenario())
+    assert all("[DONE]" not in r for r in results)
+    assert cache.stats()["entries"] == 0
+    assert app.state.metrics.streams_aborted == 3
+    # the failed key is no longer in flight: the next request goes upstream again
+    gate.set()
+    client = TestClient(app)
+    assert client.post("/v1/chat/completions", json=body("boom")).headers["x-posteriorcache"] == "miss"

@@ -21,7 +21,11 @@ SLO; requests that cannot make it are shed with a 429.
 ``stream: true`` requests get server-sent events. Cache hits are replayed as a
 chunk stream; misses are relayed from the backend chunk by chunk while being
 reassembled, and the complete response is offered to the cache afterwards, so
-streamed and non-streamed clients share entries. A scheduler slot is taken
+streamed and non-streamed clients share entries. Concurrent identical misses
+are coalesced across both modes: one upstream stream is fanned out to every
+streaming waiter (late joiners replay from the first chunk), non-streaming
+waiters get the reassembled response, and a streaming client that arrives
+while a plain call is in flight gets its result replayed. A scheduler slot is taken
 before the first byte (so overload is still a clean 429) and held until the
 stream ends. Time to first token is recorded per outcome.
 """
@@ -40,7 +44,7 @@ from .response_cache import ResponseCache, is_cacheable, request_key
 from .lint import lint_request
 from .scheduler import DeadlineScheduler, Overloaded
 from .semantic import SemanticCache
-from .streaming import DONE, StreamAccumulator, response_to_chunks, sse
+from .streaming import DONE, StreamAccumulator, StreamFanout, response_to_chunks, sse
 
 CATEGORY_HEADER = "x-posteriorcache-category"
 DEADLINE_HEADER = "x-posteriorcache-deadline-ms"
@@ -107,6 +111,12 @@ async def _aiter(items):
         yield item
 
 
+async def _replay(pending):
+    """Chunks of a response that is still being computed."""
+    for chunk in response_to_chunks(await pending):
+        yield chunk
+
+
 def create_app(
     backend: Backend,
     cache: ResponseCache | None = None,
@@ -123,6 +133,7 @@ def create_app(
     cache = cache if cache is not None else ResponseCache()
     metrics = GatewayMetrics(dollars_per_mtok)
     inflight: dict[str, asyncio.Future[ChatResponse]] = {}
+    stream_inflight: dict[str, StreamFanout] = {}
     app.state.cache, app.state.metrics, app.state.backend = cache, metrics, backend
     app.state.semantic, app.state.scheduler = semantic, scheduler
 
@@ -184,7 +195,7 @@ def create_app(
                 release()
             if on_complete is not None and acc.complete:
                 on_complete(acc.response())
-            if outcome in ("hit", "semantic"):
+            if outcome in ("hit", "semantic", "coalesced"):
                 metrics.saved_tokens += (acc.usage or {}).get("total_tokens", 0)
 
         return StreamingResponse(
@@ -208,15 +219,31 @@ def create_app(
             if near is not None:
                 return stream_reply(response_to_chunks(near[0]), "semantic")
 
-        def store(response: ChatResponse) -> None:
-            cache.put(key, response, category)
-            if semantic is not None:
-                semantic.put(body, response)
+        fanout = stream_inflight.get(key)
+        if fanout is not None:
+            return stream_reply(fanout.subscribe(), "coalesced")
+        pending = inflight.get(key)
+        if pending is not None:
+            return stream_reply(_replay(asyncio.shield(pending)), "coalesced")
 
         release = await open_slot(deadline)
-        return stream_reply(
-            backend.stream(body), "miss", from_backend=True, on_complete=store, release=release
-        )
+        start = time.perf_counter()
+
+        def finish(done: StreamFanout) -> None:
+            if stream_inflight.get(key) is done:
+                del stream_inflight[key]
+            metrics.backend_calls += 1
+            metrics.backend_seconds += time.perf_counter() - start
+            release()
+            if done.error is None and done.accumulator.complete:
+                response = done.accumulator.response()
+                cache.put(key, response, category)
+                if semantic is not None:
+                    semantic.put(body, response)
+
+        fanout = StreamFanout(backend.stream(body), on_done=finish)
+        stream_inflight[key] = fanout
+        return stream_reply(fanout.subscribe(), "miss")
 
     @app.exception_handler(Overloaded)
     async def shed(request: Request, exc: Overloaded) -> JSONResponse:
@@ -270,6 +297,9 @@ def create_app(
         pending = inflight.get(key)
         if pending is not None:
             return reply(await asyncio.shield(pending), "coalesced")
+        fanout = stream_inflight.get(key)
+        if fanout is not None:
+            return reply(await fanout.result(), "coalesced")
 
         future: asyncio.Future[ChatResponse] = asyncio.get_running_loop().create_future()
         inflight[key] = future
