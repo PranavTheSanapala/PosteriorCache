@@ -29,6 +29,8 @@ def test_parse_tables_finds_all_tables_and_cells():
     assert t.column("note") == ["base", "best"]
     assert t.where(policy="LFU").rows == [["**LFU**", "25.5 / 1,423", "best"]]
     assert tables[1].rows == [["1", "2x"]]
+    assert t.heading == "Results" and tables[1].heading == "Results"
+    assert parse_tables("## 8 req/s\n\n| a |\n|---|\n| 1 |\n")[0].heading == "8 req/s"
 
 
 def test_number_and_clean():

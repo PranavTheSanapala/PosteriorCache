@@ -34,6 +34,7 @@ class Table:
 
     header: list[str]
     rows: list[list[str]] = field(default_factory=list)
+    heading: str = ""  # nearest markdown heading above the table
 
     def column(self, name: str) -> list[str]:
         i = self.header.index(name)
@@ -43,7 +44,7 @@ class Table:
         """Rows whose named columns equal the given values (after stripping bold)."""
         idx = {self.header.index(k.replace("_", " ")): v for k, v in match.items()}
         keep = [r for r in self.rows if all(clean(r[i]) == v for i, v in idx.items())]
-        return Table(list(self.header), keep)
+        return Table(list(self.header), keep, self.heading)
 
 
 def clean(cell: str) -> str:
@@ -55,11 +56,15 @@ def parse_tables(text: str) -> list[Table]:
     """Return every pipe table in a markdown document, in order."""
     tables: list[Table] = []
     lines = text.splitlines()
+    heading = ""
     i = 0
     while i < len(lines) - 1:
         line, sep = lines[i].strip(), lines[i + 1].strip()
-        if line.startswith("|") and re.fullmatch(r"\|(\s*:?-+:?\s*\|)+", sep):
-            table = Table(_cells(line))
+        if line.startswith("#"):
+            heading = line.lstrip("#").strip()
+            i += 1
+        elif line.startswith("|") and re.fullmatch(r"\|(\s*:?-+:?\s*\|)+", sep):
+            table = Table(_cells(line), heading=heading)
             i += 2
             while i < len(lines) and lines[i].strip().startswith("|"):
                 table.rows.append(_cells(lines[i].strip()))
@@ -108,7 +113,9 @@ class _Canvas:
     def __init__(self, title: str, ylabel: str, width: int, height: int, n_series: int):
         self.width, self.height = width, height
         self.left, self.right = 64, 16
-        self.top = 40 + 18 * math.ceil(n_series / 4)
+        # Legend columns at least ~220 px wide so long labels don't collide.
+        self.legend_cols = max(1, int((width - self.left - self.right) // 220))
+        self.top = 40 + 18 * math.ceil(n_series / self.legend_cols)
         self.bottom = 56
         self.parts = [
             f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" '
@@ -149,8 +156,9 @@ class _Canvas:
 
     def legend(self, names: list[str]) -> None:
         for i, name in enumerate(names):
-            x = self.left + (i % 4) * (self.plot_w / 4)
-            y = 36 + 18 * (i // 4)
+            cols = self.legend_cols
+            x = self.left + (i % cols) * (self.plot_w / cols)
+            y = 36 + 18 * (i // cols)
             self.parts.append(
                 f'<rect x="{x:.1f}" y="{y - 9}" width="10" height="10" '
                 f'fill="{PALETTE[i % len(PALETTE)]}"/>'
