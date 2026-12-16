@@ -34,6 +34,9 @@ likely each one is to be reused, learned online per traffic category.
 Simulated numbers come from an analytical cost model of a 7B model on one
 A100-class GPU; they compare policies, not absolute hardware speed. Negative
 results (depth-aware eviction, LFU vs. LRU) are reported below too.
+The [results report](docs/report.md) collects the sweeps with figures.
+
+![Prefix-cache hit rate by policy](docs/figures/cache-policies.svg)
 
 ## Quick start
 
@@ -317,6 +320,7 @@ GPU-only, paying only the copy time.
 | `calibrate.py` | `posteriorcache-calibrate`: fit cost-model constants to `vllm bench serve` runs ([guide](docs/calibration.md)) |
 | `loadgen.py` | `posteriorcache-loadgen`: streaming TTFT/TPOT benchmark of any live OpenAI-compatible endpoint ([guide](docs/live-endpoint.md)) |
 | `traces.py` | Loader for the Qwen Bailian production traces |
+| `plots.py` | Dependency-free SVG charts rebuilt from `docs/results/` tables (`benchmarks/make_figures.py`) |
 | `gateway/` | FastAPI gateway: backends, response cache, coalescing, metrics |
 
 ## Status
