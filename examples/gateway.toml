@@ -9,3 +9,6 @@ admission_threshold = 0.3   # Bayesian admission: cache only likely-repeated req
 reuse_horizon = 300
 semantic_threshold = 0.92   # serve near-duplicate prompts
 price_per_mtok = 0.60       # report dollars saved
+max_concurrency = 32        # backend calls in flight; the rest queue earliest-deadline-first
+max_queue = 512             # shed arrivals beyond this with a 429
+slo_ms = 10000              # default deadline when no X-PosteriorCache-Deadline-Ms header

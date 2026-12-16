@@ -30,6 +30,7 @@ likely each one is to be reused, learned online per traffic category.
 | Session-keyed admission on chat + one-shot API traffic (radix cache) | hits 48% to 60%, p99 TTFT -26%; token-level LFU loses 23 points to LRU ([results](docs/results/session-policy-sweep.md)) |
 | Tenant-fair caching next to a noisy neighbour | quiet tenant's hits 40% to 86% |
 | Gateway with posterior admission (load test) | 30% fewer backend calls, mean latency -35% |
+| Gateway deadline scheduler at 2x overload (EDF + shedding vs. FIFO) | interactive in-SLO 4% to 100%, goodput 3.4x ([results](docs/results/gateway-scheduling.md)) |
 
 Simulated numbers come from an analytical cost model of a 7B model on one
 A100-class GPU; they compare policies, not absolute hardware speed. Negative
@@ -96,6 +97,17 @@ batch prompts tagged with their category. The cache holds only 20 responses.
   caching it, so the 20 slots hold FAQs: hit rate 31% to 41% and 30% fewer
   backend calls than no caching (12% fewer than plain LRU), with mean latency
   down 35%.
+
+### Overload protection
+
+`--max-concurrency N` caps backend calls in flight and queues the rest in the
+gateway, earliest deadline first. Clients set a budget per request with
+`X-PosteriorCache-Deadline-Ms` (or a default with `--slo-ms`); a request that
+cannot get a slot in time, or arrives to a queue longer than `--max-queue`,
+gets an OpenAI-style 429 with `Retry-After` instead of a slow timeout. Cache
+hits skip the queue. `/stats` and `/metrics` report queue depth, wait time and
+shed counts. Under 2x overload this keeps chat turns 100% inside their SLO
+versus 4% with FIFO ([results](docs/results/gateway-scheduling.md)).
 
 Docker: `docker build -t posteriorcache . && docker run -p 8080:8080 -e POSTERIORCACHE_UPSTREAM=http://host:8000/v1 posteriorcache`
 
