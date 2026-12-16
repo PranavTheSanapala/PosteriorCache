@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import time
-from typing import Any, Protocol
+from typing import Any, AsyncIterator, Protocol
 
 from ..costmodel import CostModel
 
@@ -15,6 +15,10 @@ ChatResponse = dict[str, Any]
 
 class Backend(Protocol):
     async def complete(self, body: ChatRequest) -> ChatResponse: ...
+
+    def stream(self, body: ChatRequest) -> AsyncIterator[dict[str, Any]]:
+        """Yield ``chat.completion.chunk`` dicts for a ``stream: true`` request."""
+        ...
 
 
 def approx_tokens(text: str) -> int:
@@ -45,17 +49,39 @@ class MockBackend:
         self.calls = 0
         self.prompt_tokens_processed = 0
 
-    async def complete(self, body: ChatRequest) -> ChatResponse:
+    def _account(self, body: ChatRequest) -> tuple[str, int, int]:
         self.calls += 1
         prompt = prompt_text(body)
         n_prompt = approx_tokens(prompt)
-        n_out = int(body.get("max_tokens") or 32)
         self.prompt_tokens_processed += n_prompt
-        latency = self.cost.prefill_time(n_prompt) + n_out * self.cost.decode_step_time(
-            1, n_prompt
-        )
+        return prompt, n_prompt, int(body.get("max_tokens") or 32)
+
+    async def _sleep(self, seconds: float) -> None:
         if self.time_scale > 0:
-            await asyncio.sleep(latency * self.time_scale)
+            await asyncio.sleep(seconds * self.time_scale)
+
+    async def complete(self, body: ChatRequest) -> ChatResponse:
+        prompt, n_prompt, n_out = self._account(body)
+        await self._sleep(
+            self.cost.prefill_time(n_prompt) + n_out * self.cost.decode_step_time(1, n_prompt)
+        )
+        return self._response(body, prompt, n_prompt, n_out)
+
+    async def stream(self, body: ChatRequest) -> AsyncIterator[dict[str, Any]]:
+        """Stream the same reply as ``complete``: the first chunk arrives after
+        prefill, the rest are paced by the decode step time."""
+        from .streaming import response_to_chunks
+
+        prompt, n_prompt, n_out = self._account(body)
+        await self._sleep(self.cost.prefill_time(n_prompt))
+        chunks = list(response_to_chunks(self._response(body, prompt, n_prompt, n_out)))
+        step = n_out * self.cost.decode_step_time(1, n_prompt) / max(1, len(chunks) - 1)
+        for i, chunk in enumerate(chunks):
+            if i:
+                await self._sleep(step)
+            yield chunk
+
+    def _response(self, body: ChatRequest, prompt: str, n_prompt: int, n_out: int) -> ChatResponse:
         digest = hashlib.sha256(prompt.encode()).hexdigest()[:12]
         text = f"mock reply {digest}"
         return {
@@ -93,6 +119,20 @@ class OpenAICompatibleBackend:
         resp = await self.client.post("/chat/completions", json=body)
         resp.raise_for_status()
         return resp.json()
+
+    async def stream(self, body: ChatRequest) -> AsyncIterator[dict[str, Any]]:
+        """Relay the upstream SSE stream chunk by chunk. Asks for a final usage
+        chunk (``stream_options.include_usage``) unless the client set it."""
+        from .streaming import parse_sse_line
+
+        body = {**body, "stream": True}
+        body.setdefault("stream_options", {"include_usage": True})
+        async with self.client.stream("POST", "/chat/completions", json=body) as resp:
+            resp.raise_for_status()
+            async for line in resp.aiter_lines():
+                chunk = parse_sse_line(line)
+                if chunk is not None:
+                    yield chunk
 
     async def aclose(self) -> None:
         await self.client.aclose()

@@ -43,3 +43,51 @@ def test_openai_backend_posts_to_chat_completions():
     )
     assert asyncio.run(backend.complete(BODY)) == {"choices": []}
     assert seen == {"path": "/v1/chat/completions", "auth": "Bearer k"}
+
+
+def _collect(agen):
+    async def run():
+        return [c async for c in agen]
+
+    return asyncio.run(run())
+
+
+def test_mock_stream_rebuilds_to_the_complete_response():
+    from posteriorcache.gateway.streaming import StreamAccumulator
+
+    b = MockBackend(time_scale=0)
+    full = asyncio.run(b.complete(BODY))
+    acc = StreamAccumulator()
+    for chunk in _collect(b.stream(BODY)):
+        assert chunk["object"] == "chat.completion.chunk"
+        acc.add(chunk)
+    rebuilt = acc.response()
+    assert acc.complete and b.calls == 2
+    assert rebuilt["choices"][0]["message"] == full["choices"][0]["message"]
+    assert rebuilt["usage"] == full["usage"] and rebuilt["id"] == full["id"]
+
+
+def test_openai_backend_relays_sse_stream():
+    from posteriorcache.gateway.streaming import DONE, sse
+
+    seen = {}
+    chunks = [
+        {"id": "c1", "choices": [{"index": 0, "delta": {"role": "assistant", "content": ""}}]},
+        {"id": "c1", "choices": [{"index": 0, "delta": {"content": "hel"}}]},
+        {"id": "c1", "choices": [{"index": 0, "delta": {"content": "lo"}, "finish_reason": "stop"}]},
+    ]
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        import json
+
+        seen["body"] = json.loads(request.content)
+        payload = b": keep-alive\n\n" + b"".join(sse(c) for c in chunks) + DONE
+        return httpx.Response(200, content=payload, headers={"content-type": "text/event-stream"})
+
+    backend = OpenAICompatibleBackend("http://upstream/v1")
+    backend.client = httpx.AsyncClient(
+        base_url="http://upstream/v1", transport=httpx.MockTransport(handler)
+    )
+    assert _collect(backend.stream(BODY)) == chunks
+    assert seen["body"]["stream"] is True
+    assert seen["body"]["stream_options"] == {"include_usage": True}
