@@ -180,3 +180,103 @@ def test_example_config_parses_and_unknown_keys_fail(tmp_path):
     bad.write_text("colour = 'blue'\n")
     with pytest.raises(SystemExit):
         parse_args(["--config", str(bad)])
+
+
+def _gated_backend():
+    backend = MockBackend(time_scale=0)
+    gate = asyncio.Event()
+    original = backend.complete
+
+    async def slow_complete(b):
+        await gate.wait()
+        return await original(b)
+
+    backend.complete = slow_complete
+    return backend, gate
+
+
+def test_scheduler_sheds_when_queue_is_full_but_hits_skip_it():
+    from posteriorcache.gateway.scheduler import DeadlineScheduler
+
+    backend, gate = _gated_backend()
+    scheduler = DeadlineScheduler(1, max_queue=1)
+    app = create_app(backend, scheduler=scheduler)
+
+    async def scenario():
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://gw") as client:
+            gate.set()
+            await client.post("/v1/chat/completions", json=body("warm"))
+            gate.clear()
+            tasks = [
+                asyncio.create_task(client.post("/v1/chat/completions", json=body(f"q{i}")))
+                for i in range(3)
+            ]
+            await asyncio.sleep(0.05)
+            hit = await client.post("/v1/chat/completions", json=body("warm"))
+            gate.set()
+            return hit, await asyncio.gather(*tasks)
+
+    hit, responses = asyncio.run(scenario())
+    assert hit.headers["x-posteriorcache"] == "hit"
+    shed = [r for r in responses if r.status_code == 429]
+    assert len(shed) == 1
+    assert shed[0].headers["x-posteriorcache"] == "shed"
+    assert shed[0].json()["error"]["code"] == "queue_full"
+    assert sorted(r.headers["x-posteriorcache"] for r in responses) == ["miss", "miss", "shed"]
+    assert scheduler.active == 0
+
+
+def test_deadline_header_orders_queued_requests():
+    from posteriorcache.gateway.scheduler import DeadlineScheduler
+
+    backend, gate = _gated_backend()
+    order = []
+    inner = backend.complete
+
+    async def record(b):
+        order.append(b["messages"][0]["content"])
+        return await inner(b)
+
+    backend.complete = record
+    app = create_app(backend, scheduler=DeadlineScheduler(1), default_slo_s=60)
+
+    async def scenario():
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://gw") as client:
+            first = asyncio.create_task(client.post("/v1/chat/completions", json=body("first")))
+            await asyncio.sleep(0.02)
+            relaxed = asyncio.create_task(client.post("/v1/chat/completions", json=body("relaxed")))
+            await asyncio.sleep(0.02)
+            urgent = asyncio.create_task(
+                client.post(
+                    "/v1/chat/completions",
+                    json=body("urgent"),
+                    headers={"X-PosteriorCache-Deadline-Ms": "5000"},
+                )
+            )
+            await asyncio.sleep(0.02)
+            gate.set()
+            return await asyncio.gather(first, relaxed, urgent)
+
+    responses = asyncio.run(scenario())
+    assert all(r.status_code == 200 for r in responses)
+    assert order == ["first", "urgent", "relaxed"]
+
+
+def test_scheduler_metrics_and_cli_flags():
+    from posteriorcache.gateway.__main__ import build_app, build_parser
+
+    app = build_app(
+        build_parser().parse_args(
+            ["--max-concurrency", "4", "--max-queue", "16", "--slo-ms", "2000", "--mock-time-scale", "0"]
+        )
+    )
+    assert app.state.scheduler.max_concurrency == 4
+    client = TestClient(app)
+    client.post("/v1/chat/completions", json=body())
+    assert client.get("/stats").json()["scheduler"]["admitted"] == 1
+    text = client.get("/metrics").text
+    assert 'posteriorcache_shed_total{reason="deadline"} 0' in text
+    assert "posteriorcache_queue_depth 0" in text
+    assert build_app(build_parser().parse_args([])).state.scheduler is None

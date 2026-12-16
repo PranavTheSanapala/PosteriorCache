@@ -8,6 +8,7 @@ import os
 from .app import create_app
 from .backends import MockBackend, OpenAICompatibleBackend
 from .response_cache import ResponseCache
+from .scheduler import DeadlineScheduler
 from .semantic import SemanticCache
 
 
@@ -54,6 +55,21 @@ def build_parser() -> argparse.ArgumentParser:
         default=0.0,
         help="backend price in $ per 1M tokens, to report dollars saved",
     )
+    p.add_argument(
+        "--max-concurrency",
+        type=int,
+        default=None,
+        help="enable the deadline scheduler: max backend calls in flight",
+    )
+    p.add_argument(
+        "--max-queue", type=int, default=None, help="shed arrivals beyond this many waiting"
+    )
+    p.add_argument(
+        "--slo-ms",
+        type=float,
+        default=None,
+        help="default deadline budget when no X-PosteriorCache-Deadline-Ms header is sent",
+    )
     p.add_argument("--mock-time-scale", type=float, default=1.0)
     return p
 
@@ -74,7 +90,19 @@ def build_app(args: argparse.Namespace):
         if args.semantic_threshold is not None
         else None
     )
-    return create_app(backend, cache, semantic, dollars_per_mtok=args.price_per_mtok)
+    scheduler = (
+        DeadlineScheduler(args.max_concurrency, max_queue=args.max_queue)
+        if args.max_concurrency is not None
+        else None
+    )
+    return create_app(
+        backend,
+        cache,
+        semantic,
+        dollars_per_mtok=args.price_per_mtok,
+        scheduler=scheduler,
+        default_slo_s=args.slo_ms / 1000 if args.slo_ms is not None else None,
+    )
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:

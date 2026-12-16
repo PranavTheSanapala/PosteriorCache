@@ -11,7 +11,12 @@ Request path:
 
 Optionally, a semantic cache answers near-duplicate prompts after an exact
 miss. Every response carries an ``X-PosteriorCache`` header: hit, semantic,
-miss, coalesced or bypass.
+miss, coalesced, bypass or shed.
+
+With ``scheduler`` set, backend calls (never cache hits) pass through a
+deadline-ordered admission queue. A request's deadline is its arrival time
+plus the ``X-PosteriorCache-Deadline-Ms`` header, or the gateway's default
+SLO; requests that cannot make it are shed with a 429.
 """
 
 from __future__ import annotations
@@ -26,9 +31,11 @@ from fastapi.responses import JSONResponse, PlainTextResponse
 from .backends import Backend, ChatResponse
 from .response_cache import ResponseCache, is_cacheable, request_key
 from .lint import lint_request
+from .scheduler import DeadlineScheduler, Overloaded
 from .semantic import SemanticCache
 
 CATEGORY_HEADER = "x-posteriorcache-category"
+DEADLINE_HEADER = "x-posteriorcache-deadline-ms"
 
 
 LATENCY_BUCKETS = (0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30)
@@ -56,7 +63,7 @@ class GatewayMetrics:
         self.dollars_per_mtok = dollars_per_mtok
         self.latency: dict[str, LatencyHistogram] = {}
         self.requests = 0
-        self.by_outcome = {"hit": 0, "semantic": 0, "miss": 0, "coalesced": 0, "bypass": 0}
+        self.by_outcome = {"hit": 0, "semantic": 0, "miss": 0, "coalesced": 0, "bypass": 0, "shed": 0}
         self.backend_calls = 0
         self.backend_seconds = 0.0
         self.saved_tokens = 0
@@ -86,23 +93,50 @@ def create_app(
     cache: ResponseCache | None = None,
     semantic: SemanticCache | None = None,
     dollars_per_mtok: float = 0.0,
+    scheduler: DeadlineScheduler | None = None,
+    default_slo_s: float | None = None,
 ) -> FastAPI:
     """Build the gateway. ``dollars_per_mtok`` prices backend tokens so the
-    gateway can report the dollars its caches saved."""
+    gateway can report the dollars its caches saved. ``scheduler`` bounds
+    upstream concurrency; ``default_slo_s`` is the deadline budget for requests
+    without a deadline header."""
     app = FastAPI(title="PosteriorCache gateway")
     cache = cache if cache is not None else ResponseCache()
     metrics = GatewayMetrics(dollars_per_mtok)
     inflight: dict[str, asyncio.Future[ChatResponse]] = {}
     app.state.cache, app.state.metrics, app.state.backend = cache, metrics, backend
-    app.state.semantic = semantic
+    app.state.semantic, app.state.scheduler = semantic, scheduler
 
-    async def call_backend(body: dict) -> ChatResponse:
+    def deadline_for(request: Request) -> float | None:
+        if scheduler is None:
+            return None
+        raw = request.headers.get(DEADLINE_HEADER)
+        budget = float(raw) / 1000 if raw is not None else default_slo_s
+        return None if budget is None else request.state.arrival + budget
+
+    async def call_backend(body: dict, deadline: float | None = None) -> ChatResponse:
+        if scheduler is None:
+            return await _timed_backend(body)
+        async with scheduler.slot(deadline):
+            return await _timed_backend(body)
+
+    async def _timed_backend(body: dict) -> ChatResponse:
         start = time.perf_counter()
         try:
             return await backend.complete(body)
         finally:
             metrics.backend_calls += 1
             metrics.backend_seconds += time.perf_counter() - start
+
+    @app.exception_handler(Overloaded)
+    async def shed(request: Request, exc: Overloaded) -> JSONResponse:
+        metrics.by_outcome["shed"] += 1
+        error = {"message": f"gateway overloaded ({exc.reason})", "type": "overloaded", "code": exc.reason}
+        return JSONResponse(
+            {"error": error},
+            status_code=429,
+            headers={"X-PosteriorCache": "shed", "Retry-After": "1"},
+        )
 
     def reply(response: ChatResponse, outcome: str) -> JSONResponse:
         metrics.by_outcome[outcome] += 1
@@ -123,12 +157,13 @@ def create_app(
 
     @app.post("/v1/chat/completions")
     async def chat_completions(request: Request) -> JSONResponse:
+        request.state.arrival = scheduler.clock() if scheduler is not None else 0.0
         body = await request.json()
         metrics.requests += 1
         lint_count = len(lint_request(body))
         metrics.lint_findings += lint_count
         if not is_cacheable(body):
-            return reply(await call_backend(body), "bypass")
+            return reply(await call_backend(body, deadline_for(request)), "bypass")
 
         category = request.headers.get(CATEGORY_HEADER, "default")
         key = request_key(body)
@@ -147,7 +182,7 @@ def create_app(
         future: asyncio.Future[ChatResponse] = asyncio.get_running_loop().create_future()
         inflight[key] = future
         try:
-            response = await call_backend(body)
+            response = await call_backend(body, deadline_for(request))
         except Exception as exc:
             future.set_exception(exc)
             future.exception()  # mark retrieved so waiters own the error
@@ -168,7 +203,7 @@ def create_app(
 
     @app.get("/metrics", response_class=PlainTextResponse)
     async def prometheus() -> str:
-        return render_prometheus(metrics, cache)
+        return render_prometheus(metrics, cache, scheduler)
 
     @app.get("/healthz")
     async def healthz() -> dict[str, str]:
@@ -176,12 +211,17 @@ def create_app(
 
     @app.get("/stats")
     async def stats() -> dict[str, Any]:
-        return {"gateway": metrics.as_dict(), "cache": cache.stats()}
+        out = {"gateway": metrics.as_dict(), "cache": cache.stats()}
+        if scheduler is not None:
+            out["scheduler"] = scheduler.stats()
+        return out
 
     return app
 
 
-def render_prometheus(metrics: GatewayMetrics, cache: ResponseCache) -> str:
+def render_prometheus(
+    metrics: GatewayMetrics, cache: ResponseCache, scheduler: DeadlineScheduler | None = None
+) -> str:
     """Metrics in the Prometheus text exposition format."""
     lines = [
         "# HELP posteriorcache_requests_total Chat completion requests by cache outcome.",
@@ -212,6 +252,25 @@ def render_prometheus(metrics: GatewayMetrics, cache: ResponseCache) -> str:
         "# HELP posteriorcache_saved_dollars_total Estimated backend spend avoided.",
         "# TYPE posteriorcache_saved_dollars_total counter",
         f"posteriorcache_saved_dollars_total {metrics.saved_dollars:.6f}",
+    ]
+    if scheduler is not None:
+        st = scheduler.stats()
+        lines += [
+            "# HELP posteriorcache_upstream_active Backend calls in flight.",
+            "# TYPE posteriorcache_upstream_active gauge",
+            f"posteriorcache_upstream_active {st['active']}",
+            "# HELP posteriorcache_queue_depth Requests waiting for a backend slot.",
+            "# TYPE posteriorcache_queue_depth gauge",
+            f"posteriorcache_queue_depth {st['queue_depth']}",
+            "# HELP posteriorcache_shed_total Requests refused by the scheduler.",
+            "# TYPE posteriorcache_shed_total counter",
+            f'posteriorcache_shed_total{{reason="queue_full"}} {st["shed_queue_full"]}',
+            f'posteriorcache_shed_total{{reason="deadline"}} {st["shed_deadline"]}',
+            "# HELP posteriorcache_queue_wait_seconds_total Time requests spent queued.",
+            "# TYPE posteriorcache_queue_wait_seconds_total counter",
+            f"posteriorcache_queue_wait_seconds_total {st['queue_wait_seconds']:.6f}",
+        ]
+    lines += [
         "# HELP posteriorcache_request_seconds Gateway latency by cache outcome.",
         "# TYPE posteriorcache_request_seconds histogram",
     ]
