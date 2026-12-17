@@ -126,3 +126,58 @@ def test_adaptive_rejects_bad_params():
             AdaptiveSpeculation(**kw)
     with pytest.raises(ValueError):
         SpeculativeDecoding(alpha_by_category={"a": 1.5})
+
+
+from posteriorcache.speculative import PerRequestSpeculation  # noqa: E402
+
+
+def test_step_time_ks_matches_uniform_step_time():
+    cm = CostModel()
+    s = SpeculativeDecoding(k=4)
+    for k in (0, 1, 4):
+        assert s.step_time_ks(cm, 8, 4000, [k] * 8) == pytest.approx(s.step_time(cm, 8, 4000, k))
+    # Padded rows verify the longest draft.
+    assert s.step_time_ks(cm, 8, 4000, [3] * 5) == pytest.approx(s.step_time(cm, 8, 4000, 3))
+    # Mixed drafts cost less than everyone drafting the max.
+    assert s.step_time_ks(cm, 4, 4000, [6, 0, 0, 0]) < s.step_time(cm, 4, 4000, 6)
+
+
+def test_default_choose_ks_is_batch_wide():
+    s = SpeculativeDecoding(k=3)
+    assert s.choose_ks(CostModel(), 2, 100, [_R("a"), _R("b")]) == [3, 3]
+
+
+def test_per_request_gives_code_long_drafts_and_creative_none():
+    cm = CostModel()
+    alpha = {"code": 0.9, "creative": 0.2}
+    per = PerRequestSpeculation(alpha_by_category=alpha, policy="oracle")
+    batch = [_R("code")] * 32 + [_R("creative")] * 32
+    ks = per.choose_ks(cm, 64, 64 * 1000, batch)
+    assert ks[0] >= 3 and ks[-1] == 0
+    assert per.k_hist_by_category["creative"][0] == 32
+    # Never worse than the best batch-wide k on its own objective.
+    wide = AdaptiveSpeculation(alpha_by_category=alpha, policy="oracle")
+    k = wide.choose_k(cm, 64, 64 * 1000, batch)
+
+    def rate(kk):
+        toks = sum(expected_tokens(alpha[r.category], x) for r, x in zip(batch, kk))
+        return toks / per.step_time_ks(cm, 64, 64 * 1000, kk)
+
+    assert rate(ks) > rate([k] * 64)
+
+
+def test_per_request_single_category_matches_batch_wide():
+    cm = CostModel()
+    for alpha, bs in ((0.9, 1), (0.6, 16), (0.3, 256)):
+        a = {"x": alpha}
+        per = PerRequestSpeculation(alpha_by_category=a, policy="oracle")
+        wide = AdaptiveSpeculation(alpha_by_category=a, policy="oracle")
+        batch = [_R("x")] * bs
+        assert per.choose_ks(cm, bs, bs * 500, batch) == [
+            wide.choose_k(cm, bs, bs * 500, batch)
+        ] * bs
+
+
+def test_per_request_rejects_bad_params():
+    with pytest.raises(ValueError):
+        PerRequestSpeculation(max_iters=0)

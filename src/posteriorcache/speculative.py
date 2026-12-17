@@ -87,12 +87,39 @@ class SpeculativeDecoding:
         verify_extra = cost.prefill_s_per_token * batch_size * k
         return draft + target + verify_extra
 
+    def step_time_ks(
+        self, cost: CostModel, batch_size: int, kv_tokens: int, ks: Sequence[int]
+    ) -> float:
+        """One round where decoding request ``i`` drafts ``ks[i]`` tokens.
+
+        The draft model runs ``max(ks)`` autoregressive steps for the whole
+        batch (shorter drafts just stop early), while the target verifies
+        ``sum(ks)`` extra positions. Rows of ``batch_size`` beyond ``len(ks)``
+        (padding in static batches) verify the longest draft. With equal ``ks``
+        this is exactly :meth:`step_time`.
+        """
+        if batch_size <= 0:
+            return 0.0
+        target = cost.decode_step_time(batch_size, kv_tokens)
+        k_max = max(ks, default=0)
+        if k_max <= 0:
+            return target
+        verify = sum(ks) + max(0, batch_size - len(ks)) * k_max
+        return k_max * self.draft_cost_ratio * target + target + cost.prefill_s_per_token * verify
+
     def choose_k(
         self, cost: CostModel, batch_size: int, kv_tokens: int, batch: Sequence[_HasCategory]
     ) -> int:
         """Draft length for the next decode iteration. Fixed here; see
         :class:`AdaptiveSpeculation` for one that learns it."""
         return self.k
+
+    def choose_ks(
+        self, cost: CostModel, batch_size: int, kv_tokens: int, batch: Sequence[_HasCategory]
+    ) -> list[int]:
+        """Draft length per request in ``batch`` (batch-wide ``choose_k`` by default)."""
+        k = self.choose_k(cost, batch_size, kv_tokens, batch)
+        return [k] * len(batch)
 
     def sample_for(self, req: _HasCategory, k: int) -> int:
         """Tokens ``req`` emits in one verify step of draft length ``k`` (1..k+1)."""
@@ -192,6 +219,99 @@ class AdaptiveSpeculation(SpeculativeDecoding):
             post[1] = self.prior_b + (post[1] - self.prior_b) * self.decay
         post[0] += accepted
         post[1] += 1 if accepted < k else 0
+
+
+@dataclass
+class PerRequestSpeculation(AdaptiveSpeculation):
+    """Give every request in the batch its own draft length.
+
+    A batch-wide ``k`` is a compromise: in a code + creative mix, code wants
+    long drafts and creative wants none, so one shared ``k`` wastes verify
+    compute on creative rows or leaves code tokens on the table. Here each
+    request ``i`` gets ``k_i`` (AdaSpec / SpecServe-style), keeping the same
+    per-category Beta posteriors as :class:`AdaptiveSpeculation`.
+
+    The batch objective is a ratio, ``sum_i E(alpha_i, k_i)`` tokens over the
+    round time, which couples requests only through the verify cost
+    (``sum k_i``) and the draft depth (``max k_i``). For each draft depth cap
+    ``K`` we solve it with Dinkelbach iteration: given the current rate
+    ``lam``, each request independently maximises
+    ``E(alpha_i, k) - lam * c_verify * k`` over ``k <= K``; ``lam`` is then
+    reset to the achieved rate, which converges in a few rounds. The best cap
+    wins. Requests of the same category share a decision, so the cost is
+    ``O(max_draft * categories * max_draft)`` per iteration.
+    """
+
+    max_iters: int = 8
+    k_hist_by_category: dict[str, dict[int, int]] = field(
+        init=False, repr=False, compare=False
+    )
+
+    def __post_init__(self) -> None:
+        super().__post_init__()
+        if self.max_iters < 1:
+            raise ValueError("max_iters must be >= 1")
+        self.k_hist_by_category = {}
+
+    def choose_k(
+        self, cost: CostModel, batch_size: int, kv_tokens: int, batch: Sequence[_HasCategory]
+    ) -> int:
+        return max(self.choose_ks(cost, batch_size, kv_tokens, batch), default=0)
+
+    def _plan(
+        self,
+        cost: CostModel,
+        batch_size: int,
+        kv_tokens: int,
+        mix: dict[str, int],
+        alphas: dict[str, float],
+    ) -> tuple[dict[str, int], float]:
+        target = cost.decode_step_time(batch_size, kv_tokens)
+        pad = max(0, batch_size - sum(mix.values()))
+        c_verify = cost.prefill_s_per_token
+        best: dict[str, int] = {c: 0 for c in mix}
+        best_rate = sum(mix.values()) / target
+        for cap in range(1, self.max_draft + 1):
+            fixed = cap * self.draft_cost_ratio * target + target + c_verify * pad * cap
+            lam = best_rate
+            plan: dict[str, int] = {}
+            rate = 0.0
+            for _ in range(self.max_iters):
+                plan = {
+                    c: max(
+                        range(cap + 1),
+                        key=lambda k, a=alphas[c]: expected_tokens(a, k) - lam * c_verify * k,
+                    )
+                    for c in mix
+                }
+                tokens = sum(n * expected_tokens(alphas[c], plan[c]) for c, n in mix.items())
+                time = fixed + c_verify * sum(n * plan[c] for c, n in mix.items())
+                rate = tokens / time
+                if abs(rate - lam) <= 1e-9 * max(rate, 1.0):
+                    break
+                lam = rate
+            if max(plan.values()) < cap:
+                continue  # this cap pays for draft depth nobody uses
+            if rate > best_rate:
+                best, best_rate = plan, rate
+        return best, best_rate
+
+    def choose_ks(
+        self, cost: CostModel, batch_size: int, kv_tokens: int, batch: Sequence[_HasCategory]
+    ) -> list[int]:
+        mix: dict[str, int] = {}
+        for r in batch:
+            mix[r.category] = mix.get(r.category, 0) + 1
+        if not mix:
+            return []
+        alphas = {c: self.alpha_estimate(c) for c in mix}
+        plan, _ = self._plan(cost, batch_size, kv_tokens, mix, alphas)
+        k_max = max(plan.values())
+        self.k_hist[k_max] = self.k_hist.get(k_max, 0) + 1
+        for c, k in plan.items():
+            h = self.k_hist_by_category.setdefault(c, {})
+            h[k] = h.get(k, 0) + mix[c]
+        return [plan[r.category] for r in batch]
 
 
 def best_k(
