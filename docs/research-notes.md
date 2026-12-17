@@ -180,3 +180,8 @@ multi-turn sessions, and it is the project's main positive result so far.
   p50 TTFT -36% vs. round robin on 4 replicas.
 
 Ideas brief from Kalyan, Dec 14, 2026; sources above checked the same day.
+
+## Adaptive draft length for speculative decoding (2026-12-17)
+- SmartSpec ([arXiv 2406.14066](https://arxiv.org/abs/2406.14066)) picks the speculation length per step by modelling goodput from estimated acceptance and batch cost; it turns speculation off under high load.
+- DISCO / dynamic speculation length ([arXiv 2405.04304](https://arxiv.org/abs/2405.04304)) learns when to stop drafting per iteration; SpecServe/AdaSpec ([arXiv 2503.05096](https://arxiv.org/abs/2503.05096)) adapts per request under SLOs.
+- Our take: a conjugate Beta posterior per request category over the i.i.d. acceptance rate (accepted drafts = successes, first rejection = one failure), plugged into the existing cost model to choose k in 0..8 per iteration ([results](results/adaptive-speculation.md)).
