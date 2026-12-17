@@ -26,6 +26,7 @@ posteriorcache-bench = "posteriorcache.cli:main"
 posteriorcache-calibrate = "posteriorcache.calibrate:main"
 posteriorcache-loadgen = "posteriorcache.loadgen:main"
 posteriorcache-gateway = "posteriorcache.gateway.__main__:main"
+posteriorcache-demo = "posteriorcache.demo:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
