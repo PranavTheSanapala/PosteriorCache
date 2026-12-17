@@ -36,6 +36,7 @@ likely each one is to be reused, learned online per traffic category.
 | Cache-aware routing over 4 replicas vs. round robin | prefill tokens halved, p50 TTFT 36% lower, 35% more req/s ([results](docs/results/gateway-routing.md)) |
 | Failover when 1 of 4 replicas hangs (retry + ejection vs. none) | 87.5% to 100% success, 8x fewer calls to the dead replica than retries alone ([results](docs/results/gateway-failover.md)) |
 | Per-tenant rate limits with a noisy neighbour at 150% of capacity | quiet tenant p50 2.2 s to 41 ms; cache hits free against token budgets (4.4x more answers at 70% repeats) ([results](docs/results/gateway-tenants.md)) |
+| Gateway response cache shared with a one-off-prompt flood | fair-share eviction lifts quiet tenants' hits 54% to 80%; per-tenant isolation costs 12-14 pts ([results](docs/results/gateway-cache-share.md)) |
 
 Simulated numbers come from an analytical cost model of a 7B model on one
 A100-class GPU; they compare policies, not absolute hardware speed. Negative
@@ -140,6 +141,10 @@ budget; `--api-keys sk-a=alice,sk-b=bob` makes keys mandatory. Only backend
 tokens are charged, so cached answers are free. Over-limit requests get a 429
 with `Retry-After`, and per-tenant usage is on `/stats` and `/metrics`
 ([results](docs/results/gateway-tenants.md)).
+`--cache-scope tenant` keeps each tenant's cached answers private (no
+cross-tenant hits or timing probes); `--cache-fair-share` evicts from the
+tenant holding the most entries so a flood cannot flush everyone else
+([results](docs/results/gateway-cache-share.md)).
 
 Docker: `docker build -t posteriorcache . && docker run -p 8080:8080 -e POSTERIORCACHE_UPSTREAM=http://host:8000/v1 posteriorcache`
 

@@ -64,6 +64,7 @@ See [docs/research-notes.md](docs/research-notes.md) for the ideas behind these.
 - [x] Cache-aware routing across several upstream replicas (prefix affinity with load-balance fallback) ([results](docs/results/gateway-routing.md))
 - [x] Replica health checks and failover (passive ejection, half-open probe, retry on another replica) ([results](docs/results/gateway-failover.md))
 - [x] Multi-tenant API keys, per-tenant rate limits and backend-token budgets (cache hits free) ([results](docs/results/gateway-tenants.md))
+- [x] Per-tenant cache isolation (`--cache-scope tenant`) and fair-share eviction by owner ([results](docs/results/gateway-cache-share.md))
 
 ## Phase 5 (week 4): Real-world grounding and release
 - [x] Replay the Qwen Bailian production trace (alibaba-edu/qwen-bailian-usagetraces-anon) through the simulator
