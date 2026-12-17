@@ -77,6 +77,18 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument("--reuse-horizon", type=float, default=300.0)
     p.add_argument(
+        "--cache-scope",
+        choices=("shared", "tenant"),
+        default="shared",
+        help="shared: tenants reuse each other's cached answers; tenant: isolate caches per tenant",
+    )
+    p.add_argument(
+        "--cache-fair-share",
+        action="store_true",
+        default=False,
+        help="when full, evict from the tenant holding the most cache entries",
+    )
+    p.add_argument(
         "--semantic-threshold",
         type=float,
         default=None,
@@ -169,6 +181,7 @@ def build_app(args: argparse.Namespace):
         ttl_s=args.ttl,
         admission_threshold=args.admission_threshold,
         horizon=args.reuse_horizon,
+        fair_share=args.cache_fair_share,
     )
     semantic = (
         SemanticCache(threshold=args.semantic_threshold)
@@ -200,6 +213,7 @@ def build_app(args: argparse.Namespace):
         scheduler=scheduler,
         default_slo_s=args.slo_ms / 1000 if args.slo_ms is not None else None,
         tenants=tenants,
+        cache_scope=args.cache_scope,
     )
 
 

@@ -141,13 +141,22 @@ def create_app(
     default_slo_s: float | None = None,
     coalesce_streams: bool = True,
     tenants: TenantLimiter | None = None,
+    cache_scope: str = "shared",
 ) -> FastAPI:
     """Build the gateway. ``dollars_per_mtok`` prices backend tokens so the
     gateway can report the dollars its caches saved. ``scheduler`` bounds
     upstream concurrency; ``default_slo_s`` is the deadline budget for requests
     without a deadline header. ``coalesce_streams=False`` sends every streamed
     miss upstream on its own (for comparison benchmarks). ``tenants`` turns on
-    per-tenant rate limits, token budgets and usage accounting."""
+    per-tenant rate limits, token budgets and usage accounting.
+
+    ``cache_scope="tenant"`` partitions the response cache, the semantic cache
+    and request coalescing by tenant, so one tenant can never be served (or
+    time) another tenant's answers; ``"shared"`` lets every tenant reuse every
+    answer. Either way each cached entry is owned by the tenant that paid for
+    it, which the cache's fair-share eviction uses."""
+    if cache_scope not in ("shared", "tenant"):
+        raise ValueError(f"cache_scope must be 'shared' or 'tenant', not {cache_scope!r}")
     app = FastAPI(title="PosteriorCache gateway")
     cache = cache if cache is not None else ResponseCache()
     metrics = GatewayMetrics(dollars_per_mtok)
@@ -156,6 +165,17 @@ def create_app(
     app.state.cache, app.state.metrics, app.state.backend = cache, metrics, backend
     app.state.semantic, app.state.scheduler = semantic, scheduler
     app.state.tenants = tenants
+
+    def owner_of(request: Request) -> str:
+        return getattr(request.state, "tenant", "default")
+
+    def cache_key(body: dict, request: Request) -> tuple[str, str]:
+        """(key, semantic namespace) for this request under the cache scope."""
+        key = request_key(body)
+        if cache_scope == "tenant":
+            owner = owner_of(request)
+            return f"{owner}:{key}", owner
+        return key, ""
 
     def charge(request: Request | None, outcome: str, usage: dict | None) -> None:
         if tenants is not None and request is not None:
@@ -243,12 +263,13 @@ def create_app(
                 backend.stream(body), "bypass", from_backend=True, release=release, request=request
             )
         category = request.headers.get(CATEGORY_HEADER, "default")
-        key = request_key(body)
+        key, namespace = cache_key(body, request)
+        owner = owner_of(request)
         cached = cache.get(key, category)
         if cached is not None:
             return stream_reply(response_to_chunks(cached), "hit", request=request)
         if semantic is not None:
-            near = semantic.get(body)
+            near = semantic.get(body, namespace)
             if near is not None:
                 return stream_reply(response_to_chunks(near[0]), "semantic", request=request)
 
@@ -272,9 +293,9 @@ def create_app(
             release()
             if done.error is None and done.accumulator.complete:
                 response = done.accumulator.response()
-                cache.put(key, response, category)
+                cache.put(key, response, category, owner=owner)
                 if semantic is not None:
-                    semantic.put(body, response)
+                    semantic.put(body, response, namespace)
 
         fanout = StreamFanout(backend.stream(body), on_done=finish)
         if coalesce_streams:
@@ -367,12 +388,13 @@ def create_app(
             return reply(await call_backend(body, deadline_for(request)), "bypass", request)
 
         category = request.headers.get(CATEGORY_HEADER, "default")
-        key = request_key(body)
+        key, namespace = cache_key(body, request)
+        owner = owner_of(request)
         cached = cache.get(key, category)
         if cached is not None:
             return reply(cached, "hit", request)
         if semantic is not None:
-            near = semantic.get(body)
+            near = semantic.get(body, namespace)
             if near is not None:
                 return reply(near[0], "semantic", request)
 
@@ -395,9 +417,9 @@ def create_app(
         finally:
             inflight.pop(key, None)
         future.set_result(response)
-        cache.put(key, response, category)
+        cache.put(key, response, category, owner=owner)
         if semantic is not None:
-            semantic.put(body, response)
+            semantic.put(body, response, namespace)
         return reply(response, "miss", request)
 
     @app.post("/v1/lint")
@@ -461,6 +483,12 @@ def render_prometheus(
         "# HELP posteriorcache_admission_rejected_total Responses the admission policy skipped.",
         "# TYPE posteriorcache_admission_rejected_total counter",
         f"posteriorcache_admission_rejected_total {c['rejected']}",
+        "# HELP posteriorcache_cache_evicted_total Cached responses evicted for space.",
+        "# TYPE posteriorcache_cache_evicted_total counter",
+        f"posteriorcache_cache_evicted_total {c['evicted']}",
+        "# HELP posteriorcache_cache_owner_entries Cached responses per owning tenant.",
+        "# TYPE posteriorcache_cache_owner_entries gauge",
+        *(f'posteriorcache_cache_owner_entries{{owner="{o}"}} {n}' for o, n in c["owners"].items()),
         "# HELP posteriorcache_lint_findings_total Cache-busting prompt layouts seen.",
         "# TYPE posteriorcache_lint_findings_total counter",
         f"posteriorcache_lint_findings_total {metrics.lint_findings}",
