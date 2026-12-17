@@ -125,3 +125,42 @@ def test_speculative_decoding_respects_kv_capacity():
         speculative=SpeculativeDecoding(k=4, alpha=0.9),
     )
     assert all(r.generated == r.output_len for r in out)
+
+
+def _mixed_categories(reqs, seed=0):
+    import random
+
+    rng = random.Random(seed)
+    for r in reqs:
+        r.category = rng.choice(("code", "chat", "creative"))
+    return reqs
+
+
+MIXED_ALPHA = {"code": 0.9, "chat": 0.65, "creative": 0.3}
+
+
+def test_adaptive_speculation_completes_and_learns_in_simulation():
+    from posteriorcache.simulator import EngineStats
+    from posteriorcache.speculative import AdaptiveSpeculation
+
+    reqs = _mixed_categories(poisson_workload(150, rate=2, seed=4))
+    ad = AdaptiveSpeculation(alpha_by_category=MIXED_ALPHA, seed=0)
+    out = simulate(reqs, ContinuousBatcher(32), stats=EngineStats(), speculative=ad)
+    assert all(r.generated == r.output_len for r in out)
+    for cat, alpha in MIXED_ALPHA.items():
+        assert ad.alpha_estimate(cat) == pytest.approx(alpha, abs=0.05)
+    assert max(ad.k_hist) >= 3  # long drafts get used at light load
+
+
+def test_adaptive_speculation_beats_fixed_k_under_heavy_load():
+    from posteriorcache.speculative import AdaptiveSpeculation, SpeculativeDecoding
+
+    reqs = _mixed_categories(poisson_workload(400, rate=40, seed=5))
+    cm = CostModel()
+
+    def tput(spec):
+        return summarize(simulate(reqs, ContinuousBatcher(128), cm, speculative=spec), cm)
+
+    fixed = tput(SpeculativeDecoding(k=4, alpha_by_category=MIXED_ALPHA, seed=0))
+    adaptive = tput(AdaptiveSpeculation(alpha_by_category=MIXED_ALPHA, seed=0))
+    assert adaptive.throughput_tok_s > fixed.throughput_tok_s
