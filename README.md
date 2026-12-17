@@ -146,6 +146,12 @@ cross-tenant hits or timing probes); `--cache-fair-share` evicts from the
 tenant holding the most entries so a flood cannot flush everyone else
 ([results](docs/results/gateway-cache-share.md)).
 
+Warm restarts: `--cache-snapshot /data/cache.jsonl` restores the response
+cache (and the admission policy's learned priors) at startup, saves it every
+`--snapshot-interval` seconds and on shutdown, so a deploy does not send every
+hot prompt back to the GPUs (2.6x fewer backend calls and 6x lower p99 right
+after a restart; [results](docs/results/gateway-restart.md)).
+
 Docker: `docker build -t posteriorcache . && docker run -p 8080:8080 -e POSTERIORCACHE_UPSTREAM=http://host:8000/v1 posteriorcache`
 
 ## Results
