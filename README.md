@@ -154,6 +154,13 @@ after a restart; [results](docs/results/gateway-restart.md)).
 
 Docker: `docker build -t posteriorcache . && docker run -p 8080:8080 -e POSTERIORCACHE_UPSTREAM=http://host:8000/v1 posteriorcache`
 
+**Try it in 30 seconds**, no GPU or server needed: `posteriorcache-demo` sends a
+support-bot workload through an in-process gateway and prints what it saved
+(80% of 200 requests never reach the model; hits answer 17x faster). The full
+stack with Prometheus is one command:
+`docker compose -f examples/docker-compose.yml up --build`. See
+[docs/quickstart.md](docs/quickstart.md).
+
 ## Results
 
 All numbers come from an analytical cost model (simulated 7B model on one
