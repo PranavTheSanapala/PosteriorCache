@@ -9,11 +9,12 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import time
 from collections import OrderedDict
 from typing import Any, Callable
 
-from ..cache.posterior import ReuseModel
+from ..cache.posterior import BetaPosterior, ReuseModel
 from .backends import ChatRequest, ChatResponse
 
 # Fields that affect the completion; everything else (user, metadata) is ignored.
@@ -21,6 +22,8 @@ KEY_FIELDS = (
     "model", "messages", "max_tokens", "temperature", "top_p", "stop", "tools",
     "tool_choice", "response_format", "seed", "n",
 )
+
+SNAPSHOT_VERSION = 1
 
 
 def is_cacheable(body: ChatRequest) -> bool:
@@ -124,6 +127,66 @@ class ResponseCache:
             key = next(iter(self._entries))
         self._remove(key)
         self.evicted += 1
+
+    def save(self, path: str | os.PathLike[str]) -> int:
+        """Write a snapshot of the live entries and the learned per-category
+        reuse priors to ``path`` (JSON lines, written atomically).
+
+        Entries keep their age rather than their timestamp, because the cache
+        clock is monotonic and does not survive a restart. Returns the number
+        of entries written."""
+        now = self.clock()
+        tmp = f"{os.fspath(path)}.tmp"
+        written = 0
+        with open(tmp, "w", encoding="utf-8") as f:
+            header = {
+                "version": SNAPSHOT_VERSION,
+                "priors": {
+                    cat: [post.alpha, post.beta] for cat, post in self.model.categories.items()
+                },
+            }
+            f.write(json.dumps(header, separators=(",", ":")) + "\n")
+            for key, (stored, response, owner) in self._entries.items():  # LRU first
+                age = now - stored
+                if age > self.ttl_s:
+                    continue
+                line = {"key": key, "age": age, "owner": owner, "response": response}
+                f.write(json.dumps(line, separators=(",", ":")) + "\n")
+                written += 1
+        os.replace(tmp, path)
+        return written
+
+    def load(self, path: str | os.PathLike[str]) -> int:
+        """Restore a snapshot written by :meth:`save`, keeping LRU order and
+        ages, skipping entries that have expired and the posterior admission
+        check (they were admitted before). A missing file loads nothing.
+        Returns the number of entries restored."""
+        try:
+            f = open(path, encoding="utf-8")
+        except FileNotFoundError:
+            return 0
+        now = self.clock()
+        restored = 0
+        with f:
+            header = json.loads(f.readline() or "{}")
+            if header.get("version") != SNAPSHOT_VERSION:
+                raise ValueError(f"unsupported cache snapshot version: {header.get('version')!r}")
+            for cat, (alpha, beta) in header.get("priors", {}).items():
+                self.model.categories.setdefault(cat, BetaPosterior(alpha, beta))
+            for line in f:
+                if not line.strip():
+                    continue
+                entry = json.loads(line)
+                age = float(entry["age"])
+                if age > self.ttl_s or entry["key"] in self._entries:
+                    continue
+                owner = entry.get("owner", "default")
+                self._entries[entry["key"]] = (now - age, entry["response"], owner)
+                self._by_owner.setdefault(owner, OrderedDict())[entry["key"]] = None
+                restored += 1
+        while len(self._entries) > self.max_entries:
+            self._evict_one()
+        return restored
 
     def owner_entries(self) -> dict[str, int]:
         return {owner: len(keys) for owner, keys in sorted(self._by_owner.items())}
