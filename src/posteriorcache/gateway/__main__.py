@@ -11,6 +11,7 @@ from .response_cache import ResponseCache
 from .router import POLICIES, ReplicaRouter
 from .scheduler import DeadlineScheduler
 from .semantic import SemanticCache
+from .snapshot import CacheSnapshotter
 from .tenants import TenantLimiter
 
 
@@ -87,6 +88,19 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         default=False,
         help="when full, evict from the tenant holding the most cache entries",
+    )
+    p.add_argument(
+        "--cache-snapshot",
+        default=None,
+        metavar="PATH",
+        help="persist the response cache here: restored at startup, saved periodically and on shutdown",
+    )
+    p.add_argument(
+        "--snapshot-interval",
+        type=float,
+        default=300.0,
+        metavar="SECONDS",
+        help="seconds between cache snapshots (0: only on shutdown)",
     )
     p.add_argument(
         "--semantic-threshold",
@@ -214,6 +228,11 @@ def build_app(args: argparse.Namespace):
         default_slo_s=args.slo_ms / 1000 if args.slo_ms is not None else None,
         tenants=tenants,
         cache_scope=args.cache_scope,
+        snapshot=(
+            CacheSnapshotter(cache, args.cache_snapshot, args.snapshot_interval or None)
+            if args.cache_snapshot
+            else None
+        ),
     )
 
 

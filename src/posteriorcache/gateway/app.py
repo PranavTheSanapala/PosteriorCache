@@ -41,7 +41,8 @@ from __future__ import annotations
 import asyncio
 import math
 import time
-from typing import Any
+from contextlib import asynccontextmanager
+from typing import Any, AsyncIterator
 
 import httpx
 from fastapi import FastAPI, Request
@@ -52,6 +53,7 @@ from .response_cache import ResponseCache, is_cacheable, request_key
 from .lint import lint_request
 from .scheduler import DeadlineScheduler, Overloaded
 from .semantic import SemanticCache
+from .snapshot import CacheSnapshotter
 from .tenants import RateLimited, TenantLimiter, UnknownKey
 from .streaming import DONE, StreamAccumulator, StreamFanout, response_to_chunks, sse
 
@@ -142,6 +144,7 @@ def create_app(
     coalesce_streams: bool = True,
     tenants: TenantLimiter | None = None,
     cache_scope: str = "shared",
+    snapshot: CacheSnapshotter | None = None,
 ) -> FastAPI:
     """Build the gateway. ``dollars_per_mtok`` prices backend tokens so the
     gateway can report the dollars its caches saved. ``scheduler`` bounds
@@ -154,11 +157,27 @@ def create_app(
     and request coalescing by tenant, so one tenant can never be served (or
     time) another tenant's answers; ``"shared"`` lets every tenant reuse every
     answer. Either way each cached entry is owned by the tenant that paid for
-    it, which the cache's fair-share eviction uses."""
+    it, which the cache's fair-share eviction uses.
+
+    ``snapshot`` persists ``cache``: it is restored when the app starts, saved
+    periodically, and saved again on shutdown (warm restarts)."""
     if cache_scope not in ("shared", "tenant"):
         raise ValueError(f"cache_scope must be 'shared' or 'tenant', not {cache_scope!r}")
-    app = FastAPI(title="PosteriorCache gateway")
     cache = cache if cache is not None else ResponseCache()
+    if snapshot is not None and snapshot.cache is not cache:
+        raise ValueError("snapshot must wrap the gateway's response cache")
+
+    @asynccontextmanager
+    async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+        if snapshot is not None:
+            await snapshot.start()
+        try:
+            yield
+        finally:
+            if snapshot is not None:
+                await snapshot.stop()
+
+    app = FastAPI(title="PosteriorCache gateway", lifespan=lifespan)
     metrics = GatewayMetrics(dollars_per_mtok)
     inflight: dict[str, asyncio.Future[ChatResponse]] = {}
     stream_inflight: dict[str, StreamFanout] = {}
@@ -431,7 +450,12 @@ def create_app(
     @app.get("/metrics", response_class=PlainTextResponse)
     async def prometheus() -> str:
         return render_prometheus(
-            metrics, cache, scheduler, router=getattr(backend, "stats", None), tenants=tenants
+            metrics,
+            cache,
+            scheduler,
+            router=getattr(backend, "stats", None),
+            tenants=tenants,
+            snapshot=snapshot,
         )
 
     @app.get("/healthz")
@@ -447,6 +471,8 @@ def create_app(
             out["router"] = backend.stats()
         if tenants is not None:
             out["tenants"] = tenants.stats()
+        if snapshot is not None:
+            out["snapshot"] = snapshot.stats()
         return out
 
     return app
@@ -458,6 +484,7 @@ def render_prometheus(
     scheduler: DeadlineScheduler | None = None,
     router: Any = None,
     tenants: TenantLimiter | None = None,
+    snapshot: CacheSnapshotter | None = None,
 ) -> str:
     """Metrics in the Prometheus text exposition format."""
     lines = [
@@ -573,6 +600,16 @@ def render_prometheus(
         f'posteriorcache_streams_total{{state="started"}} {metrics.streams}',
         f'posteriorcache_streams_total{{state="aborted"}} {metrics.streams_aborted}',
     ]
+    if snapshot is not None:
+        lines += [
+            "# HELP posteriorcache_snapshot_restored_entries Cache entries restored at startup.",
+            "# TYPE posteriorcache_snapshot_restored_entries gauge",
+            f"posteriorcache_snapshot_restored_entries {snapshot.restored}",
+            "# HELP posteriorcache_snapshot_saves_total Cache snapshots written, and failures.",
+            "# TYPE posteriorcache_snapshot_saves_total counter",
+            f'posteriorcache_snapshot_saves_total{{result="ok"}} {snapshot.saves}',
+            f'posteriorcache_snapshot_saves_total{{result="failed"}} {snapshot.failures}',
+        ]
     lines += _histogram(
         "posteriorcache_request_seconds",
         "Gateway latency by cache outcome (headers sent, for streams).",
