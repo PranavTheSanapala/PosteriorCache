@@ -45,6 +45,12 @@ class ResponseCache:
     posterior probability that its request repeats within ``horizon`` seconds
     clears the threshold; the prior is learned per category (for example the
     API key or an ``X-PosteriorCache-Category`` header).
+
+    Every entry has an ``owner`` (the tenant that paid for it). With
+    ``fair_share`` on, a full cache evicts the least recently used entry of
+    the owner holding the most entries, so one tenant's flood of one-off
+    prompts cannot push every other tenant's hot answers out; without it,
+    eviction is plain global LRU.
     """
 
     def __init__(
@@ -54,14 +60,17 @@ class ResponseCache:
         admission_threshold: float | None = None,
         horizon: float = 300.0,
         clock: Callable[[], float] = time.monotonic,
+        fair_share: bool = False,
     ):
         self.max_entries = max_entries
         self.ttl_s = ttl_s
         self.admission_threshold = admission_threshold
         self.model = ReuseModel(horizon=horizon)
         self.clock = clock
-        self._entries: OrderedDict[str, tuple[float, ChatResponse]] = OrderedDict()
-        self.hits = self.misses = self.admitted = self.rejected = 0
+        self.fair_share = fair_share
+        self._entries: OrderedDict[str, tuple[float, ChatResponse, str]] = OrderedDict()
+        self._by_owner: dict[str, OrderedDict[str, None]] = {}
+        self.hits = self.misses = self.admitted = self.rejected = self.evicted = 0
 
     def __len__(self) -> int:
         return len(self._entries)
@@ -72,25 +81,52 @@ class ResponseCache:
         entry = self._entries.get(key)
         if entry is None or now - entry[0] > self.ttl_s:
             if entry is not None:
-                del self._entries[key]
+                self._remove(key)
             self.misses += 1
             return None
         self._entries.move_to_end(key)
+        self._by_owner[entry[2]].move_to_end(key)
         self.hits += 1
         return entry[1]
 
-    def put(self, key: str, response: ChatResponse, category: str = "default") -> bool:
+    def put(
+        self, key: str, response: ChatResponse, category: str = "default", owner: str = "default"
+    ) -> bool:
         if self.admission_threshold is not None:
             p = self.model.probability(key, category).mean
             if p < self.admission_threshold:
                 self.rejected += 1
                 return False
-        self._entries[key] = (self.clock(), response)
-        self._entries.move_to_end(key)
+        if key in self._entries:
+            self._remove(key)
+        self._entries[key] = (self.clock(), response, owner)
+        self._by_owner.setdefault(owner, OrderedDict())[key] = None
         while len(self._entries) > self.max_entries:
-            self._entries.popitem(last=False)
+            self._evict_one()
         self.admitted += 1
         return True
+
+    def _remove(self, key: str) -> None:
+        _, _, owner = self._entries.pop(key)
+        keys = self._by_owner[owner]
+        del keys[key]
+        if not keys:
+            del self._by_owner[owner]
+
+    def _evict_one(self) -> None:
+        if self.fair_share:
+            # Largest owner pays; ties go to the owner whose oldest entry is oldest.
+            biggest = max(len(keys) for keys in self._by_owner.values())
+            for key in self._entries:  # global LRU order
+                if len(self._by_owner[self._entries[key][2]]) == biggest:
+                    break
+        else:
+            key = next(iter(self._entries))
+        self._remove(key)
+        self.evicted += 1
+
+    def owner_entries(self) -> dict[str, int]:
+        return {owner: len(keys) for owner, keys in sorted(self._by_owner.items())}
 
     def stats(self) -> dict[str, Any]:
         total = self.hits + self.misses
@@ -101,4 +137,7 @@ class ResponseCache:
             "hit_rate": self.hits / total if total else 0.0,
             "admitted": self.admitted,
             "rejected": self.rejected,
+            "evicted": self.evicted,
+            "fair_share": self.fair_share,
+            "owners": self.owner_entries(),
         }
