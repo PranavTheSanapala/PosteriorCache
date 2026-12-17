@@ -185,3 +185,9 @@ Ideas brief from Kalyan, Dec 14, 2026; sources above checked the same day.
 - SmartSpec ([arXiv 2406.14066](https://arxiv.org/abs/2406.14066)) picks the speculation length per step by modelling goodput from estimated acceptance and batch cost; it turns speculation off under high load.
 - DISCO / dynamic speculation length ([arXiv 2405.04304](https://arxiv.org/abs/2405.04304)) learns when to stop drafting per iteration; SpecServe/AdaSpec ([arXiv 2503.05096](https://arxiv.org/abs/2503.05096)) adapts per request under SLOs.
 - Our take: a conjugate Beta posterior per request category over the i.i.d. acceptance rate (accepted drafts = successes, first rejection = one failure), plugged into the existing cost model to choose k in 0..8 per iteration ([results](results/adaptive-speculation.md)).
+
+## Per-request draft lengths in a batch (2026-12-17)
+
+- SpecServe/AdaSpec ([arXiv 2503.05096](https://arxiv.org/abs/2503.05096)) picks a draft length per request inside a batch to meet TPOT SLOs; CORE-DRAFT ([arXiv 2612.06332](https://arxiv.org/abs/2612.06332)) frames it as cost-reward routing, and Cadence ([arXiv 2612.04294](https://arxiv.org/abs/2612.04294)) points out that one request's long draft is an externality on the rest of the batch.
+- Our model: draft depth = max k_i, verify cost = sum k_i; the batch tokens/s ratio is solved per depth cap with Dinkelbach iteration (separable per category).
+- Result ([per-request-speculation.md](results/per-request-speculation.md)): -14% median TPOT under load, but creative rows +35% and E2E p99 a little worse, which is exactly the externality trade-off.

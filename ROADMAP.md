@@ -46,7 +46,7 @@ See [docs/research-notes.md](docs/research-notes.md) for the ideas behind these.
 - [x] Prefill/decode disaggregation model ([results](docs/results/pd-disaggregation.md))
 - [x] Speculative decoding cost model (draft acceptance rate vs. speedup) ([results](docs/results/speculative-decoding.md))
 - [x] Adaptive draft length: per-category Beta posterior over acceptance picks k each iteration ([results](docs/results/adaptive-speculation.md))
-- [ ] Per-request draft lengths within a batch (long drafts for code, none for creative)
+- [x] Per-request draft lengths within a batch (long drafts for code, none for creative) ([results](docs/results/per-request-speculation.md))
 - [x] Autoscaling simulation: replicas vs. cost under a p99 latency SLO ([results](docs/results/autoscaling.md))
 
 ## Phase 4 (week 3): Inference gateway product
