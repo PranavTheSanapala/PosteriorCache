@@ -52,3 +52,77 @@ def test_rejects_bad_params():
         SpeculativeDecoding(k=0)
     with pytest.raises(ValueError):
         SpeculativeDecoding(alpha=1.5)
+
+
+# --- adaptive draft length -------------------------------------------------
+
+from dataclasses import dataclass as _dc  # noqa: E402
+
+from posteriorcache.speculative import AdaptiveSpeculation, expected_tokens  # noqa: E402
+
+
+@_dc
+class _R:
+    category: str = "default"
+
+
+def test_expected_tokens_function_handles_k_zero():
+    assert expected_tokens(0.9, 0) == 1.0
+    assert expected_tokens(0.5, 3) == pytest.approx(1.875)
+
+
+def test_step_time_with_k_zero_is_plain_decode():
+    cm = CostModel()
+    s = SpeculativeDecoding(k=4, alpha=0.7)
+    assert s.step_time(cm, 8, 8000, k=0) == cm.decode_step_time(8, 8000)
+    assert s.step_time(cm, 8, 8000) > s.step_time(cm, 8, 8000, k=1)
+
+
+def test_fixed_policy_samples_per_category_alpha():
+    s = SpeculativeDecoding(k=4, alpha=0.0, alpha_by_category={"code": 1.0}, seed=0)
+    assert s.sample_for(_R("code"), 4) == 5
+    assert s.sample_for(_R("chat"), 4) == 1
+    assert s.choose_k(CostModel(), 1, 100, [_R()]) == 4
+
+
+def test_posterior_learns_category_acceptance():
+    ad = AdaptiveSpeculation(alpha_by_category={"code": 0.9, "prose": 0.3}, seed=2)
+    assert ad.alpha_estimate("code") == pytest.approx(0.5)  # Beta(1,1) prior
+    for _ in range(3000):
+        for cat in ("code", "prose"):
+            r = _R(cat)
+            ad.observe(r, 4, ad.sample_for(r, 4) - 1)
+    assert ad.alpha_estimate("code") == pytest.approx(0.9, abs=0.02)
+    assert ad.alpha_estimate("prose") == pytest.approx(0.3, abs=0.02)
+
+
+def test_adaptive_picks_long_drafts_for_easy_text_and_none_at_scale():
+    cm = CostModel()
+    oracle = AdaptiveSpeculation(
+        alpha_by_category={"code": 0.9, "prose": 0.3}, policy="oracle", max_draft=8
+    )
+    k_code = oracle.choose_k(cm, 1, 500, [_R("code")])
+    k_prose = oracle.choose_k(cm, 1, 500, [_R("prose")])
+    assert k_code > k_prose >= 0
+    big = [_R("prose")] * 256
+    assert oracle.choose_k(cm, 256, 256 * 128, big) == 0
+    assert oracle.k_hist[0] >= 1
+    # Matches the analytic best_k for a single-category batch.
+    assert k_code == best_k(0.9, cm, 1, 500, max_k=8)[0]
+
+
+def test_decay_forgets_old_evidence():
+    ad = AdaptiveSpeculation(decay=0.9)
+    for _ in range(200):
+        ad.observe(_R(), 4, 4)  # all accepted
+    for _ in range(200):
+        ad.observe(_R(), 4, 0)  # all rejected
+    assert ad.alpha_estimate("default") < 0.2
+
+
+def test_adaptive_rejects_bad_params():
+    for kw in ({"max_draft": 0}, {"prior_a": 0}, {"decay": 0}, {"policy": "x"}):
+        with pytest.raises(ValueError):
+            AdaptiveSpeculation(**kw)
+    with pytest.raises(ValueError):
+        SpeculativeDecoding(alpha_by_category={"a": 1.5})
