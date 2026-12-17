@@ -28,11 +28,18 @@ waiters get the reassembled response, and a streaming client that arrives
 while a plain call is in flight gets its result replayed. A scheduler slot is taken
 before the first byte (so overload is still a clean 429) and held until the
 stream ends. Time to first token is recorded per outcome.
+
+With ``tenants`` set, each request is first attributed to a tenant (API key or
+``X-PosteriorCache-Tenant``) and drawn from its request bucket; requests bound
+for the backend also need token budget left. Over-limit requests get a 429
+(``X-PosteriorCache: throttled``) with Retry-After, unknown keys a 401. Only
+backend tokens are charged, so cached answers do not consume a tenant's budget.
 """
 
 from __future__ import annotations
 
 import asyncio
+import math
 import time
 from typing import Any
 
@@ -45,6 +52,7 @@ from .response_cache import ResponseCache, is_cacheable, request_key
 from .lint import lint_request
 from .scheduler import DeadlineScheduler, Overloaded
 from .semantic import SemanticCache
+from .tenants import RateLimited, TenantLimiter, UnknownKey
 from .streaming import DONE, StreamAccumulator, StreamFanout, response_to_chunks, sse
 
 CATEGORY_HEADER = "x-posteriorcache-category"
@@ -80,7 +88,7 @@ class GatewayMetrics:
         self.streams_aborted = 0
         self.requests = 0
         self.by_outcome = dict.fromkeys(
-            ("hit", "semantic", "miss", "coalesced", "bypass", "shed", "upstream_error"), 0
+            ("hit", "semantic", "miss", "coalesced", "bypass", "shed", "upstream_error", "throttled"), 0
         )
         self.backend_calls = 0
         self.backend_seconds = 0.0
@@ -132,12 +140,14 @@ def create_app(
     scheduler: DeadlineScheduler | None = None,
     default_slo_s: float | None = None,
     coalesce_streams: bool = True,
+    tenants: TenantLimiter | None = None,
 ) -> FastAPI:
     """Build the gateway. ``dollars_per_mtok`` prices backend tokens so the
     gateway can report the dollars its caches saved. ``scheduler`` bounds
     upstream concurrency; ``default_slo_s`` is the deadline budget for requests
     without a deadline header. ``coalesce_streams=False`` sends every streamed
-    miss upstream on its own (for comparison benchmarks)."""
+    miss upstream on its own (for comparison benchmarks). ``tenants`` turns on
+    per-tenant rate limits, token budgets and usage accounting."""
     app = FastAPI(title="PosteriorCache gateway")
     cache = cache if cache is not None else ResponseCache()
     metrics = GatewayMetrics(dollars_per_mtok)
@@ -145,6 +155,16 @@ def create_app(
     stream_inflight: dict[str, StreamFanout] = {}
     app.state.cache, app.state.metrics, app.state.backend = cache, metrics, backend
     app.state.semantic, app.state.scheduler = semantic, scheduler
+    app.state.tenants = tenants
+
+    def charge(request: Request | None, outcome: str, usage: dict | None) -> None:
+        if tenants is not None and request is not None:
+            tenants.record(request.state.tenant, outcome, (usage or {}).get("total_tokens", 0))
+
+    def check_budget(request: Request) -> None:
+        """Backend-bound requests need budget left; cache answers never do."""
+        if tenants is not None:
+            tenants.check_budget(request.state.tenant)
 
     def deadline_for(request: Request) -> float | None:
         if scheduler is None:
@@ -176,7 +196,7 @@ def create_app(
         return scheduler.release
 
     def stream_reply(chunks, outcome: str, from_backend: bool = False, on_complete=None,
-                     release=lambda: None) -> StreamingResponse:
+                     release=lambda: None, request: Request | None = None) -> StreamingResponse:
         """SSE response over an async or plain iterator of chunks."""
         metrics.by_outcome[outcome] += 1
         metrics.streams += 1
@@ -206,6 +226,7 @@ def create_app(
                 on_complete(acc.response())
             if outcome in ("hit", "semantic", "coalesced"):
                 metrics.saved_tokens += (acc.usage or {}).get("total_tokens", 0)
+            charge(request, outcome, acc.usage)
 
         return StreamingResponse(
             events(),
@@ -216,26 +237,30 @@ def create_app(
     async def streaming(body: dict, request: Request) -> StreamingResponse:
         deadline = deadline_for(request)
         if not is_cacheable(body):
+            check_budget(request)
             release = await open_slot(deadline)
-            return stream_reply(backend.stream(body), "bypass", from_backend=True, release=release)
+            return stream_reply(
+                backend.stream(body), "bypass", from_backend=True, release=release, request=request
+            )
         category = request.headers.get(CATEGORY_HEADER, "default")
         key = request_key(body)
         cached = cache.get(key, category)
         if cached is not None:
-            return stream_reply(response_to_chunks(cached), "hit")
+            return stream_reply(response_to_chunks(cached), "hit", request=request)
         if semantic is not None:
             near = semantic.get(body)
             if near is not None:
-                return stream_reply(response_to_chunks(near[0]), "semantic")
+                return stream_reply(response_to_chunks(near[0]), "semantic", request=request)
 
         if coalesce_streams:
             fanout = stream_inflight.get(key)
             if fanout is not None:
-                return stream_reply(fanout.subscribe(), "coalesced")
+                return stream_reply(fanout.subscribe(), "coalesced", request=request)
             pending = inflight.get(key)
             if pending is not None:
-                return stream_reply(_replay(asyncio.shield(pending)), "coalesced")
+                return stream_reply(_replay(asyncio.shield(pending)), "coalesced", request=request)
 
+        check_budget(request)
         release = await open_slot(deadline)
         start = time.perf_counter()
 
@@ -254,7 +279,7 @@ def create_app(
         fanout = StreamFanout(backend.stream(body), on_done=finish)
         if coalesce_streams:
             stream_inflight[key] = fanout
-        return stream_reply(fanout.subscribe(), "miss")
+        return stream_reply(fanout.subscribe(), "miss", request=request)
 
     @app.exception_handler(Overloaded)
     async def shed(request: Request, exc: Overloaded) -> JSONResponse:
@@ -265,6 +290,28 @@ def create_app(
             status_code=429,
             headers={"X-PosteriorCache": "shed", "Retry-After": "1"},
         )
+
+    @app.exception_handler(RateLimited)
+    async def throttled(request: Request, exc: RateLimited) -> JSONResponse:
+        metrics.by_outcome["throttled"] += 1
+        error = {
+            "message": f"rate limit exceeded for tenant {exc.tenant} ({exc.reason})",
+            "type": "rate_limit_exceeded",
+            "code": exc.reason,
+        }
+        return JSONResponse(
+            {"error": error},
+            status_code=429,
+            headers={
+                "X-PosteriorCache": "throttled",
+                "Retry-After": str(max(1, math.ceil(exc.retry_after))),
+            },
+        )
+
+    @app.exception_handler(UnknownKey)
+    async def unauthorized(request: Request, exc: UnknownKey) -> JSONResponse:
+        error = {"message": str(exc), "type": "invalid_request_error", "code": "invalid_api_key"}
+        return JSONResponse({"error": error}, status_code=401)
 
     def upstream_failed(exc: Exception) -> JSONResponse:
         """Every replica we tried failed: answer like an OpenAI server would,
@@ -279,8 +326,9 @@ def create_app(
             {"error": error}, status_code=status, headers={"X-PosteriorCache": "upstream_error"}
         )
 
-    def reply(response: ChatResponse, outcome: str) -> JSONResponse:
+    def reply(response: ChatResponse, outcome: str, request: Request | None = None) -> JSONResponse:
         metrics.by_outcome[outcome] += 1
+        charge(request, outcome, response.get("usage"))
         if outcome in ("hit", "semantic", "coalesced"):
             metrics.saved_tokens += response.get("usage", {}).get("total_tokens", 0)
         return JSONResponse(response, headers={"X-PosteriorCache": outcome})
@@ -305,6 +353,9 @@ def create_app(
 
     async def _chat_completions(request: Request) -> JSONResponse | StreamingResponse:
         request.state.arrival = scheduler.clock() if scheduler is not None else 0.0
+        if tenants is not None:
+            request.state.tenant = tenants.identify(request.headers)
+            tenants.admit(request.state.tenant)
         body = await request.json()
         metrics.requests += 1
         lint_count = len(lint_request(body))
@@ -312,25 +363,27 @@ def create_app(
         if body.get("stream"):
             return await streaming(body, request)
         if not is_cacheable(body):
-            return reply(await call_backend(body, deadline_for(request)), "bypass")
+            check_budget(request)
+            return reply(await call_backend(body, deadline_for(request)), "bypass", request)
 
         category = request.headers.get(CATEGORY_HEADER, "default")
         key = request_key(body)
         cached = cache.get(key, category)
         if cached is not None:
-            return reply(cached, "hit")
+            return reply(cached, "hit", request)
         if semantic is not None:
             near = semantic.get(body)
             if near is not None:
-                return reply(near[0], "semantic")
+                return reply(near[0], "semantic", request)
 
         pending = inflight.get(key)
         if pending is not None:
-            return reply(await asyncio.shield(pending), "coalesced")
+            return reply(await asyncio.shield(pending), "coalesced", request)
         fanout = stream_inflight.get(key)
         if fanout is not None:
-            return reply(await fanout.result(), "coalesced")
+            return reply(await fanout.result(), "coalesced", request)
 
+        check_budget(request)
         future: asyncio.Future[ChatResponse] = asyncio.get_running_loop().create_future()
         inflight[key] = future
         try:
@@ -345,7 +398,7 @@ def create_app(
         cache.put(key, response, category)
         if semantic is not None:
             semantic.put(body, response)
-        return reply(response, "miss")
+        return reply(response, "miss", request)
 
     @app.post("/v1/lint")
     async def lint(request: Request) -> dict[str, Any]:
@@ -355,7 +408,9 @@ def create_app(
 
     @app.get("/metrics", response_class=PlainTextResponse)
     async def prometheus() -> str:
-        return render_prometheus(metrics, cache, scheduler, router=getattr(backend, "stats", None))
+        return render_prometheus(
+            metrics, cache, scheduler, router=getattr(backend, "stats", None), tenants=tenants
+        )
 
     @app.get("/healthz")
     async def healthz() -> dict[str, str]:
@@ -368,6 +423,8 @@ def create_app(
             out["scheduler"] = scheduler.stats()
         if hasattr(backend, "stats"):  # e.g. a ReplicaRouter
             out["router"] = backend.stats()
+        if tenants is not None:
+            out["tenants"] = tenants.stats()
         return out
 
     return app
@@ -378,6 +435,7 @@ def render_prometheus(
     cache: ResponseCache,
     scheduler: DeadlineScheduler | None = None,
     router: Any = None,
+    tenants: TenantLimiter | None = None,
 ) -> str:
     """Metrics in the Prometheus text exposition format."""
     lines = [
@@ -462,6 +520,25 @@ def render_prometheus(
             "# TYPE posteriorcache_router_failed_total counter",
             f"posteriorcache_router_failed_total {rs['failed_requests']}",
         ]
+    if tenants is not None:
+        rows = tenants.stats()
+        lines += [
+            "# HELP posteriorcache_tenant_requests_total Requests admitted per tenant.",
+            "# TYPE posteriorcache_tenant_requests_total counter",
+        ] + [f'posteriorcache_tenant_requests_total{{tenant="{t}"}} {r["requests"]}' for t, r in rows.items()]
+        lines += [
+            "# HELP posteriorcache_tenant_throttled_total Requests refused by tenant limits.",
+            "# TYPE posteriorcache_tenant_throttled_total counter",
+        ] + [f'posteriorcache_tenant_throttled_total{{tenant="{t}"}} {r["throttled"]}' for t, r in rows.items()]
+        lines += [
+            "# HELP posteriorcache_tenant_tokens_total Tokens per tenant, by who paid for them.",
+            "# TYPE posteriorcache_tenant_tokens_total counter",
+        ]
+        for t, r in rows.items():
+            lines += [
+                f'posteriorcache_tenant_tokens_total{{tenant="{t}",source="backend"}} {r["backend_tokens"]}',
+                f'posteriorcache_tenant_tokens_total{{tenant="{t}",source="cache"}} {r["saved_tokens"]}',
+            ]
     lines += [
         "# HELP posteriorcache_streams_total Streaming (SSE) responses, and those cut short.",
         "# TYPE posteriorcache_streams_total counter",

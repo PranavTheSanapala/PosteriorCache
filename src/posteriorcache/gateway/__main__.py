@@ -11,6 +11,7 @@ from .response_cache import ResponseCache
 from .router import POLICIES, ReplicaRouter
 from .scheduler import DeadlineScheduler
 from .semantic import SemanticCache
+from .tenants import TenantLimiter
 
 
 def load_config(path: str) -> dict:
@@ -103,7 +104,40 @@ def build_parser() -> argparse.ArgumentParser:
         help="default deadline budget when no X-PosteriorCache-Deadline-Ms header is sent",
     )
     p.add_argument("--mock-time-scale", type=float, default=1.0)
+    p.add_argument(
+        "--tenant-rps",
+        type=float,
+        default=None,
+        help="per-tenant request rate limit (requests/s, cache hits included)",
+    )
+    p.add_argument("--tenant-burst", type=float, default=None, help="per-tenant burst size")
+    p.add_argument(
+        "--tenant-tpm",
+        type=float,
+        default=None,
+        help="per-tenant backend token budget per minute (cache answers are free)",
+    )
+    p.add_argument(
+        "--api-keys",
+        type=_api_keys,
+        default=None,
+        help="comma list of key=tenant; when set, requests need a known bearer key "
+        "(config file: an [gateway.api_keys] table)",
+    )
+    p.add_argument(
+        "--tenant-limits",
+        type=dict,
+        default=None,
+        help=argparse.SUPPRESS,  # config file only: {tenant = {rps=..., burst=..., tokens_per_minute=...}}
+    )
     return p
+
+
+def _api_keys(value: str | dict) -> dict:
+    if isinstance(value, dict):
+        return value
+    pairs = (item.split("=", 1) for item in value.split(",") if item.strip())
+    return {key.strip(): tenant.strip() for key, tenant in pairs}
 
 
 def build_app(args: argparse.Namespace):
@@ -146,6 +180,18 @@ def build_app(args: argparse.Namespace):
         if args.max_concurrency is not None
         else None
     )
+    tenant_flags = (args.tenant_rps, args.tenant_tpm, args.api_keys, args.tenant_limits)
+    tenants = (
+        TenantLimiter(
+            rps=args.tenant_rps,
+            burst=args.tenant_burst,
+            tokens_per_minute=args.tenant_tpm,
+            api_keys=_api_keys(args.api_keys) if args.api_keys else None,
+            overrides=args.tenant_limits,
+        )
+        if any(f is not None for f in tenant_flags)
+        else None
+    )
     return create_app(
         backend,
         cache,
@@ -153,6 +199,7 @@ def build_app(args: argparse.Namespace):
         dollars_per_mtok=args.price_per_mtok,
         scheduler=scheduler,
         default_slo_s=args.slo_ms / 1000 if args.slo_ms is not None else None,
+        tenants=tenants,
     )
 
 

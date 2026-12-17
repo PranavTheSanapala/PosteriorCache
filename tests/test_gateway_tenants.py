@@ -95,3 +95,87 @@ def test_no_limits_means_accounting_only():
     lim.record("a", "miss", 10)
     assert lim.stats()["a"]["requests"] == 1000
     assert "token_budget_remaining" not in lim.stats()["a"]
+
+
+# --- gateway integration -------------------------------------------------
+from fastapi.testclient import TestClient  # noqa: E402
+
+from posteriorcache.gateway.app import create_app  # noqa: E402
+from posteriorcache.gateway.backends import MockBackend  # noqa: E402
+
+
+def body(text="hi", **extra):
+    return {"model": "m", "messages": [{"role": "user", "content": text}], "temperature": 0, **extra}
+
+
+def test_gateway_throttles_one_tenant_and_not_another():
+    clock = FakeClock()
+    lim = TenantLimiter(rps=1, burst=2, clock=clock)
+    client = TestClient(create_app(MockBackend(time_scale=0), tenants=lim))
+    noisy = {"X-PosteriorCache-Tenant": "noisy"}
+    codes = [client.post("/v1/chat/completions", json=body(str(i)), headers=noisy).status_code for i in range(4)]
+    assert codes == [200, 200, 429, 429]
+    r = client.post("/v1/chat/completions", json=body("x"), headers=noisy)
+    assert r.headers["x-posteriorcache"] == "throttled"
+    assert r.headers["retry-after"] == "1"
+    assert r.json()["error"]["type"] == "rate_limit_exceeded"
+    quiet = client.post("/v1/chat/completions", json=body("q"), headers={"X-PosteriorCache-Tenant": "quiet"})
+    assert quiet.status_code == 200
+    stats = client.get("/stats").json()
+    assert stats["tenants"]["noisy"]["throttled"] == 3
+    assert stats["gateway"]["requests_throttled"] == 3
+
+
+def test_cache_hits_are_free_against_the_token_budget():
+    clock = FakeClock()
+    lim = TenantLimiter(tokens_per_minute=1, clock=clock)  # one miss overdraws it
+    backend = MockBackend(time_scale=0)
+    client = TestClient(create_app(backend, tenants=lim))
+    assert client.post("/v1/chat/completions", json=body("a")).headers["x-posteriorcache"] == "miss"
+    for _ in range(3):  # repeats come from cache: allowed despite the empty budget
+        assert client.post("/v1/chat/completions", json=body("a")).headers["x-posteriorcache"] == "hit"
+    r = client.post("/v1/chat/completions", json=body("new prompt"))
+    assert r.status_code == 429 and r.json()["error"]["code"] == "tokens"
+    assert backend.calls == 1
+    s = lim.stats()["anonymous"]
+    assert s["saved_tokens"] == 3 * s["backend_tokens"] > 0
+
+
+def test_streamed_miss_is_charged_and_budget_blocks_next_stream():
+    lim = TenantLimiter(tokens_per_minute=1, clock=FakeClock())
+    client = TestClient(create_app(MockBackend(time_scale=0), tenants=lim))
+    r = client.post("/v1/chat/completions", json=body("s", stream=True))
+    assert r.status_code == 200 and "[DONE]" in r.text
+    assert lim.stats()["anonymous"]["backend_tokens"] > 0
+    r2 = client.post("/v1/chat/completions", json=body("t", stream=True))
+    assert r2.status_code == 429
+
+
+def test_api_keys_required_when_configured_and_metrics_exported():
+    lim = TenantLimiter(api_keys={"sk-a": "alice"}, clock=FakeClock())
+    client = TestClient(create_app(MockBackend(time_scale=0), tenants=lim))
+    assert client.post("/v1/chat/completions", json=body()).status_code == 401
+    bad = client.post("/v1/chat/completions", json=body(), headers={"Authorization": "Bearer nope"})
+    assert bad.status_code == 401 and bad.json()["error"]["code"] == "invalid_api_key"
+    ok = client.post("/v1/chat/completions", json=body(), headers={"Authorization": "Bearer sk-a"})
+    assert ok.status_code == 200
+    text = client.get("/metrics").text
+    assert 'posteriorcache_tenant_requests_total{tenant="alice"} 1' in text
+    assert 'posteriorcache_tenant_tokens_total{tenant="alice",source="backend"}' in text
+
+
+def test_cli_builds_tenant_limiter(tmp_path):
+    from posteriorcache.gateway.__main__ import build_app, build_parser, parse_args
+
+    assert build_app(build_parser().parse_args([])).state.tenants is None
+    app = build_app(build_parser().parse_args(["--tenant-rps", "5", "--api-keys", "k1=a,k2=b"]))
+    assert app.state.tenants.api_keys == {"k1": "a", "k2": "b"}
+    cfg = tmp_path / "g.toml"
+    cfg.write_text(
+        "[gateway]\ntenant_tpm = 1000\n[gateway.api_keys]\nsk-x = \"team-x\"\n"
+        "[gateway.tenant_limits.team-x]\ntokens_per_minute = 50000\n"
+    )
+    lim = build_app(parse_args(["--config", str(cfg)])).state.tenants
+    assert lim.api_keys == {"sk-x": "team-x"}
+    assert lim._setting("team-x", "tokens_per_minute") == 50000
+    assert lim._setting("other", "tokens_per_minute") == 1000
