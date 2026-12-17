@@ -164,3 +164,24 @@ def test_adaptive_speculation_beats_fixed_k_under_heavy_load():
     fixed = tput(SpeculativeDecoding(k=4, alpha_by_category=MIXED_ALPHA, seed=0))
     adaptive = tput(AdaptiveSpeculation(alpha_by_category=MIXED_ALPHA, seed=0))
     assert adaptive.throughput_tok_s > fixed.throughput_tok_s
+
+
+def test_per_request_speculation_cuts_tpot_on_mixed_traffic():
+    from posteriorcache.simulator import EngineStats
+    from posteriorcache.speculative import AdaptiveSpeculation, PerRequestSpeculation
+
+    alpha = {"code": 0.9, "chat": 0.65, "creative": 0.3}
+    reqs = _mixed_categories(poisson_workload(300, rate=30, seed=0))
+    cm = CostModel()
+    rates = {}
+    for cls in (AdaptiveSpeculation, PerRequestSpeculation):
+        stats = EngineStats()
+        out = simulate(
+            reqs,
+            ContinuousBatcher(128),
+            stats=stats,
+            speculative=cls(alpha_by_category=alpha, seed=0),
+        )
+        assert all(r.generated == r.output_len for r in out)
+        rates[cls.__name__] = summarize(out, cm, stats).tpot_p50_s
+    assert rates["PerRequestSpeculation"] < 0.95 * rates["AdaptiveSpeculation"]

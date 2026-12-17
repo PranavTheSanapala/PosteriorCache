@@ -24,7 +24,7 @@ from .schedulers import (
     StaticBatcher,
 )
 from .simulator import EngineStats, simulate
-from .speculative import AdaptiveSpeculation, SpeculativeDecoding
+from .speculative import AdaptiveSpeculation, PerRequestSpeculation, SpeculativeDecoding
 from .workload import poisson_workload, session_workload
 
 Policy = Callable[[], tuple]
@@ -122,8 +122,9 @@ def run(args: argparse.Namespace) -> dict[str, Summary]:
         scheduler, cache = make()
         stats = EngineStats()
         spec: SpeculativeDecoding | None = None
-        if args.spec_adaptive:
-            spec = AdaptiveSpeculation(
+        if args.spec_adaptive or args.spec_per_request:
+            spec_cls = PerRequestSpeculation if args.spec_per_request else AdaptiveSpeculation
+            spec = spec_cls(
                 alpha=args.spec_alpha,
                 draft_cost_ratio=args.spec_draft_ratio,
                 max_draft=args.spec_k or 8,
@@ -202,6 +203,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--spec-adaptive",
         action="store_true",
         help="learn acceptance with a Beta posterior and pick k (0..--spec-k, default 8) per step",
+    )
+    p.add_argument(
+        "--spec-per-request",
+        action="store_true",
+        help="like --spec-adaptive, but give each request its own draft length",
     )
     p.add_argument(
         "--spec-draft-ratio", type=float, default=0.08, help="draft step cost / target step cost"

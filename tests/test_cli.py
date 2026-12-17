@@ -65,3 +65,8 @@ def test_spec_adaptive_flag_runs():
     )
     results = run(args)
     assert results["continuous"].throughput_tok_s > 0
+
+
+def test_spec_per_request_flag_runs():
+    args = build_parser().parse_args(["--requests", "60", "--rate", "2", "--spec-per-request"])
+    assert run(args)["continuous"].throughput_tok_s > 0
