@@ -34,6 +34,10 @@ With ``tenants`` set, each request is first attributed to a tenant (API key or
 for the backend also need token budget left. Over-limit requests get a 429
 (``X-PosteriorCache: throttled``) with Retry-After, unknown keys a 401. Only
 backend tokens are charged, so cached answers do not consume a tenant's budget.
+
+Clients can steer the cache per request with ``Cache-Control`` (``no-cache``,
+``no-store``, ``max-age=N``) and ``X-PosteriorCache-TTL``; see
+:mod:`.cache_control`. Cache hits carry an ``Age`` header in seconds.
 """
 
 from __future__ import annotations
@@ -49,6 +53,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, PlainTextResponse, Response, StreamingResponse
 
 from .backends import Backend, ChatResponse
+from .cache_control import CacheDirectives, parse_cache_control
 from .response_cache import ResponseCache, is_cacheable, request_key
 from .lint import lint_request
 from .scheduler import DeadlineScheduler, Overloaded
@@ -96,6 +101,17 @@ class GatewayMetrics:
         self.backend_seconds = 0.0
         self.saved_tokens = 0
         self.lint_findings = 0
+        # Requests that carried each cache directive.
+        self.cache_control = dict.fromkeys(("no_cache", "no_store", "max_age", "ttl"), 0)
+
+    def observe_directives(self, d: CacheDirectives) -> None:
+        if not d.any:
+            return
+        for name, on in (
+            ("no_cache", d.no_cache), ("no_store", d.no_store),
+            ("max_age", d.max_age is not None), ("ttl", d.ttl is not None),
+        ):
+            self.cache_control[name] += on
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -106,6 +122,7 @@ class GatewayMetrics:
             "saved_tokens": self.saved_tokens,
             "saved_dollars": round(self.saved_dollars, 6),
             "lint_findings": self.lint_findings,
+            "cache_control": dict(self.cache_control),
             "streams": self.streams,
             "streams_aborted": self.streams_aborted,
             "mean_ttft_s": {k: round(h.sum / h.total, 6) for k, h in self.ttft.items() if h.total},
@@ -196,6 +213,30 @@ def create_app(
             return f"{owner}:{key}", owner
         return key, ""
 
+    def directives(request: Request) -> CacheDirectives:
+        cc = parse_cache_control(request.headers)
+        metrics.observe_directives(cc)
+        return cc
+
+    def lookup(key: str, category: str, cc: CacheDirectives) -> tuple[ChatResponse, float] | None:
+        if not cc.lookup:
+            cache.model.observe(key, category, cache.clock())  # still evidence of reuse
+            return None
+        return cache.lookup(key, category, max_age=cc.max_age)
+
+    def store(key, body, response, category, owner, namespace, cc: CacheDirectives) -> None:
+        if cc.no_store:
+            return
+        cache.put(key, response, category, owner=owner, ttl=cc.ttl)
+        if semantic is not None and cc.ttl is None:  # semantic entries never expire
+            semantic.put(body, response, namespace)
+
+    def reply_headers(outcome: str, age: float | None) -> dict[str, str]:
+        headers = {"X-PosteriorCache": outcome}
+        if age is not None:
+            headers["Age"] = str(int(age))
+        return headers
+
     def charge(request: Request | None, outcome: str, usage: dict | None) -> None:
         if tenants is not None and request is not None:
             tenants.record(request.state.tenant, outcome, (usage or {}).get("total_tokens", 0))
@@ -235,7 +276,8 @@ def create_app(
         return scheduler.release
 
     def stream_reply(chunks, outcome: str, from_backend: bool = False, on_complete=None,
-                     release=lambda: None, request: Request | None = None) -> StreamingResponse:
+                     release=lambda: None, request: Request | None = None,
+                     age: float | None = None) -> StreamingResponse:
         """SSE response over an async or plain iterator of chunks."""
         metrics.by_outcome[outcome] += 1
         metrics.streams += 1
@@ -270,7 +312,7 @@ def create_app(
         return StreamingResponse(
             events(),
             media_type="text/event-stream",
-            headers={"X-PosteriorCache": outcome, "Cache-Control": "no-cache"},
+            headers=reply_headers(outcome, age) | {"Cache-Control": "no-cache"},
         )
 
     async def streaming(body: dict, request: Request) -> StreamingResponse:
@@ -284,10 +326,11 @@ def create_app(
         category = request.headers.get(CATEGORY_HEADER, "default")
         key, namespace = cache_key(body, request)
         owner = owner_of(request)
-        cached = cache.get(key, category)
-        if cached is not None:
-            return stream_reply(response_to_chunks(cached), "hit", request=request)
-        if semantic is not None:
+        cc = directives(request)
+        found = lookup(key, category, cc)
+        if found is not None:
+            return stream_reply(response_to_chunks(found[0]), "hit", request=request, age=found[1])
+        if semantic is not None and cc.semantic_lookup:
             near = semantic.get(body, namespace)
             if near is not None:
                 return stream_reply(response_to_chunks(near[0]), "semantic", request=request)
@@ -311,10 +354,7 @@ def create_app(
             metrics.backend_seconds += time.perf_counter() - start
             release()
             if done.error is None and done.accumulator.complete:
-                response = done.accumulator.response()
-                cache.put(key, response, category, owner=owner)
-                if semantic is not None:
-                    semantic.put(body, response, namespace)
+                store(key, body, done.accumulator.response(), category, owner, namespace, cc)
 
         fanout = StreamFanout(backend.stream(body), on_done=finish)
         if coalesce_streams:
@@ -366,12 +406,14 @@ def create_app(
             {"error": error}, status_code=status, headers={"X-PosteriorCache": "upstream_error"}
         )
 
-    def reply(response: ChatResponse, outcome: str, request: Request | None = None) -> JSONResponse:
+    def reply(
+        response: ChatResponse, outcome: str, request: Request | None = None, age: float | None = None
+    ) -> JSONResponse:
         metrics.by_outcome[outcome] += 1
         charge(request, outcome, response.get("usage"))
         if outcome in ("hit", "semantic", "coalesced"):
             metrics.saved_tokens += response.get("usage", {}).get("total_tokens", 0)
-        return JSONResponse(response, headers={"X-PosteriorCache": outcome})
+        return JSONResponse(response, headers=reply_headers(outcome, age))
 
     @app.middleware("http")
     async def time_requests(request: Request, call_next):
@@ -409,10 +451,11 @@ def create_app(
         category = request.headers.get(CATEGORY_HEADER, "default")
         key, namespace = cache_key(body, request)
         owner = owner_of(request)
-        cached = cache.get(key, category)
-        if cached is not None:
-            return reply(cached, "hit", request)
-        if semantic is not None:
+        cc = directives(request)
+        found = lookup(key, category, cc)
+        if found is not None:
+            return reply(found[0], "hit", request, age=found[1])
+        if semantic is not None and cc.semantic_lookup:
             near = semantic.get(body, namespace)
             if near is not None:
                 return reply(near[0], "semantic", request)
@@ -436,9 +479,7 @@ def create_app(
         finally:
             inflight.pop(key, None)
         future.set_result(response)
-        cache.put(key, response, category, owner=owner)
-        if semantic is not None:
-            semantic.put(body, response, namespace)
+        store(key, body, response, category, owner, namespace, cc)
         return reply(response, "miss", request)
 
     @app.post("/v1/lint")
@@ -519,6 +560,15 @@ def render_prometheus(
         "# HELP posteriorcache_lint_findings_total Cache-busting prompt layouts seen.",
         "# TYPE posteriorcache_lint_findings_total counter",
         f"posteriorcache_lint_findings_total {metrics.lint_findings}",
+        "# HELP posteriorcache_cache_control_total Requests carrying each cache directive.",
+        "# TYPE posteriorcache_cache_control_total counter",
+        *(
+            f'posteriorcache_cache_control_total{{directive="{d}"}} {n}'
+            for d, n in metrics.cache_control.items()
+        ),
+        "# HELP posteriorcache_cache_stale_total Cached answers refused as older than max-age.",
+        "# TYPE posteriorcache_cache_stale_total counter",
+        f"posteriorcache_cache_stale_total {c['stale']}",
         "# HELP posteriorcache_saved_dollars_total Estimated backend spend avoided.",
         "# TYPE posteriorcache_saved_dollars_total counter",
         f"posteriorcache_saved_dollars_total {metrics.saved_dollars:.6f}",
