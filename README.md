@@ -37,6 +37,7 @@ likely each one is to be reused, learned online per traffic category.
 | Failover when 1 of 4 replicas hangs (retry + ejection vs. none) | 87.5% to 100% success, 8x fewer calls to the dead replica than retries alone ([results](docs/results/gateway-failover.md)) |
 | Per-tenant rate limits with a noisy neighbour at 150% of capacity | quiet tenant p50 2.2 s to 41 ms; cache hits free against token budgets (4.4x more answers at 70% repeats) ([results](docs/results/gateway-tenants.md)) |
 | Posterior model cascade (small model first, escalate when unsure) | 42% of large-model cost at full quality, median latency 3.4x lower; at a 2x price gap 30% fewer wasted small calls than an always-try cascade ([results](docs/results/model-cascade.md)) |
+| Early-commit streaming through the cascade | streamed TTFT p50 251 ms to 23 ms vs judging the whole small reply, same cost, 99.9% quality ([results](docs/results/cascade-streaming.md)) |
 | Gateway response cache shared with a one-off-prompt flood | fair-share eviction lifts quiet tenants' hits 54% to 80%; per-tenant isolation costs 12-14 pts ([results](docs/results/gateway-cache-share.md)) |
 
 Simulated numbers come from an analytical cost model of a 7B model on one
@@ -164,7 +165,10 @@ Model cascade: `--cascade-small URL` puts a cheap model in front of
 its mean token logprob is confident, otherwise the request escalates; a Beta
 posterior per `X-PosteriorCache-Category` learns where the small attempt is
 worth its price, so hopeless categories go straight to the large model
-([results](docs/results/model-cascade.md)).
+([results](docs/results/model-cascade.md)). Add `--cascade-stream-commit 16`
+so streamed requests relay the small model live once its first 16 tokens look
+confident instead of waiting for the whole reply
+([results](docs/results/cascade-streaming.md)).
 
 Docker: `docker build -t posteriorcache . && docker run -p 8080:8080 -e POSTERIORCACHE_UPSTREAM=http://host:8000/v1 posteriorcache`
 

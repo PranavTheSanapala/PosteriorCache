@@ -197,3 +197,9 @@ Ideas brief from Kalyan, Dec 14, 2026; sources above checked the same day.
 - FrugalGPT ([arXiv 2305.05176](https://arxiv.org/abs/2305.05176)) chains cheaper to stronger LLMs and stops when a learned scorer trusts the answer; RouteLLM ([arXiv 2406.18665](https://arxiv.org/abs/2406.18665)) instead routes each query to one model up front using preference data.
 - Our take sits between them: a per-category Beta posterior over "the small answer is accepted" (mean token logprob as the verifier), and the small model is tried only when a Thompson sample beats the price ratio, i.e. when c_s + (1-p) c_l < c_l.
 - Result ([model-cascade.md](results/model-cascade.md)): same cost as an always-try cascade at a 10x price gap, but at a 2x gap 30% fewer small attempts, 82% to 74% cost and 10% lower p99.
+
+## Streaming cascades: deciding on a prefix (2026-12-18)
+
+- Gupta et al., "Language Model Cascades: Token-Level Uncertainty and Beyond" ([ICLR 2024](https://www.iclr.cc/virtual/2024/poster/18893)): sequence-level deferral should aggregate token uncertainties with care (quantiles beat a plain mean), and length biases naive averages.
+- "Learning to Partially Defer for Sequences" ([arXiv 2502.01459](https://arxiv.org/pdf/2502.01459)) defers only part of a generated sequence to the expert model, which supports deciding mid-generation rather than after the full reply.
+- Our use: commit to the small stream after N tokens whose mean logprob clears the bar, else abort and stream the large model. Result ([cascade-streaming.md](results/cascade-streaming.md)): N=8 gives TTFT p50 23 ms vs 251 ms buffered at the same cost and 99.9% quality. Next idea: a quantile/min aggregate over the prefix instead of the mean.
