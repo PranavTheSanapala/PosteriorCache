@@ -207,3 +207,7 @@ Ideas brief from Kalyan, Dec 14, 2026; sources above checked the same day.
 ## Hedged requests (2026-12-18)
 - Dean and Barroso, "The Tail at Scale" (CACM 2013, https://research.google/pubs/the-tail-at-scale/): send a second copy after the request has been outstanding longer than the 95th percentile; in their BigTable example this cut p99.9 latency from 1,800 ms to 74 ms for about 2% more requests.
 - Envoy ships the same idea as a route `hedge_policy` (hedge on per-try timeout, https://www.envoyproxy.io/docs/envoy/latest/api-v3/config/route/v3/route_components.proto). We add a hedge budget and a size-normalized delay because LLM latency scales with `max_tokens`, so one fixed delay over mixed lengths only ever hedges long generations (docs/results/gateway-hedging.md).
+
+## Cost-aware SLO routing (2026-12-18)
+- Angelopoulos and Bates, "A Gentle Introduction to Conformal Prediction" ([arXiv 2107.07511](https://arxiv.org/abs/2107.07511)): scale a point prediction by an empirical quantile of held-out residual ratios to get a bound with roughly the target coverage. We use it per replica as the latency margin instead of a hand-tuned headroom.
+- Our use: route each call to the cheapest replica whose bound meets its deadline. Result ([cost-routing.md](results/cost-routing.md)): 25-50% cheaper than least-loaded at a loose deadline; no gain at a tight one, because filling cheap batches slows their in-flight calls, which per-request prediction ignores.

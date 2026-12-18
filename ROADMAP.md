@@ -73,6 +73,8 @@ See [docs/research-notes.md](docs/research-notes.md) for the ideas behind these.
 - [x] Model cascade routing: small model first, posterior per category decides when to skip straight to the large model ([results](docs/results/model-cascade.md))
 - [x] Early-commit streaming for the cascade: relay the small stream once its first N tokens look confident, cut it off otherwise ([results](docs/results/cascade-streaming.md))
 - [x] Hedged requests: copy a slow call to a second replica after a per-token latency quantile, first answer wins, with a hedge budget ([results](docs/results/gateway-hedging.md))
+- [x] Cost-aware SLO routing over a mixed fleet: cheapest replica whose learned latency bound meets the deadline (`--route cost_slo`) ([results](docs/results/cost-routing.md))
+- [ ] Charge the batch slowdown a new call imposes on in-flight calls when routing near capacity
 - [x] Quickstart: `posteriorcache-demo` guided workload and a docker-compose stack with Prometheus ([guide](docs/quickstart.md))
 
 ## Phase 5 (week 4): Real-world grounding and release
