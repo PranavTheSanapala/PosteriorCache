@@ -181,3 +181,40 @@ def test_per_request_single_category_matches_batch_wide():
 def test_per_request_rejects_bad_params():
     with pytest.raises(ValueError):
         PerRequestSpeculation(max_iters=0)
+    with pytest.raises(ValueError):
+        PerRequestSpeculation(max_slowdown=-0.1)
+
+
+def _tpot(spec, cm, bs, kv, batch, ks, alpha):
+    t = spec.step_time_ks(cm, bs, kv, ks)
+    return {r.category: t / expected_tokens(alpha[r.category], k) for r, k in zip(batch, ks)}
+
+
+def test_fairness_cap_bounds_every_category_slowdown():
+    cm = CostModel()
+    alpha = {"code": 0.9, "chat": 0.65, "creative": 0.3}
+    batch = [_R("code")] * 40 + [_R("chat")] * 40 + [_R("creative")] * 40
+    bs, kv = 120, 120 * 800
+    wide = AdaptiveSpeculation(alpha_by_category=alpha, policy="oracle")
+    k = wide.choose_k(cm, bs, kv, batch)
+    base = _tpot(wide, cm, bs, kv, batch, [k] * bs, alpha)
+
+    free = PerRequestSpeculation(alpha_by_category=alpha, policy="oracle")
+    free_ks = free.choose_ks(cm, bs, kv, batch)
+    assert _tpot(free, cm, bs, kv, batch, free_ks, alpha)["creative"] > 1.1 * base["creative"]
+
+    for slack in (0.0, 0.05, 0.2):
+        fair = PerRequestSpeculation(alpha_by_category=alpha, policy="oracle", max_slowdown=slack)
+        ks = fair.choose_ks(cm, bs, kv, batch)
+        got = _tpot(fair, cm, bs, kv, batch, ks, alpha)
+        for c in alpha:
+            assert got[c] <= (1 + slack) * base[c] * (1 + 1e-9)
+
+
+def test_fairness_cap_large_slack_matches_unconstrained():
+    cm = CostModel()
+    alpha = {"code": 0.9, "creative": 0.2}
+    batch = [_R("code")] * 32 + [_R("creative")] * 32
+    free = PerRequestSpeculation(alpha_by_category=alpha, policy="oracle")
+    loose = PerRequestSpeculation(alpha_by_category=alpha, policy="oracle", max_slowdown=10.0)
+    assert loose.choose_ks(cm, 64, 64000, batch) == free.choose_ks(cm, 64, 64000, batch)

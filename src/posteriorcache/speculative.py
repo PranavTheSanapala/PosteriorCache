@@ -240,9 +240,19 @@ class PerRequestSpeculation(AdaptiveSpeculation):
     reset to the achieved rate, which converges in a few rounds. The best cap
     wins. Requests of the same category share a decision, so the cost is
     ``O(max_draft * categories * max_draft)`` per iteration.
+
+    ``max_slowdown`` adds a fairness constraint. Throughput-optimal plans can
+    starve low-acceptance rows (k=0 while the round gets longer for everyone
+    else's drafts). With ``max_slowdown=s`` a plan is only allowed if every
+    category's expected time per token is at most ``(1 + s)`` times what it
+    gets under the best batch-wide ``k``; plans that break it are repaired by
+    raising the starved categories' ``k`` (more tokens per longer round), and
+    the batch-wide plan itself is always a feasible fallback.
     """
 
     max_iters: int = 8
+    max_slowdown: float | None = None
+    fairness_repairs: int = field(default=0, init=False, compare=False)
     k_hist_by_category: dict[str, dict[int, int]] = field(
         init=False, repr=False, compare=False
     )
@@ -251,6 +261,8 @@ class PerRequestSpeculation(AdaptiveSpeculation):
         super().__post_init__()
         if self.max_iters < 1:
             raise ValueError("max_iters must be >= 1")
+        if self.max_slowdown is not None and self.max_slowdown < 0:
+            raise ValueError("max_slowdown must be >= 0")
         self.k_hist_by_category = {}
 
     def choose_k(
@@ -269,13 +281,20 @@ class PerRequestSpeculation(AdaptiveSpeculation):
         target = cost.decode_step_time(batch_size, kv_tokens)
         pad = max(0, batch_size - sum(mix.values()))
         c_verify = cost.prefill_s_per_token
-        best: dict[str, int] = {c: 0 for c in mix}
-        best_rate = sum(mix.values()) / target
+
+        def round_time(plan: dict[str, int]) -> float:
+            cap = max(plan.values())
+            verify = c_verify * (pad * cap + sum(n * plan[c] for c, n in mix.items()))
+            return cap * self.draft_cost_ratio * target + target + verify
+
+        def rate_of(plan: dict[str, int]) -> float:
+            tokens = sum(n * expected_tokens(alphas[c], plan[c]) for c, n in mix.items())
+            return tokens / round_time(plan)
+
+        candidates: list[dict[str, int]] = []
         for cap in range(1, self.max_draft + 1):
-            fixed = cap * self.draft_cost_ratio * target + target + c_verify * pad * cap
-            lam = best_rate
+            lam = sum(mix.values()) / target
             plan: dict[str, int] = {}
-            rate = 0.0
             for _ in range(self.max_iters):
                 plan = {
                     c: max(
@@ -284,17 +303,56 @@ class PerRequestSpeculation(AdaptiveSpeculation):
                     )
                     for c in mix
                 }
-                tokens = sum(n * expected_tokens(alphas[c], plan[c]) for c, n in mix.items())
-                time = fixed + c_verify * sum(n * plan[c] for c, n in mix.items())
-                rate = tokens / time
+                rate = rate_of(plan)
                 if abs(rate - lam) <= 1e-9 * max(rate, 1.0):
                     break
                 lam = rate
-            if max(plan.values()) < cap:
-                continue  # this cap pays for draft depth nobody uses
-            if rate > best_rate:
-                best, best_rate = plan, rate
-        return best, best_rate
+            if max(plan.values()) == cap:  # else this cap pays for depth nobody uses
+                candidates.append(plan)
+
+        uniform = [{c: k for c in mix} for k in range(self.max_draft + 1)]
+        if self.max_slowdown is None:
+            best = max([uniform[0], *candidates], key=rate_of)
+            return best, rate_of(best)
+
+        # Fairness: compare every category's time/token with the batch-wide plan.
+        base = max(uniform, key=rate_of)
+        base_time = round_time(base)
+        limit = {
+            c: (1.0 + self.max_slowdown) * base_time / expected_tokens(alphas[c], base[c])
+            for c in mix
+        }
+
+        def violators(plan: dict[str, int]) -> list[str]:
+            t = round_time(plan)
+            return [
+                c
+                for c in mix
+                if t / expected_tokens(alphas[c], plan[c]) > limit[c] * (1 + 1e-12)
+            ]
+
+        feasible = [base]
+        for plan in candidates:
+            bad = violators(plan)
+            if bad:
+                plan = dict(plan)
+                cap = max(plan.values())
+                for _ in range(len(mix)):
+                    for c in bad:
+                        plan[c] = min(
+                            range(cap + 1),
+                            key=lambda k, c=c: round_time({**plan, c: k})
+                            / expected_tokens(alphas[c], k),
+                        )
+                    bad = violators(plan)
+                    if not bad:
+                        break
+                if bad:
+                    continue
+                self.fairness_repairs += 1
+            feasible.append(plan)
+        best = max(feasible, key=rate_of)
+        return best, rate_of(best)
 
     def choose_ks(
         self, cost: CostModel, batch_size: int, kv_tokens: int, batch: Sequence[_HasCategory]
