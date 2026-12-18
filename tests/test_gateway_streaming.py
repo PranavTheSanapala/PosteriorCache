@@ -49,6 +49,26 @@ def test_response_replays_as_chunks_and_rebuilds():
     assert acc.response() == RESPONSE
 
 
+def test_logprobs_spread_over_chunks_and_rebuild():
+    tokens = [{"token": f"t{i}", "logprob": -0.1 * i} for i in range(7)]
+    resp = {**RESPONSE, "choices": [{**RESPONSE["choices"][0], "logprobs": {"content": tokens}}]}
+    chunks = list(response_to_chunks(resp))
+    per_chunk = [
+        len(((c.get("choices") or [{}])[0].get("logprobs") or {}).get("content") or [])
+        for c in chunks
+    ]
+    assert sum(per_chunk) == 7 and per_chunk[0] == 0
+    acc = StreamAccumulator()
+    for c in chunks:
+        acc.add(c)
+    assert acc.response()["choices"][0]["logprobs"]["content"] == tokens
+    # No logprobs in, none out.
+    acc = StreamAccumulator()
+    for c in response_to_chunks(RESPONSE):
+        acc.add(c)
+    assert "logprobs" not in acc.response()["choices"][0]
+
+
 def test_accumulator_is_incomplete_without_finish_reason():
     acc = StreamAccumulator()
     acc.add({"id": "x", "choices": [{"index": 0, "delta": {"content": "par"}}]})

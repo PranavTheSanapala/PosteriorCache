@@ -62,12 +62,22 @@ def _chunk(response: ChatResponse, delta: dict, finish: str | None = None) -> Ch
 def response_to_chunks(response: ChatResponse) -> Iterator[Chunk]:
     """Turn a complete (single-choice) response into the chunks a server
     would have streamed: a role chunk, content pieces, a finish chunk and a
-    final usage chunk when the response has usage."""
+    final usage chunk when the response has usage.
+
+    Token logprobs, when the response has them, are spread over the content
+    chunks in order (``choices[0].logprobs.content`` on each chunk, as OpenAI
+    streams them), so a consumer can judge confidence before the end."""
     choice = (response.get("choices") or [{}])[0]
     message = choice.get("message", {})
     yield _chunk(response, {"role": message.get("role", "assistant"), "content": ""})
-    for piece in split_text(message.get("content") or ""):
-        yield _chunk(response, {"content": piece})
+    pieces = split_text(message.get("content") or "")
+    tokens = list((choice.get("logprobs") or {}).get("content") or [])
+    for i, piece in enumerate(pieces):
+        chunk = _chunk(response, {"content": piece})
+        if tokens:
+            lo, hi = len(tokens) * i // len(pieces), len(tokens) * (i + 1) // len(pieces)
+            chunk["choices"][0]["logprobs"] = {"content": tokens[lo:hi]}
+        yield chunk
     yield _chunk(response, {}, choice.get("finish_reason") or "stop")
     if "usage" in response:
         yield {**_chunk(response, {}), "choices": [], "usage": response["usage"]}
@@ -82,6 +92,7 @@ class StreamAccumulator:
         self.parts: list[str] = []
         self.finish_reason: str | None = None
         self.usage: dict | None = None
+        self.logprobs: list[dict] = []
         self.chunks = 0
 
     def add(self, chunk: Chunk) -> None:
@@ -96,6 +107,7 @@ class StreamAccumulator:
             self.role = delta.get("role") or self.role
             if delta.get("content"):
                 self.parts.append(delta["content"])
+            self.logprobs.extend((choice.get("logprobs") or {}).get("content") or [])
             self.finish_reason = choice.get("finish_reason") or self.finish_reason
 
     @property
@@ -117,6 +129,8 @@ class StreamAccumulator:
                 }
             ],
         }
+        if self.logprobs:
+            out["choices"][0]["logprobs"] = {"content": list(self.logprobs)}
         if self.usage is not None:
             out["usage"] = self.usage
         return out
