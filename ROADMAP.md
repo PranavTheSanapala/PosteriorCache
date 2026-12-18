@@ -70,6 +70,7 @@ See [docs/research-notes.md](docs/research-notes.md) for the ideas behind these.
 - [x] Per-tenant cache isolation (`--cache-scope tenant`) and fair-share eviction by owner ([results](docs/results/gateway-cache-share.md))
 - [x] Warm restarts: cache snapshot at shutdown / periodically, restored with learned priors at startup ([results](docs/results/gateway-restart.md))
 - [x] Per-request cache control (`Cache-Control` no-cache / no-store / max-age, `X-PosteriorCache-TTL`, `Age` header) ([results](docs/results/cache-freshness.md))
+- [x] Model cascade routing: small model first, posterior per category decides when to skip straight to the large model ([results](docs/results/model-cascade.md))
 - [x] Quickstart: `posteriorcache-demo` guided workload and a docker-compose stack with Prometheus ([guide](docs/quickstart.md))
 
 ## Phase 5 (week 4): Real-world grounding and release

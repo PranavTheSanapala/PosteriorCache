@@ -191,3 +191,9 @@ Ideas brief from Kalyan, Dec 14, 2026; sources above checked the same day.
 - SpecServe/AdaSpec ([arXiv 2503.05096](https://arxiv.org/abs/2503.05096)) picks a draft length per request inside a batch to meet TPOT SLOs; CORE-DRAFT ([arXiv 2612.06332](https://arxiv.org/abs/2612.06332)) frames it as cost-reward routing, and Cadence ([arXiv 2612.04294](https://arxiv.org/abs/2612.04294)) points out that one request's long draft is an externality on the rest of the batch.
 - Our model: draft depth = max k_i, verify cost = sum k_i; the batch tokens/s ratio is solved per depth cap with Dinkelbach iteration (separable per category).
 - Result ([per-request-speculation.md](results/per-request-speculation.md)): -14% median TPOT under load, but creative rows +35% and E2E p99 a little worse, which is exactly the externality trade-off.
+
+## Model cascades (2026-12-18)
+
+- FrugalGPT ([arXiv 2305.05176](https://arxiv.org/abs/2305.05176)) chains cheaper to stronger LLMs and stops when a learned scorer trusts the answer; RouteLLM ([arXiv 2406.18665](https://arxiv.org/abs/2406.18665)) instead routes each query to one model up front using preference data.
+- Our take sits between them: a per-category Beta posterior over "the small answer is accepted" (mean token logprob as the verifier), and the small model is tried only when a Thompson sample beats the price ratio, i.e. when c_s + (1-p) c_l < c_l.
+- Result ([model-cascade.md](results/model-cascade.md)): same cost as an always-try cascade at a 10x price gap, but at a 2x gap 30% fewer small attempts, 82% to 74% cost and 10% lower p99.
