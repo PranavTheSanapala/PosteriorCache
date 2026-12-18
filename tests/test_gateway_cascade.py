@@ -263,6 +263,9 @@ def test_cli_early_commit_streams_through_gateway():
     app = build_app(build_parser().parse_args([
         "--cascade-small", "mock", "--mock-time-scale", "0",
         "--mock-small-quality", "1.0", "--cascade-stream-commit", "2",
+        # Always try the small model: the default posterior policy draws from an
+        # unseeded Beta(1, 1) and skips it ~10% of the time on a first request.
+        "--cascade-policy", "cascade",
     ]))
     client = TestClient(app)
     r = client.post("/v1/chat/completions", json={**body("hi"), "max_tokens": 16, "stream": True})
