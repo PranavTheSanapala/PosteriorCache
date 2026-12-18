@@ -92,6 +92,13 @@ def build_parser() -> argparse.ArgumentParser:
         help="mean token logprob below which a small reply is escalated",
     )
     p.add_argument(
+        "--cascade-stream-commit",
+        type=int,
+        default=0,
+        help="for streamed requests, relay the small model live once this many confident "
+        "tokens are seen (0 = wait for and judge the whole small reply)",
+    )
+    p.add_argument(
         "--mock-small-quality",
         type=float,
         default=0.7,
@@ -242,6 +249,7 @@ def build_app(args: argparse.Namespace):
             cost_ratio=args.cascade_cost_ratio,
             policy=args.cascade_policy,
             min_logprob=args.cascade_min_logprob,
+            stream_commit_tokens=args.cascade_stream_commit,
             seed=None,
         )
     cache = ResponseCache(

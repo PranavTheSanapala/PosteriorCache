@@ -133,6 +133,8 @@ def test_stream_replays_accepted_small_reply_or_relays_large():
     chunks = asyncio.run(collect(c, body("q")))
     assert chunks and small.calls == 1 and large.calls == 1
     assert c.counts["escalated"] == 1
+    # Streamed large replies are billed too (from the final usage chunk).
+    assert c.large_tokens == chunks[-1]["usage"]["total_tokens"]
 
 
 def _stream(c, b, category="default"):
@@ -255,3 +257,16 @@ def test_cli_builds_mock_cascade():
     st = client.get("/stats").json()["cascade"]
     assert st["requests"] == 1 and st["cost_ratio"] == 0.2
     assert "cascade" not in TestClient(build_app(build_parser().parse_args([]))).get("/stats").json()
+
+
+def test_cli_early_commit_streams_through_gateway():
+    app = build_app(build_parser().parse_args([
+        "--cascade-small", "mock", "--mock-time-scale", "0",
+        "--mock-small-quality", "1.0", "--cascade-stream-commit", "2",
+    ]))
+    client = TestClient(app)
+    r = client.post("/v1/chat/completions", json={**body("hi"), "max_tokens": 16, "stream": True})
+    assert r.status_code == 200 and '"content":" reply"' in r.text and r.text.rstrip().endswith("[DONE]")
+    st = client.get("/stats").json()["cascade"]
+    assert st["stream_commit_tokens"] == 2 and st["stream_committed"] == 1
+    assert 'posteriorcache_cascade_stream_total{outcome="committed"} 1' in client.get("/metrics").text

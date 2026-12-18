@@ -224,7 +224,7 @@ class CascadeBackend:
 
         self.counts["requests"] += 1
         if not self._cascaded(body):
-            async for chunk in self._pick_direct(body).stream(body):
+            async for chunk in self._relay(self._pick_direct(body), body):
                 yield chunk
             return
         category = current_category.get()
@@ -245,8 +245,28 @@ class CascadeBackend:
                     return
         else:
             self.counts["direct_large"] += 1
-        async for chunk in self.large.stream(self._with_model(body, self.large_model)):
+        async for chunk in self._relay(self.large, self._with_model(body, self.large_model)):
             yield chunk
+
+    async def _relay(self, backend: Backend, body: ChatRequest) -> AsyncIterator[dict]:
+        """Relay a backend stream, billing its tokens to the right tier."""
+        usage: dict = {}
+        generated = 0
+        try:
+            async for chunk in backend.stream(body):
+                usage = chunk.get("usage") or usage
+                generated += sum(
+                    1 for c in chunk.get("choices") or [] if (c.get("delta") or {}).get("content")
+                )
+                yield chunk
+        finally:
+            tokens = int(usage.get("total_tokens") or 0) or (
+                approx_tokens(prompt_text(body)) + generated
+            )
+            if backend is self.large:
+                self.large_tokens += tokens
+            else:
+                self.small_tokens += tokens
 
     def _prefix_ok(self, logprobs: list[dict]) -> bool:
         values = [t["logprob"] for t in logprobs if isinstance(t, dict) and "logprob" in t]
