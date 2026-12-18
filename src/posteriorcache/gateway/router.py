@@ -28,16 +28,23 @@ failed before its first chunk, because the client has seen nothing yet.
 Client errors (other 4xx) are neither retried nor counted against a replica.
 If every replica is ejected the router fails open and still tries them, since
 an attempt beats a certain error.
+
+Hedging (optional, ``hedge=HedgePolicy(...)``): a non-streamed call still
+running after the policy's quantile delay gets a copy on another replica, and
+the first answer wins; the loser is cancelled. Streams are not hedged, since
+a duplicate stream would cost a whole second generation. See ``hedging.py``.
 """
 
 from __future__ import annotations
 
+import asyncio
 import time
 from collections import OrderedDict
 from collections.abc import AsyncIterator, Sequence
 from typing import Any
 
 from .backends import Backend, ChatRequest, ChatResponse, prefix_blocks, prompt_text
+from .hedging import HedgePolicy
 
 POLICIES = ("round_robin", "least_loaded", "cache_aware")
 
@@ -92,6 +99,7 @@ class ReplicaRouter:
         eject_s: float = 10.0,
         max_attempts: int = 2,
         clock=time.monotonic,
+        hedge: HedgePolicy | None = None,
     ):
         if not backends:
             raise ValueError("ReplicaRouter needs at least one backend")
@@ -109,6 +117,7 @@ class ReplicaRouter:
         self.eject_s = eject_s
         self.max_attempts = max_attempts
         self.clock = clock
+        self.hedge = hedge
         self._rr = 0
         self.affinity_routes = 0
         self.balanced_routes = 0
@@ -201,7 +210,69 @@ class ReplicaRouter:
         self.retries += 1
         return False
 
+    async def _attempt(self, i: int, body: ChatRequest) -> ChatResponse:
+        try:
+            return await self.backends[i].complete(body)
+        finally:
+            self.replicas[i].in_flight -= 1
+
+    async def _complete_hedged(self, body: ChatRequest, hedge: HedgePolicy) -> ChatResponse:
+        loop = asyncio.get_running_loop()
+        size = int(body.get("max_tokens") or 32)
+        hedge.requests += 1
+        tried: set[int] = set()
+        running: dict[asyncio.Task, tuple[int, float, bool]] = {}
+
+        def launch(is_hedge: bool) -> None:
+            i = self._start(body, tried)
+            tried.add(i)
+            running[asyncio.create_task(self._attempt(i, body))] = (i, loop.time(), is_hedge)
+
+        launch(False)
+        t0 = loop.time()
+        delay = hedge.delay(size)
+        hedge_pending = delay is not None
+        try:
+            while True:
+                timeout = None
+                if hedge_pending:
+                    timeout = max(0.0, t0 + delay - loop.time())
+                done, _ = await asyncio.wait(
+                    running, timeout=timeout, return_when=asyncio.FIRST_COMPLETED
+                )
+                if not done:  # the hedge delay passed with no answer
+                    hedge_pending = False
+                    if len(tried) < len(self.replicas) and hedge.allow():
+                        launch(True)
+                    continue
+                for task in done:
+                    i, started, is_hedge = running.pop(task)
+                    exc = task.exception()
+                    if exc is None:
+                        self.record_success(i)
+                        hedge.observe(loop.time() - started, size)
+                        if is_hedge:
+                            hedge.hedge_wins += 1
+                        return task.result()
+                    if not is_replica_fault(exc):
+                        raise exc
+                    self.record_failure(i)
+                    if not running:  # nothing left in the race: retry or fail
+                        if self._give_up(tried):
+                            raise exc
+                        launch(False)
+                        hedge_pending = False
+        finally:
+            now = loop.time()
+            for task, (_, started, _) in running.items():
+                task.cancel()
+                hedge.observe(now - started, size)  # a lower bound on its latency
+            if running:
+                await asyncio.gather(*running, return_exceptions=True)
+
     async def complete(self, body: ChatRequest) -> ChatResponse:
+        if self.hedge is not None and len(self.backends) > 1:
+            return await self._complete_hedged(body, self.hedge)
         tried: set[int] = set()
         while True:
             i = self._start(body, tried)
@@ -251,6 +322,7 @@ class ReplicaRouter:
             "balanced_routes": self.balanced_routes,
             "retries": self.retries,
             "failed_requests": self.failed_requests,
+            "hedging": self.hedge.stats() if self.hedge is not None else None,
             "replicas": [
                 {
                     "requests": r.requests,

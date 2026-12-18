@@ -10,6 +10,7 @@ from .app import create_app
 from .backends import MockBackend, OpenAICompatibleBackend
 from .cascade import CASCADE_POLICIES, CascadeBackend
 from .response_cache import ResponseCache
+from .hedging import HedgePolicy
 from .router import POLICIES, ReplicaRouter
 from .scheduler import DeadlineScheduler
 from .semantic import SemanticCache
@@ -61,6 +62,19 @@ def build_parser() -> argparse.ArgumentParser:
         type=int,
         default=2,
         help="with several upstreams: tries per request, retries going to another replica",
+    )
+    p.add_argument(
+        "--hedge-quantile",
+        type=float,
+        default=0.0,
+        help="with several upstreams: hedge a call still running after this latency "
+        "quantile (e.g. 0.95) on a second replica; 0 turns hedging off",
+    )
+    p.add_argument(
+        "--hedge-budget",
+        type=float,
+        default=0.05,
+        help="with hedging: most extra backend calls, as a fraction of requests",
     )
     p.add_argument(
         "--mock-replicas",
@@ -226,6 +240,11 @@ def build_app(args: argparse.Namespace):
             fail_threshold=args.fail_threshold,
             eject_s=args.eject_seconds,
             max_attempts=args.max_attempts,
+            hedge=(
+                HedgePolicy(quantile=args.hedge_quantile, budget=args.hedge_budget)
+                if args.hedge_quantile > 0
+                else None
+            ),
         )
     )
     if args.cascade_small:

@@ -631,6 +631,15 @@ def render_prometheus(
             "# TYPE posteriorcache_router_failed_total counter",
             f"posteriorcache_router_failed_total {rs['failed_requests']}",
         ]
+        if rs.get("hedging"):
+            hs = rs["hedging"]
+            lines += [
+                "# HELP posteriorcache_hedges_total Hedged copies of slow calls, by outcome.",
+                "# TYPE posteriorcache_hedges_total counter",
+                f'posteriorcache_hedges_total{{outcome="won"}} {hs["hedge_wins"]}',
+                f'posteriorcache_hedges_total{{outcome="lost"}} {hs["hedges"] - hs["hedge_wins"]}',
+                f'posteriorcache_hedges_total{{outcome="over_budget"}} {hs["denied"]}',
+            ]
     if tenants is not None:
         rows = tenants.stats()
         lines += [
