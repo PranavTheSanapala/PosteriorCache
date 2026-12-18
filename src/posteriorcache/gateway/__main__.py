@@ -77,6 +77,17 @@ def build_parser() -> argparse.ArgumentParser:
         help="with hedging: most extra backend calls, as a fraction of requests",
     )
     p.add_argument(
+        "--replica-prices",
+        help="with several upstreams: comma-separated price per output token of each "
+        "replica (e.g. 3,1,1); --route cost_slo sends each request to the cheapest "
+        "replica predicted to meet its deadline (header or --slo-ms)",
+    )
+    p.add_argument(
+        "--mock-replica-scales",
+        help="with --mock-replicas: comma-separated slowdown factor per mock replica "
+        "(e.g. 1,3,3), to model a mixed fleet",
+    )
+    p.add_argument(
         "--mock-replicas",
         type=int,
         default=1,
@@ -218,14 +229,27 @@ def _api_keys(value: str | dict) -> dict:
     return {key.strip(): tenant.strip() for key, tenant in pairs}
 
 
+def _floats(value, n: int, flag: str) -> list[float] | None:
+    """Parse a comma-separated list of ``n`` floats (None when unset)."""
+    if value is None:
+        return None
+    items = value if isinstance(value, list) else str(value).split(",")
+    out = [float(x) for x in items if str(x).strip()]
+    if len(out) != n:
+        raise SystemExit(f"{flag} needs {n} values, got {len(out)}")
+    return out
+
+
 def build_app(args: argparse.Namespace):
     if args.upstream == "mock":
+        n = max(1, args.mock_replicas)
+        scales = _floats(args.mock_replica_scales, n, "--mock-replica-scales") or [1.0] * n
         backends = [
             MockBackend(
-                time_scale=args.mock_time_scale,
+                time_scale=args.mock_time_scale * scale,
                 prefix_cache_blocks=10_000 if args.mock_replicas > 1 else 0,
             )
-            for _ in range(max(1, args.mock_replicas))
+            for scale in scales
         ]
     else:
         key = os.environ.get("POSTERIORCACHE_API_KEY")
@@ -245,6 +269,8 @@ def build_app(args: argparse.Namespace):
                 if args.hedge_quantile > 0
                 else None
             ),
+            prices=_floats(args.replica_prices, len(backends), "--replica-prices"),
+            slo_s=args.slo_ms / 1000 if args.slo_ms is not None else None,
         )
     )
     if args.cascade_small:

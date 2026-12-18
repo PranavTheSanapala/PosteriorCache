@@ -17,6 +17,13 @@ Policies:
   replica with the smallest cached tree), which spreads new prefixes over the
   fleet and keeps one hot prefix from piling onto a single replica.
 
+* ``cost_slo``: heterogeneous fleets. Each replica has a price per output
+  token (``prices``); the request goes to the cheapest replica whose learned
+  latency model predicts it finishes before the request's deadline (from
+  :data:`~.costroute.current_deadline`, else ``slo_s`` from now), and to the
+  fastest predicted replica when none can. With no deadline and no ``slo_s``
+  it is plain cheapest-first. See ``costroute.py``.
+
 Health and failover (passive health checks, Envoy "outlier detection" style):
 a replica that fails ``fail_threshold`` calls in a row (connection error,
 timeout, 5xx or 429) is ejected for ``eject_s`` seconds and gets no traffic.
@@ -44,9 +51,10 @@ from collections.abc import AsyncIterator, Sequence
 from typing import Any
 
 from .backends import Backend, ChatRequest, ChatResponse, prefix_blocks, prompt_text
+from .costroute import LatencyModel, current_deadline
 from .hedging import HedgePolicy
 
-POLICIES = ("round_robin", "least_loaded", "cache_aware")
+POLICIES = ("round_robin", "least_loaded", "cache_aware", "cost_slo")
 
 
 class _ReplicaState:
@@ -100,6 +108,9 @@ class ReplicaRouter:
         max_attempts: int = 2,
         clock=time.monotonic,
         hedge: HedgePolicy | None = None,
+        prices: Sequence[float] | None = None,
+        slo_s: float | None = None,
+        latency_decay: float = 0.98,
     ):
         if not backends:
             raise ValueError("ReplicaRouter needs at least one backend")
@@ -107,7 +118,12 @@ class ReplicaRouter:
             raise ValueError(f"unknown routing policy {policy!r}; pick one of {POLICIES}")
         if fail_threshold < 1 or max_attempts < 1:
             raise ValueError("fail_threshold and max_attempts must be at least 1")
+        if prices is not None and len(prices) != len(backends):
+            raise ValueError("prices needs one entry per backend")
         self.backends = list(backends)
+        self.prices = [float(p) for p in prices] if prices is not None else [1.0] * len(backends)
+        self.slo_s = slo_s
+        self.latency = [LatencyModel(decay=latency_decay) for _ in self.backends]
         self.policy = policy
         self.cache_threshold = cache_threshold
         self.balance_abs = balance_abs
@@ -123,6 +139,9 @@ class ReplicaRouter:
         self.balanced_routes = 0
         self.retries = 0
         self.failed_requests = 0
+        self.slo_routes = 0
+        self.fallback_routes = 0
+        self.cost = 0.0  # sum of price x completion tokens over answered calls
 
     def healthy(self, i: int) -> bool:
         return self.replicas[i].ejected_until <= self.clock()
@@ -178,6 +197,8 @@ class ReplicaRouter:
                     return i, []
         if self.policy == "least_loaded":
             return self._least_loaded(candidates), []
+        if self.policy == "cost_slo":
+            return self._cheapest_in_time(body, candidates), []
         blocks = prefix_blocks(prompt_text(body))
         if blocks and not self._imbalanced(candidates):
             matches = {i: self.replicas[i].match(blocks) for i in candidates}
@@ -192,6 +213,32 @@ class ReplicaRouter:
                 return i, blocks
         self.balanced_routes += 1
         return self._least_loaded(candidates, by_cache=True), blocks
+
+    def _cheapest_in_time(self, body: ChatRequest, candidates: list[int]) -> int:
+        size = int(body.get("max_tokens") or 32)
+        deadline = current_deadline.get()
+        budget = deadline - self.clock() if deadline is not None else self.slo_s
+        preds = {
+            i: self.latency[i].predict(size, self.replicas[i].in_flight) for i in candidates
+        }
+        feasible = [
+            i for i in candidates if budget is None or preds[i] is None or preds[i] <= budget
+        ]
+        if feasible:
+            self.slo_routes += 1
+            return min(
+                feasible,
+                key=lambda i: (self.prices[i], preds[i] or 0.0, self.replicas[i].in_flight, i),
+            )
+        self.fallback_routes += 1
+        return min(candidates, key=lambda i: (preds[i], self.prices[i], i))
+
+    def _observe(self, i: int, started: float, load: int, body: ChatRequest, resp: Any) -> None:
+        """Feed a finished call to replica ``i``'s latency model and bill it."""
+        self.latency[i].observe(self.clock() - started, int(body.get("max_tokens") or 32), load)
+        usage = resp.get("usage") if isinstance(resp, dict) else None
+        tokens = (usage or {}).get("completion_tokens") or int(body.get("max_tokens") or 32)
+        self.cost += self.prices[i] * tokens
 
     def _start(self, body: ChatRequest, exclude: set[int] | None = None) -> int:
         i, blocks = self.choose(body, exclude or set())
@@ -222,11 +269,14 @@ class ReplicaRouter:
         hedge.requests += 1
         tried: set[int] = set()
         running: dict[asyncio.Task, tuple[int, float, bool]] = {}
+        meta: dict[asyncio.Task, tuple[float, int]] = {}
 
         def launch(is_hedge: bool) -> None:
             i = self._start(body, tried)
             tried.add(i)
-            running[asyncio.create_task(self._attempt(i, body))] = (i, loop.time(), is_hedge)
+            task = asyncio.create_task(self._attempt(i, body))
+            running[task] = (i, loop.time(), is_hedge)
+            meta[task] = (self.clock(), self.replicas[i].in_flight - 1)
 
         launch(False)
         t0 = loop.time()
@@ -250,6 +300,7 @@ class ReplicaRouter:
                     exc = task.exception()
                     if exc is None:
                         self.record_success(i)
+                        self._observe(i, *meta[task], body, task.result())
                         hedge.observe(loop.time() - started, size)
                         if is_hedge:
                             hedge.hedge_wins += 1
@@ -277,6 +328,7 @@ class ReplicaRouter:
         while True:
             i = self._start(body, tried)
             tried.add(i)
+            t0, load = self.clock(), self.replicas[i].in_flight - 1
             try:
                 resp = await self.backends[i].complete(body)
             except Exception as exc:
@@ -289,6 +341,7 @@ class ReplicaRouter:
             finally:
                 self.replicas[i].in_flight -= 1
             self.record_success(i)
+            self._observe(i, t0, load, body, resp)
             return resp
 
     async def stream(self, body: ChatRequest) -> AsyncIterator[dict[str, Any]]:
@@ -296,6 +349,7 @@ class ReplicaRouter:
         while True:
             i = self._start(body, tried)
             tried.add(i)
+            t0, load = self.clock(), self.replicas[i].in_flight - 1
             started = False
             try:
                 async for chunk in self.backends[i].stream(body):
@@ -313,6 +367,7 @@ class ReplicaRouter:
             finally:
                 self.replicas[i].in_flight -= 1
             self.record_success(i)
+            self._observe(i, t0, load, body, None)
             return
 
     def stats(self) -> dict[str, Any]:
@@ -322,6 +377,9 @@ class ReplicaRouter:
             "balanced_routes": self.balanced_routes,
             "retries": self.retries,
             "failed_requests": self.failed_requests,
+            "slo_routes": self.slo_routes,
+            "fallback_routes": self.fallback_routes,
+            "cost": round(self.cost, 6),
             "hedging": self.hedge.stats() if self.hedge is not None else None,
             "replicas": [
                 {
@@ -330,6 +388,12 @@ class ReplicaRouter:
                     "healthy": self.healthy(i),
                     "failures": r.failures,
                     "ejections": r.ejections,
+                    "price": self.prices[i],
+                    "s_per_token": (
+                        None
+                        if (coef := self.latency[i].coefficients()) is None
+                        else round(coef[0] + coef[1] * r.in_flight, 6)
+                    ),
                 }
                 for i, r in enumerate(self.replicas)
             ],

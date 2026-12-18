@@ -54,6 +54,7 @@ from fastapi.responses import JSONResponse, PlainTextResponse, Response, Streami
 
 from .backends import Backend, ChatResponse
 from .cascade import current_category
+from .costroute import current_deadline
 from .cache_control import CacheDirectives, parse_cache_control
 from .response_cache import ResponseCache, is_cacheable, request_key
 from .lint import lint_request
@@ -441,6 +442,10 @@ def create_app(
             tenants.admit(request.state.tenant)
         body = await request.json()
         current_category.set(request.headers.get(CATEGORY_HEADER, "default"))
+        raw_deadline = request.headers.get(DEADLINE_HEADER)
+        budget = float(raw_deadline) / 1000 if raw_deadline is not None else default_slo_s
+        # On time.monotonic, the replica router's default clock (cost_slo routing).
+        current_deadline.set(None if budget is None else time.monotonic() + budget)
         metrics.requests += 1
         lint_count = len(lint_request(body))
         metrics.lint_findings += lint_count
@@ -603,6 +608,11 @@ def render_prometheus(
             "# TYPE posteriorcache_routed_total counter",
             f'posteriorcache_routed_total{{route="affinity"}} {rs["affinity_routes"]}',
             f'posteriorcache_routed_total{{route="balanced"}} {rs["balanced_routes"]}',
+            f'posteriorcache_routed_total{{route="in_slo"}} {rs.get("slo_routes", 0)}',
+            f'posteriorcache_routed_total{{route="slo_fallback"}} {rs.get("fallback_routes", 0)}',
+            "# HELP posteriorcache_router_cost_total Price x completion tokens of answered calls.",
+            "# TYPE posteriorcache_router_cost_total counter",
+            f"posteriorcache_router_cost_total {rs.get('cost', 0.0)}",
             "# HELP posteriorcache_replica_requests_total Backend calls sent to each replica.",
             "# TYPE posteriorcache_replica_requests_total counter",
         ] + [
