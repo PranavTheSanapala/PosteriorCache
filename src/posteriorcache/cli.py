@@ -123,13 +123,16 @@ def run(args: argparse.Namespace) -> dict[str, Summary]:
         stats = EngineStats()
         spec: SpeculativeDecoding | None = None
         if args.spec_adaptive or args.spec_per_request:
-            spec_cls = PerRequestSpeculation if args.spec_per_request else AdaptiveSpeculation
-            spec = spec_cls(
+            kw: dict = dict(
                 alpha=args.spec_alpha,
                 draft_cost_ratio=args.spec_draft_ratio,
                 max_draft=args.spec_k or 8,
                 seed=args.seed,
             )
+            if args.spec_per_request:
+                spec = PerRequestSpeculation(max_slowdown=args.spec_max_slowdown, **kw)
+            else:
+                spec = AdaptiveSpeculation(**kw)
         elif args.spec_k:
             spec = SpeculativeDecoding(
                 k=args.spec_k,
@@ -208,6 +211,12 @@ def build_parser() -> argparse.ArgumentParser:
         "--spec-per-request",
         action="store_true",
         help="like --spec-adaptive, but give each request its own draft length",
+    )
+    p.add_argument(
+        "--spec-max-slowdown",
+        type=float,
+        default=None,
+        help="with --spec-per-request: cap any category's time/token at (1+X) x batch-wide k",
     )
     p.add_argument(
         "--spec-draft-ratio", type=float, default=0.08, help="draft step cost / target step cost"
