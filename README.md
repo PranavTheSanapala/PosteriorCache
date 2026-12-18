@@ -35,6 +35,7 @@ likely each one is to be reused, learned online per traffic category.
 | Bursts of identical streamed misses, one upstream stream fanned out | 16x fewer backend calls, p50 TTFT 5.9x lower, 3.1x req/s ([results](docs/results/gateway-fanout.md)) |
 | Cache-aware routing over 4 replicas vs. round robin | prefill tokens halved, p50 TTFT 36% lower, 35% more req/s ([results](docs/results/gateway-routing.md)) |
 | Failover when 1 of 4 replicas hangs (retry + ejection vs. none) | 87.5% to 100% success, 8x fewer calls to the dead replica than retries alone ([results](docs/results/gateway-failover.md)) |
+| Hedged requests with 3% straggling calls (p95, per-token delay) | p99 slowdown 10x to 2.6x for 3.4% extra backend calls ([results](docs/results/gateway-hedging.md)) |
 | Per-tenant rate limits with a noisy neighbour at 150% of capacity | quiet tenant p50 2.2 s to 41 ms; cache hits free against token budgets (4.4x more answers at 70% repeats) ([results](docs/results/gateway-tenants.md)) |
 | Posterior model cascade (small model first, escalate when unsure) | 42% of large-model cost at full quality, median latency 3.4x lower; at a 2x price gap 30% fewer wasted small calls than an always-try cascade ([results](docs/results/model-cascade.md)) |
 | Early-commit streaming through the cascade | streamed TTFT p50 251 ms to 23 ms vs judging the whole small reply, same cost, 99.9% quality ([results](docs/results/cascade-streaming.md)) |
@@ -136,6 +137,9 @@ without GPUs with `--upstream mock --mock-replicas 4`. A replica that fails
 `--fail-threshold` calls in a row is ejected for `--eject-seconds` and failed
 calls are retried on another replica (`--max-attempts`); if every try fails
 the client gets an OpenAI-style 502 ([results](docs/results/gateway-failover.md)).
+`--hedge-quantile 0.95` copies a call that is still running after the p95
+latency (scaled by `max_tokens`) to a second replica and keeps the first
+answer, capped by `--hedge-budget` ([results](docs/results/gateway-hedging.md)).
 
 Multi-tenant: `--tenant-rps 50 --tenant-tpm 200000` gives each tenant (bearer
 key or `X-PosteriorCache-Tenant`) a request bucket and a per-minute token

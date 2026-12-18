@@ -72,6 +72,7 @@ See [docs/research-notes.md](docs/research-notes.md) for the ideas behind these.
 - [x] Per-request cache control (`Cache-Control` no-cache / no-store / max-age, `X-PosteriorCache-TTL`, `Age` header) ([results](docs/results/cache-freshness.md))
 - [x] Model cascade routing: small model first, posterior per category decides when to skip straight to the large model ([results](docs/results/model-cascade.md))
 - [x] Early-commit streaming for the cascade: relay the small stream once its first N tokens look confident, cut it off otherwise ([results](docs/results/cascade-streaming.md))
+- [x] Hedged requests: copy a slow call to a second replica after a per-token latency quantile, first answer wins, with a hedge budget ([results](docs/results/gateway-hedging.md))
 - [x] Quickstart: `posteriorcache-demo` guided workload and a docker-compose stack with Prometheus ([guide](docs/quickstart.md))
 
 ## Phase 5 (week 4): Real-world grounding and release
