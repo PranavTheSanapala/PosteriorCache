@@ -54,6 +54,11 @@ class ResponseCache:
     the owner holding the most entries, so one tenant's flood of one-off
     prompts cannot push every other tenant's hot answers out; without it,
     eviction is plain global LRU.
+
+    Entries live for ``ttl_s`` seconds unless :meth:`put` is given a shorter
+    per-entry ``ttl``. :meth:`lookup` can also demand freshness per request
+    (``max_age``): an older entry is a miss for that caller only and stays
+    cached for callers that accept it.
     """
 
     def __init__(
@@ -71,30 +76,54 @@ class ResponseCache:
         self.model = ReuseModel(horizon=horizon)
         self.clock = clock
         self.fair_share = fair_share
-        self._entries: OrderedDict[str, tuple[float, ChatResponse, str]] = OrderedDict()
+        # key -> (stored at, response, owner, ttl seconds)
+        self._entries: OrderedDict[str, tuple[float, ChatResponse, str, float]] = OrderedDict()
         self._by_owner: dict[str, OrderedDict[str, None]] = {}
         self.hits = self.misses = self.admitted = self.rejected = self.evicted = 0
+        self.stale = 0  # misses only because the caller's max_age was exceeded
 
     def __len__(self) -> int:
         return len(self._entries)
 
     def get(self, key: str, category: str = "default") -> ChatResponse | None:
+        found = self.lookup(key, category)
+        return None if found is None else found[0]
+
+    def lookup(
+        self, key: str, category: str = "default", max_age: float | None = None
+    ) -> tuple[ChatResponse, float] | None:
+        """(response, age in seconds) for a live entry, else None.
+
+        With ``max_age`` set, an entry older than that is a miss for this
+        call (counted as ``stale``) but is kept for other callers."""
         now = self.clock()
         self.model.observe(key, category, now)
         entry = self._entries.get(key)
-        if entry is None or now - entry[0] > self.ttl_s:
+        if entry is None or now - entry[0] > entry[3]:
             if entry is not None:
                 self._remove(key)
             self.misses += 1
             return None
+        age = now - entry[0]
+        if max_age is not None and age > max_age:
+            self.misses += 1
+            self.stale += 1
+            return None
         self._entries.move_to_end(key)
         self._by_owner[entry[2]].move_to_end(key)
         self.hits += 1
-        return entry[1]
+        return entry[1], age
 
     def put(
-        self, key: str, response: ChatResponse, category: str = "default", owner: str = "default"
+        self,
+        key: str,
+        response: ChatResponse,
+        category: str = "default",
+        owner: str = "default",
+        ttl: float | None = None,
     ) -> bool:
+        """Offer a response to the cache. ``ttl`` shortens this entry's
+        lifetime below the cache-wide ``ttl_s`` (it can never extend it)."""
         if self.admission_threshold is not None:
             p = self.model.probability(key, category).mean
             if p < self.admission_threshold:
@@ -102,7 +131,8 @@ class ResponseCache:
                 return False
         if key in self._entries:
             self._remove(key)
-        self._entries[key] = (self.clock(), response, owner)
+        lifetime = self.ttl_s if ttl is None else max(0.0, min(ttl, self.ttl_s))
+        self._entries[key] = (self.clock(), response, owner, lifetime)
         self._by_owner.setdefault(owner, OrderedDict())[key] = None
         while len(self._entries) > self.max_entries:
             self._evict_one()
@@ -110,7 +140,7 @@ class ResponseCache:
         return True
 
     def _remove(self, key: str) -> None:
-        _, _, owner = self._entries.pop(key)
+        owner = self._entries.pop(key)[2]
         keys = self._by_owner[owner]
         del keys[key]
         if not keys:
@@ -146,11 +176,13 @@ class ResponseCache:
                 },
             }
             f.write(json.dumps(header, separators=(",", ":")) + "\n")
-            for key, (stored, response, owner) in self._entries.items():  # LRU first
+            for key, (stored, response, owner, ttl) in self._entries.items():  # LRU first
                 age = now - stored
-                if age > self.ttl_s:
+                if age > ttl:
                     continue
                 line = {"key": key, "age": age, "owner": owner, "response": response}
+                if ttl != self.ttl_s:
+                    line["ttl"] = ttl
                 f.write(json.dumps(line, separators=(",", ":")) + "\n")
                 written += 1
         os.replace(tmp, path)
@@ -178,10 +210,11 @@ class ResponseCache:
                     continue
                 entry = json.loads(line)
                 age = float(entry["age"])
-                if age > self.ttl_s or entry["key"] in self._entries:
+                ttl = min(float(entry.get("ttl", self.ttl_s)), self.ttl_s)
+                if age > ttl or entry["key"] in self._entries:
                     continue
                 owner = entry.get("owner", "default")
-                self._entries[entry["key"]] = (now - age, entry["response"], owner)
+                self._entries[entry["key"]] = (now - age, entry["response"], owner, ttl)
                 self._by_owner.setdefault(owner, OrderedDict())[entry["key"]] = None
                 restored += 1
         while len(self._entries) > self.max_entries:
@@ -197,6 +230,7 @@ class ResponseCache:
             "entries": len(self._entries),
             "hits": self.hits,
             "misses": self.misses,
+            "stale": self.stale,
             "hit_rate": self.hits / total if total else 0.0,
             "admitted": self.admitted,
             "rejected": self.rejected,
