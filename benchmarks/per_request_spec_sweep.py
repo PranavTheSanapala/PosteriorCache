@@ -21,6 +21,7 @@ from posteriorcache.workload import poisson_workload
 ALPHA = {"code": 0.9, "chat": 0.65, "creative": 0.3}
 RATES = (2, 10, 30, 60)
 N = 600
+SLACKS = (0.0, 0.25, 0.5)
 
 
 def workload(rate: float):
@@ -40,6 +41,10 @@ def policies():
     yield "per-request oracle", PerRequestSpeculation(
         alpha_by_category=ALPHA, policy="oracle", seed=0
     )
+    for slack in SLACKS:
+        yield f"per-request fair {slack:.0%}", PerRequestSpeculation(
+            alpha_by_category=ALPHA, max_slowdown=slack, seed=0
+        )
 
 
 def tpot_by_category(out) -> dict[str, float]:
@@ -65,7 +70,10 @@ def main() -> None:
         "Batch-wide policies pick one k in 0..8 per decode iteration from the batch's "
         "category mix; per-request policies pick k_i per row (draft depth = max k_i, "
         "verify work = sum k_i) by Dinkelbach iteration on the batch's tokens/s. "
-        "Posterior policies learn acceptance with a Beta(1,1) prior per category.\n"
+        "Posterior policies learn acceptance with a Beta(1,1) prior per category. "
+        "\"fair X%\" is the per-request posterior with `max_slowdown=X`: no category's "
+        "expected time per token may exceed (1+X) times its time under the best batch-wide k "
+        "(`--spec-max-slowdown` in the CLI).\n"
     )
     print(
         "| load (req/s) | policy | tok/s | TPOT p50 (ms) | code / chat / creative "
@@ -98,8 +106,16 @@ def main() -> None:
         "- At light load both policies are memory bound and nearly identical; per-request "
         "drafts long (k=8) only for code.\n"
         "- The posterior matches the oracle within ~1%, as in the batch-wide case.\n"
-        "- Use it when the SLO is median/interactive TPOT on drafts-friendly traffic; keep "
-        "batch-wide k when tail E2E or per-category fairness matters.\n"
+        "- A fairness cap turns this into a dial. At 25% it keeps about half the median "
+        "TPOT win (88.9 -> 82.0 ms at 30 req/s, code still 15% faster) while creative "
+        "rows slow down 13% instead of 35%, tok/s is flat (+0.3%) and E2E p99 only "
+        "rises 1.6% (vs 6%). It does so by giving creative rows k=1 again.\n"
+        "- 0% collapses to the batch-wide plan (k=1 for all): under load the round is "
+        "compute bound, so any extra draft for code makes the round longer for creative. "
+        "50% is loose enough that the unconstrained plan is already feasible.\n"
+        "- Use unconstrained per-request drafts when the SLO is median/interactive TPOT on "
+        "draft-friendly traffic, a 20-30% cap when every category has a TPOT SLO, and "
+        "batch-wide k when tail E2E matters most.\n"
     )
 
 
