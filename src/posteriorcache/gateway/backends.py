@@ -6,7 +6,7 @@ import asyncio
 import hashlib
 import time
 from collections import OrderedDict
-from typing import Any, AsyncIterator, Protocol
+from typing import Any, AsyncIterator, Callable, Protocol
 
 from ..costmodel import CostModel
 
@@ -60,6 +60,13 @@ class MockBackend:
     of that many 64-character blocks, like a vLLM/SGLang server: the cached
     prefix of a prompt skips prefill. This is what makes routing matter when
     several replicas sit behind one gateway.
+
+    ``quality(prompt)`` is the chance (0..1) that this model answers the
+    prompt well. When a request asks for ``logprobs``, the reply carries
+    OpenAI-style token logprobs: confident (about -0.05) for a good answer,
+    unsure (about -2.5) otherwise, decided by a hash of the prompt so it is
+    deterministic. This lets tests and benchmarks model a weaker, cheaper
+    model for cascade routing.
     """
 
     def __init__(
@@ -67,8 +74,10 @@ class MockBackend:
         cost: CostModel | None = None,
         time_scale: float = 1.0,
         prefix_cache_blocks: int = 0,
+        quality: Callable[[str], float] | None = None,
     ):
         self.cost = cost or CostModel()
+        self.quality = quality
         self.time_scale = time_scale
         self.prefix_cache_blocks = prefix_cache_blocks
         self._blocks: OrderedDict[str, None] = OrderedDict()
@@ -132,18 +141,23 @@ class MockBackend:
     def _response(self, body: ChatRequest, prompt: str, n_prompt: int, n_out: int) -> ChatResponse:
         digest = hashlib.sha256(prompt.encode()).hexdigest()[:12]
         text = f"mock reply {digest}"
+        choice: dict[str, Any] = {
+            "index": 0,
+            "message": {"role": "assistant", "content": text},
+            "finish_reason": "stop",
+        }
+        if body.get("logprobs"):
+            good = int(digest, 16) / 16**12 < (self.quality(prompt) if self.quality else 1.0)
+            lp = -0.05 if good else -2.5
+            choice["logprobs"] = {
+                "content": [{"token": f"t{i}", "logprob": lp} for i in range(min(n_out, 16))]
+            }
         return {
             "id": f"chatcmpl-mock-{digest}",
             "object": "chat.completion",
             "created": int(time.time()),
             "model": body.get("model", "mock"),
-            "choices": [
-                {
-                    "index": 0,
-                    "message": {"role": "assistant", "content": text},
-                    "finish_reason": "stop",
-                }
-            ],
+            "choices": [choice],
             "usage": {
                 "prompt_tokens": n_prompt,
                 "completion_tokens": n_out,
