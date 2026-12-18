@@ -14,6 +14,17 @@ that look hopeless are still re-tested now and then. Acceptance is judged on
 the small reply itself: it must finish normally, be non-empty and, when the
 backend returns token logprobs, have a mean logprob above a threshold.
 
+Streams: by default (``stream_commit_tokens=0``) a small attempt for a
+streamed request is made as a plain call and replayed only once accepted, so
+the client's first token waits for the whole small reply. With
+``stream_commit_tokens=N`` the small reply is streamed with logprobs and held
+back only until N tokens have been seen: if their mean logprob clears the bar
+the buffer is flushed and the rest is relayed live (the cascade has committed
+to the small model), otherwise the small stream is cut off and the large
+model's stream is relayed. Confident answers then reach the client after
+about N tokens instead of the full reply, and hopeless ones stop wasting
+small-model decode time after N tokens.
+
 The request category comes from the gateway's ``X-PosteriorCache-Category``
 header via :data:`current_category`, which the app sets per request.
 """
@@ -25,7 +36,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any, AsyncIterator, Callable
 
-from .backends import Backend, ChatRequest, ChatResponse
+from .backends import Backend, ChatRequest, ChatResponse, approx_tokens, prompt_text
 
 current_category: ContextVar[str] = ContextVar("posteriorcache_category", default="default")
 
@@ -91,6 +102,7 @@ class CascadeBackend:
         prior: tuple[float, float] = (1.0, 1.0),
         decay: float = 1.0,
         seed: int | None = 0,
+        stream_commit_tokens: int = 0,
     ):
         if policy not in CASCADE_POLICIES:
             raise ValueError(f"policy must be one of {CASCADE_POLICIES}, not {policy!r}")
@@ -98,6 +110,10 @@ class CascadeBackend:
             raise ValueError("cost_ratio must be between 0 and 1")
         if not 0 < decay <= 1:
             raise ValueError("decay must be in (0, 1]")
+        if stream_commit_tokens < 0:
+            raise ValueError("stream_commit_tokens must be >= 0")
+        self.stream_commit_tokens = stream_commit_tokens
+        self.min_logprob = min_logprob
         self.small, self.large = small, large
         self.small_model, self.large_model = small_model, large_model
         self.alias = alias
@@ -115,6 +131,8 @@ class CascadeBackend:
             "small_accepted": 0,
             "escalated": 0,
             "direct_large": 0,
+            "stream_committed": 0,
+            "stream_aborted": 0,
         }
         self.small_tokens = 0
         self.large_tokens = 0
@@ -200,9 +218,8 @@ class CascadeBackend:
         return reply
 
     async def stream(self, body: ChatRequest) -> AsyncIterator[dict[str, Any]]:
-        """Streams cannot be judged before they are sent, so a small attempt
-        is made as a plain call and replayed as chunks if accepted; otherwise
-        the large model's stream is relayed."""
+        """Relay a streamed request through the cascade (see module docs for
+        buffered vs early-commit small attempts)."""
         from .streaming import response_to_chunks
 
         self.counts["requests"] += 1
@@ -212,16 +229,78 @@ class CascadeBackend:
             return
         category = current_category.get()
         if self.should_try_small(category):
-            plain = {k: v for k, v in body.items() if k not in ("stream", "stream_options")}
-            reply = await self._try_small(plain, category)
-            if reply is not None:
-                for chunk in response_to_chunks(reply):
+            if self.stream_commit_tokens > 0:
+                committed = False
+                async for chunk in self._stream_small(body, category):
+                    committed = True
                     yield chunk
-                return
+                if committed:
+                    return
+            else:
+                plain = {k: v for k, v in body.items() if k not in ("stream", "stream_options")}
+                reply = await self._try_small(plain, category)
+                if reply is not None:
+                    for chunk in response_to_chunks(reply):
+                        yield chunk
+                    return
         else:
             self.counts["direct_large"] += 1
         async for chunk in self.large.stream(self._with_model(body, self.large_model)):
             yield chunk
+
+    def _prefix_ok(self, logprobs: list[dict]) -> bool:
+        values = [t["logprob"] for t in logprobs if isinstance(t, dict) and "logprob" in t]
+        return not values or sum(values) / len(values) >= self.min_logprob
+
+    async def _stream_small(self, body: ChatRequest, category: str) -> AsyncIterator[dict]:
+        """Stream the small model, holding chunks back until
+        ``stream_commit_tokens`` logprobs have been seen. Yields nothing if the
+        attempt is rejected (the caller then escalates)."""
+        from .streaming import StreamAccumulator
+
+        self.counts["small_tried"] += 1
+        want_lp = bool(body.get("logprobs"))
+        acc = StreamAccumulator()
+        held: list[dict] = []
+        decided: bool | None = None  # None until committed or rejected
+        source = self.small.stream(self._with_model(body, self.small_model, logprobs=True))
+        try:
+            async for chunk in source:
+                acc.add(chunk)
+                out = chunk if want_lp else _strip_logprobs(chunk)
+                if decided:
+                    yield out
+                    continue
+                held.append(out)
+                if len(acc.logprobs) >= self.stream_commit_tokens:
+                    decided = self.policy == "small" or self._prefix_ok(acc.logprobs)
+                    if not decided:
+                        break
+                    self.counts["stream_committed"] += 1
+                    for c in held:
+                        yield c
+                    held.clear()
+            if decided is None:  # short reply: finished before the commit point
+                decided = self.policy == "small" or self.accept(acc.response())
+                if decided:
+                    for c in held:
+                        yield c
+        finally:
+            aclose = getattr(source, "aclose", None)
+            if aclose is not None:
+                await aclose()
+        usage = acc.usage or {}
+        seen = usage.get("total_tokens") or (
+            approx_tokens(prompt_text(body)) + max(len(acc.logprobs), len(acc.parts))
+        )
+        self.small_tokens += int(seen)
+        self.observe(category, bool(decided))
+        if decided:
+            self.counts["small_accepted"] += 1
+        else:
+            self.counts["escalated"] += 1
+            if not acc.complete:
+                self.counts["stream_aborted"] += 1
 
     # -- reporting ------------------------------------------------------
     def relative_cost(self) -> float:
@@ -235,6 +314,15 @@ class CascadeBackend:
             **self.counts,
             "small_tokens": self.small_tokens,
             "large_tokens": self.large_tokens,
+            "stream_commit_tokens": self.stream_commit_tokens,
             "relative_cost": round(self.relative_cost(), 1),
             "acceptance": {c: round(p.mean, 4) for c, p in sorted(self.posteriors.items())},
         }
+
+
+def _strip_logprobs(chunk: dict[str, Any]) -> dict[str, Any]:
+    """Drop logprobs the client did not ask for from a streamed chunk."""
+    choices = chunk.get("choices") or []
+    if not any("logprobs" in c for c in choices):
+        return chunk
+    return {**chunk, "choices": [{k: v for k, v in c.items() if k != "logprobs"} for c in choices]}

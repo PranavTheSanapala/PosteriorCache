@@ -135,6 +135,86 @@ def test_stream_replays_accepted_small_reply_or_relays_large():
     assert c.counts["escalated"] == 1
 
 
+def _stream(c, b, category="default"):
+    async def go():
+        current_category.set(category)
+        return [chunk async for chunk in c.stream({**b, "stream": True})]
+
+    return asyncio.run(go())
+
+
+def _text(chunks):
+    return "".join(
+        (ch.get("delta") or {}).get("content") or ""
+        for c in chunks
+        for ch in c.get("choices") or []
+    )
+
+
+def test_early_commit_relays_confident_small_stream():
+    small, large = pair(1.0)
+    c = CascadeBackend(small, large, stream_commit_tokens=2)
+    b = {**body("q"), "max_tokens": 8}
+    chunks = _stream(c, b)
+    assert _text(chunks).startswith("mock reply") and large.calls == 0
+    assert c.counts["stream_committed"] == 1 and c.counts["small_accepted"] == 1
+    # Logprobs were requested upstream for judging but not by the client.
+    assert all("logprobs" not in ch for c_ in chunks for ch in c_.get("choices") or [])
+    assert c.small_tokens > 0
+
+
+def test_early_commit_aborts_unsure_small_stream_and_escalates():
+    small, large = pair(0.0)
+    c = CascadeBackend(small, large, policy="cascade", stream_commit_tokens=2)
+    chunks = _stream(c, {**body("q"), "max_tokens": 64})
+    assert small.calls == 1 and large.calls == 1
+    assert c.counts["escalated"] == 1 and c.counts["stream_aborted"] == 1
+    # Only the large stream reached the client: one role chunk, one finish.
+    assert sum(1 for c_ in chunks for ch in c_["choices"] if ch.get("finish_reason")) == 1
+    # Cut off after ~2 of 64 output tokens, so few small tokens are billed.
+    assert c.small_tokens < approx_tokens_of(body("q")) + 64
+    assert c.posteriors["default"].mean < 0.5
+
+
+def approx_tokens_of(b):
+    from posteriorcache.gateway.backends import approx_tokens, prompt_text
+
+    return approx_tokens(prompt_text(b))
+
+
+def test_early_commit_judges_short_replies_whole():
+    small, large = pair(1.0)
+    c = CascadeBackend(small, large, stream_commit_tokens=100)
+    chunks = _stream(c, body("q"))  # 4 tokens < 100: judged at the end
+    assert chunks and large.calls == 0 and c.counts["stream_committed"] == 0
+    assert c.counts["small_accepted"] == 1
+
+
+def test_early_commit_cuts_first_token_latency():
+    import time
+
+    from posteriorcache.costmodel import CostModel
+
+    async def ttft(c):
+        start = time.perf_counter()
+        async for chunk in c.stream({**body("q"), "max_tokens": 200, "stream": True}):
+            if any((ch.get("delta") or {}).get("content") for ch in chunk.get("choices") or []):
+                return time.perf_counter() - start
+
+    def make(n):
+        small = MockBackend(CostModel(), time_scale=0.5, quality=lambda _p: 1.0)
+        return CascadeBackend(small, MockBackend(time_scale=0), stream_commit_tokens=n)
+
+    buffered = asyncio.run(ttft(make(0)))
+    early = asyncio.run(ttft(make(4)))
+    assert early < buffered / 2
+
+
+def test_rejects_negative_commit_tokens():
+    with pytest.raises(ValueError):
+        CascadeBackend(*pair(1.0), stream_commit_tokens=-1)
+
+
 # -- gateway integration ----------------------------------------------------
 from fastapi.testclient import TestClient  # noqa: E402
 
