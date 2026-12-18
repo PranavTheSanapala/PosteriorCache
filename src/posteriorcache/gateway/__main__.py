@@ -5,8 +5,10 @@ from __future__ import annotations
 import argparse
 import os
 
+from ..costmodel import CostModel
 from .app import create_app
 from .backends import MockBackend, OpenAICompatibleBackend
+from .cascade import CASCADE_POLICIES, CascadeBackend
 from .response_cache import ResponseCache
 from .router import POLICIES, ReplicaRouter
 from .scheduler import DeadlineScheduler
@@ -65,6 +67,35 @@ def build_parser() -> argparse.ArgumentParser:
         type=int,
         default=1,
         help="with --upstream mock: number of mock replicas, each with its own KV prefix cache",
+    )
+    p.add_argument(
+        "--cascade-small",
+        help="cheap model's OpenAI-compatible base URL (or 'mock'): requests for "
+        "--cascade-alias try it first and escalate to --upstream when unsure",
+    )
+    p.add_argument("--cascade-small-model", help="model name sent to the small upstream")
+    p.add_argument("--cascade-large-model", help="model name sent to the large upstream")
+    p.add_argument(
+        "--cascade-alias", default="auto", help="model name clients use to ask for the cascade"
+    )
+    p.add_argument(
+        "--cascade-cost-ratio",
+        type=float,
+        default=0.1,
+        help="small model's price per token over the large model's",
+    )
+    p.add_argument("--cascade-policy", choices=CASCADE_POLICIES, default="posterior")
+    p.add_argument(
+        "--cascade-min-logprob",
+        type=float,
+        default=-1.0,
+        help="mean token logprob below which a small reply is escalated",
+    )
+    p.add_argument(
+        "--mock-small-quality",
+        type=float,
+        default=0.7,
+        help="with --cascade-small mock: share of prompts the mock small model answers well",
     )
     p.add_argument("--host", default="127.0.0.1")
     p.add_argument("--port", type=int, default=8080)
@@ -190,6 +221,29 @@ def build_app(args: argparse.Namespace):
             max_attempts=args.max_attempts,
         )
     )
+    if args.cascade_small:
+        if args.cascade_small == "mock":
+            quality = args.mock_small_quality
+            small = MockBackend(
+                cost=CostModel(prefill_s_per_token=0.00002, decode_base_s=0.002),
+                time_scale=args.mock_time_scale,
+                quality=lambda _prompt: quality,
+            )
+        else:
+            small = OpenAICompatibleBackend(
+                args.cascade_small, os.environ.get("POSTERIORCACHE_SMALL_API_KEY")
+            )
+        backend = CascadeBackend(
+            small,
+            backend,
+            small_model=args.cascade_small_model,
+            large_model=args.cascade_large_model,
+            alias=args.cascade_alias,
+            cost_ratio=args.cascade_cost_ratio,
+            policy=args.cascade_policy,
+            min_logprob=args.cascade_min_logprob,
+            seed=None,
+        )
     cache = ResponseCache(
         max_entries=args.max_entries,
         ttl_s=args.ttl,

@@ -12,7 +12,12 @@ from posteriorcache.gateway.cascade import (
 
 
 def body(q: str, model: str = "auto") -> dict:
-    return {"model": model, "messages": [{"role": "user", "content": q}], "max_tokens": 4}
+    return {
+        "model": model,
+        "messages": [{"role": "user", "content": q}],
+        "max_tokens": 4,
+        "temperature": 0,
+    }
 
 
 def run(cascade, bodies, category="default"):
@@ -128,3 +133,45 @@ def test_stream_replays_accepted_small_reply_or_relays_large():
     chunks = asyncio.run(collect(c, body("q")))
     assert chunks and small.calls == 1 and large.calls == 1
     assert c.counts["escalated"] == 1
+
+
+# -- gateway integration ----------------------------------------------------
+from fastapi.testclient import TestClient  # noqa: E402
+
+from posteriorcache.gateway.__main__ import build_app, build_parser  # noqa: E402
+from posteriorcache.gateway.app import create_app  # noqa: E402
+
+
+def test_gateway_uses_category_header_and_reports_cascade():
+    small = MockBackend(time_scale=0, quality=lambda p: 1.0 if "easy" in p else 0.0)
+    large = MockBackend(time_scale=0)
+    cascade = CascadeBackend(small, large, cost_ratio=0.2)
+    client = TestClient(create_app(cascade))
+    for i in range(30):
+        client.post("/v1/chat/completions", json=body(f"easy {i}"),
+                    headers={"X-PosteriorCache-Category": "faq"})
+        client.post("/v1/chat/completions", json=body(f"hard {i}"),
+                    headers={"X-PosteriorCache-Category": "code"})
+    st = client.get("/stats").json()["cascade"]
+    assert st["acceptance"]["faq"] > 0.8 and st["acceptance"]["code"] < 0.3
+    assert st["small_accepted"] == 30
+    text = client.get("/metrics").text
+    assert 'posteriorcache_cascade_total{route="small_accepted"} 30' in text
+    assert 'posteriorcache_cascade_acceptance{category="faq"}' in text
+    # a repeat is a cache hit: no model is called again
+    before = small.calls + large.calls
+    r = client.post("/v1/chat/completions", json=body("easy 0"),
+                    headers={"X-PosteriorCache-Category": "faq"})
+    assert r.headers["x-posteriorcache"] == "hit" and small.calls + large.calls == before
+
+
+def test_cli_builds_mock_cascade():
+    app = build_app(build_parser().parse_args(
+        ["--cascade-small", "mock", "--mock-time-scale", "0", "--cascade-cost-ratio", "0.2"]
+    ))
+    client = TestClient(app)
+    r = client.post("/v1/chat/completions", json=body("hello"))
+    assert r.status_code == 200
+    st = client.get("/stats").json()["cascade"]
+    assert st["requests"] == 1 and st["cost_ratio"] == 0.2
+    assert "cascade" not in TestClient(build_app(build_parser().parse_args([]))).get("/stats").json()

@@ -53,6 +53,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, PlainTextResponse, Response, StreamingResponse
 
 from .backends import Backend, ChatResponse
+from .cascade import current_category
 from .cache_control import CacheDirectives, parse_cache_control
 from .response_cache import ResponseCache, is_cacheable, request_key
 from .lint import lint_request
@@ -439,6 +440,7 @@ def create_app(
             request.state.tenant = tenants.identify(request.headers)
             tenants.admit(request.state.tenant)
         body = await request.json()
+        current_category.set(request.headers.get(CATEGORY_HEADER, "default"))
         metrics.requests += 1
         lint_count = len(lint_request(body))
         metrics.lint_findings += lint_count
@@ -496,6 +498,7 @@ def create_app(
             scheduler,
             router=getattr(backend, "stats", None),
             tenants=tenants,
+            cascade=getattr(backend, "cascade_stats", None),
             snapshot=snapshot,
         )
 
@@ -510,6 +513,8 @@ def create_app(
             out["scheduler"] = scheduler.stats()
         if hasattr(backend, "stats"):  # e.g. a ReplicaRouter
             out["router"] = backend.stats()
+        if hasattr(backend, "cascade_stats"):
+            out["cascade"] = backend.cascade_stats()
         if tenants is not None:
             out["tenants"] = tenants.stats()
         if snapshot is not None:
@@ -526,6 +531,7 @@ def render_prometheus(
     router: Any = None,
     tenants: TenantLimiter | None = None,
     snapshot: CacheSnapshotter | None = None,
+    cascade: Any = None,
 ) -> str:
     """Metrics in the Prometheus text exposition format."""
     lines = [
@@ -659,6 +665,25 @@ def render_prometheus(
             "# TYPE posteriorcache_snapshot_saves_total counter",
             f'posteriorcache_snapshot_saves_total{{result="ok"}} {snapshot.saves}',
             f'posteriorcache_snapshot_saves_total{{result="failed"}} {snapshot.failures}',
+        ]
+    if cascade is not None:  # a CascadeBackend's cascade_stats() method
+        cs = cascade()
+        lines += [
+            "# HELP posteriorcache_cascade_total Cascaded requests by how they were answered.",
+            "# TYPE posteriorcache_cascade_total counter",
+            f'posteriorcache_cascade_total{{route="small_accepted"}} {cs["small_accepted"]}',
+            f'posteriorcache_cascade_total{{route="escalated"}} {cs["escalated"]}',
+            f'posteriorcache_cascade_total{{route="direct_large"}} {cs["direct_large"]}',
+            "# HELP posteriorcache_cascade_tokens_total Backend tokens spent per model tier.",
+            "# TYPE posteriorcache_cascade_tokens_total counter",
+            f'posteriorcache_cascade_tokens_total{{tier="small"}} {cs["small_tokens"]}',
+            f'posteriorcache_cascade_tokens_total{{tier="large"}} {cs["large_tokens"]}',
+            "# HELP posteriorcache_cascade_acceptance Posterior mean small-model acceptance.",
+            "# TYPE posteriorcache_cascade_acceptance gauge",
+        ]
+        lines += [
+            f'posteriorcache_cascade_acceptance{{category="{c}"}} {p}'
+            for c, p in cs["acceptance"].items()
         ]
     lines += _histogram(
         "posteriorcache_request_seconds",
