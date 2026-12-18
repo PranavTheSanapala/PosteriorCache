@@ -152,6 +152,12 @@ cache (and the admission policy's learned priors) at startup, saves it every
 hot prompt back to the GPUs (2.6x fewer backend calls and 6x lower p99 right
 after a restart; [results](docs/results/gateway-restart.md)).
 
+Per-request freshness: clients send `Cache-Control: no-cache`, `no-store` or
+`max-age=N` (and `X-PosteriorCache-TTL: N` to shorten an answer's life), and
+hits carry an `Age` header. Freshness-sensitive callers can share a long-TTL
+cache safely: max-age on 20% of traffic keeps 80% hits with no stale answers,
+where a short global TTL drops to 52% ([results](docs/results/cache-freshness.md)).
+
 Docker: `docker build -t posteriorcache . && docker run -p 8080:8080 -e POSTERIORCACHE_UPSTREAM=http://host:8000/v1 posteriorcache`
 
 **Try it in 30 seconds**, no GPU or server needed: `posteriorcache-demo` sends a
