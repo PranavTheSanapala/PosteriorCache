@@ -10,13 +10,18 @@ predicted to finish before the request's deadline*, and to the fastest
 predicted replica when none can. Its predictions come from one
 :class:`LatencyModel` per replica, learned online from the calls it routes.
 
-Latency model: a replica's seconds per output token grows with its load, so
-each model fits ``latency / max_tokens = a + b * in_flight`` (``in_flight`` is
-the replica's concurrent calls when the request was sent) by least squares
-over exponentially decayed sums, which tracks drift such as a replica
+Latency model: a continuous-batching server gets slower per token as its
+batch grows, and past its batch limit calls also queue behind the work
+ahead, so each model fits ``latency = a*max_tokens + b*max_tokens*calls +
+c*load`` (``calls`` and ``load`` are the calls and output tokens in flight
+on the replica when the request was sent) by least squares over
+exponentially decayed sums, which tracks drift such as a replica
 slowing down or a pool being scaled. Until a replica has ``min_samples``
 observations its prediction is ``None`` and the router treats it as feasible,
-so new or recovered replicas get explored instead of starved.
+so new or recovered replicas get explored instead of starved. A fixed
+safety margin would be wrong for some replica, so the router compares the
+deadline with a learned bound instead: the prediction times a quantile of
+that replica's recent actual/predicted ratios (split-conformal style).
 
 The request's deadline comes from :data:`current_deadline`, an absolute time
 on the router's clock that the gateway app sets per request from the
@@ -25,7 +30,10 @@ on the router's clock that the gateway app sets per request from the
 
 from __future__ import annotations
 
+from collections import deque
 from contextvars import ContextVar
+
+from ..calibrate import _solve
 
 current_deadline: ContextVar[float | None] = ContextVar(
     "posteriorcache_deadline", default=None
@@ -33,46 +41,100 @@ current_deadline: ContextVar[float | None] = ContextVar(
 
 
 class LatencyModel:
-    """Online fit of ``seconds per token = a + b * load`` with decay."""
+    """Online fit of ``seconds = a*tokens + b*tokens*calls + c*load`` with decay.
 
-    def __init__(self, decay: float = 0.98, min_samples: int = 5):
+    ``tokens`` is the call's own ``max_tokens``; ``calls`` and ``load`` are
+    the replica's calls and output tokens already in flight when it was sent.
+    ``a`` is the idle seconds per token, ``b`` how much each concurrent call
+    slows every token (a bigger decode batch takes longer per step) and ``c``
+    the wait per token of work queued ahead. All three are kept non-negative.
+    """
+
+    FEATURES = 3
+
+    def __init__(self, decay: float = 0.98, min_samples: int = 5, window: int = 200):
         if not 0.0 < decay <= 1.0:
             raise ValueError("decay must be in (0, 1]")
         self.decay = decay
         self.min_samples = min_samples
+        self.ratios: deque[float] = deque(maxlen=window)  # actual / predicted
         self.n = 0  # raw observation count, for the min_samples gate
-        self._w = self._sx = self._sy = self._sxx = self._sxy = 0.0
+        k = self.FEATURES
+        self._g = [[0.0] * k for _ in range(k)]  # decayed X^T X
+        self._h = [0.0] * k  # decayed X^T y
+        self._coef: list[float] | None = None
 
-    def observe(self, seconds: float, tokens: int, load: int) -> None:
+    @staticmethod
+    def _x(tokens: int, calls: int, load: float) -> list[float]:
+        t = float(max(1, tokens))
+        return [t, t * calls, float(load)]
+
+    def observe(self, seconds: float, tokens: int, calls: int, load: float) -> None:
         if tokens <= 0 or seconds < 0:
             return
-        d = self.decay
-        y, x = seconds / tokens, float(load)
-        self._w = d * self._w + 1.0
-        self._sx = d * self._sx + x
-        self._sy = d * self._sy + y
-        self._sxx = d * self._sxx + x * x
-        self._sxy = d * self._sxy + x * y
+        pred = self.predict(tokens, calls, load)
+        if pred is not None and pred > 0:
+            self.ratios.append(seconds / pred)
+        d, x = self.decay, self._x(tokens, calls, load)
+        for i, xi in enumerate(x):
+            self._h[i] = d * self._h[i] + xi * seconds
+            row = self._g[i]
+            for j, xj in enumerate(x):
+                row[j] = d * row[j] + xi * xj
         self.n += 1
+        self._coef = None
 
-    def coefficients(self) -> tuple[float, float] | None:
-        """``(a, b)``, or ``None`` before ``min_samples`` observations. With
-        too little spread in load the slope is unidentifiable, so ``b`` is 0
-        and ``a`` is the mean; a negative fitted slope is clipped to 0, since
-        a replica never gets faster by being busier."""
-        if self.n < self.min_samples or self._w <= 0:
+    def coefficients(self) -> list[float] | None:
+        """``[a, b, c]``, or ``None`` before ``min_samples`` observations.
+
+        Normal equations on unit-scaled features with an active set: a
+        feature with a negative coefficient (a replica never gets faster by
+        being busier), or one that never varied, is dropped and the rest
+        refitted."""
+        if self.n < self.min_samples:
             return None
-        mx, my = self._sx / self._w, self._sy / self._w
-        var = self._sxx / self._w - mx * mx
-        if var < 1e-9:
-            return my, 0.0
-        b = max(0.0, (self._sxy / self._w - mx * my) / var)
-        return max(0.0, my - b * mx), b
+        if self._coef is not None:
+            return self._coef
+        k = self.FEATURES
+        scale = [self._g[i][i] ** 0.5 for i in range(k)]
+        active = [i for i in range(k) if scale[i] > 1e-12]
+        coef = [0.0] * k
+        while active:
+            g = [[self._g[i][j] / (scale[i] * scale[j]) for j in active] for i in active]
+            h = [self._h[i] / scale[i] for i in active]
+            try:
+                sol = _solve(g, h)
+            except ValueError:
+                active.pop()  # collinear: drop the last (most derived) feature
+                continue
+            coef = [0.0] * k
+            for idx, i in enumerate(active):
+                coef[i] = sol[idx] / scale[i]
+            worst = min(active, key=lambda i: coef[i])
+            if coef[worst] >= 0:
+                break
+            active.remove(worst)
+            coef = [0.0] * k
+        self._coef = coef
+        return coef
 
-    def predict(self, tokens: int, load: int) -> float | None:
-        """Predicted seconds for a ``tokens``-token call sent at ``load``."""
+    def predict(self, tokens: int, calls: int, load: float) -> float | None:
+        """Predicted seconds for a ``tokens``-token call sent while ``calls``
+        calls holding ``load`` output tokens are in flight."""
         coef = self.coefficients()
         if coef is None:
             return None
-        a, b = coef
-        return max(1, tokens) * (a + b * load)
+        return sum(c * x for c, x in zip(coef, self._x(tokens, calls, load)))
+
+    def bound(self, tokens: int, calls: int, load: float, quantile: float) -> float | None:
+        """A latency the call stays under with about ``quantile`` probability:
+        the point prediction times the ``quantile`` of past actual/predicted
+        ratios (split-conformal style, so the margin is learned per replica
+        instead of a fixed headroom). Until ``min_samples`` ratios exist the
+        point prediction is returned as is."""
+        pred = self.predict(tokens, calls, load)
+        if pred is None or len(self.ratios) < self.min_samples:
+            return pred
+        ordered = sorted(self.ratios)
+        k = min(len(ordered) - 1, int(quantile * len(ordered)))
+        return pred * max(ordered[k], 0.0)

@@ -20,7 +20,8 @@ Policies:
 * ``cost_slo``: heterogeneous fleets. Each replica has a price per output
   token (``prices``); the request goes to the cheapest replica whose learned
   latency model predicts it finishes before the request's deadline (from
-  :data:`~.costroute.current_deadline`, else ``slo_s`` from now), and to the
+  :data:`~.costroute.current_deadline`, else ``slo_s`` from now) with
+  probability ``slo_quantile``, and to the
   fastest predicted replica when none can. With no deadline and no ``slo_s``
   it is plain cheapest-first. See ``costroute.py``.
 
@@ -62,6 +63,7 @@ class _ReplicaState:
         self.max_blocks = max_blocks
         self.blocks: OrderedDict[str, None] = OrderedDict()
         self.in_flight = 0
+        self.load_tokens = 0  # max_tokens of the calls in flight
         self.requests = 0
         self.failures = 0
         self.consecutive_failures = 0
@@ -82,6 +84,10 @@ class _ReplicaState:
             self.blocks.move_to_end(h)
         while len(self.blocks) > self.max_blocks:
             self.blocks.popitem(last=False)
+
+
+def _size(body: ChatRequest) -> int:
+    return int(body.get("max_tokens") or 32)
 
 
 def is_replica_fault(exc: BaseException) -> bool:
@@ -111,6 +117,7 @@ class ReplicaRouter:
         prices: Sequence[float] | None = None,
         slo_s: float | None = None,
         latency_decay: float = 0.98,
+        slo_quantile: float = 0.95,
     ):
         if not backends:
             raise ValueError("ReplicaRouter needs at least one backend")
@@ -123,6 +130,7 @@ class ReplicaRouter:
         self.backends = list(backends)
         self.prices = [float(p) for p in prices] if prices is not None else [1.0] * len(backends)
         self.slo_s = slo_s
+        self.slo_quantile = slo_quantile
         self.latency = [LatencyModel(decay=latency_decay) for _ in self.backends]
         self.policy = policy
         self.cache_threshold = cache_threshold
@@ -215,11 +223,14 @@ class ReplicaRouter:
         return self._least_loaded(candidates, by_cache=True), blocks
 
     def _cheapest_in_time(self, body: ChatRequest, candidates: list[int]) -> int:
-        size = int(body.get("max_tokens") or 32)
+        size = _size(body)
         deadline = current_deadline.get()
         budget = deadline - self.clock() if deadline is not None else self.slo_s
         preds = {
-            i: self.latency[i].predict(size, self.replicas[i].in_flight) for i in candidates
+            i: self.latency[i].bound(
+                size, self.replicas[i].in_flight, self.replicas[i].load_tokens, self.slo_quantile
+            )
+            for i in candidates
         }
         feasible = [
             i for i in candidates if budget is None or preds[i] is None or preds[i] <= budget
@@ -233,17 +244,29 @@ class ReplicaRouter:
         self.fallback_routes += 1
         return min(candidates, key=lambda i: (preds[i], self.prices[i], i))
 
-    def _observe(self, i: int, started: float, load: int, body: ChatRequest, resp: Any) -> None:
+    def _observe(
+        self, i: int, started: float, load: tuple[int, int], body: ChatRequest, resp: Any
+    ) -> None:
         """Feed a finished call to replica ``i``'s latency model and bill it."""
-        self.latency[i].observe(self.clock() - started, int(body.get("max_tokens") or 32), load)
+        self.latency[i].observe(self.clock() - started, _size(body), *load)
         usage = resp.get("usage") if isinstance(resp, dict) else None
-        tokens = (usage or {}).get("completion_tokens") or int(body.get("max_tokens") or 32)
+        tokens = (usage or {}).get("completion_tokens") or _size(body)
         self.cost += self.prices[i] * tokens
+
+    def _load_before(self, i: int, body: ChatRequest) -> tuple[int, int]:
+        """Calls and tokens that were in flight on ``i`` before this one."""
+        r = self.replicas[i]
+        return r.in_flight - 1, r.load_tokens - _size(body)
+
+    def _finish(self, i: int, body: ChatRequest) -> None:
+        self.replicas[i].in_flight -= 1
+        self.replicas[i].load_tokens -= _size(body)
 
     def _start(self, body: ChatRequest, exclude: set[int] | None = None) -> int:
         i, blocks = self.choose(body, exclude or set())
         r = self.replicas[i]
         r.in_flight += 1
+        r.load_tokens += _size(body)
         r.requests += 1
         if blocks:
             r.insert(blocks)
@@ -261,7 +284,7 @@ class ReplicaRouter:
         try:
             return await self.backends[i].complete(body)
         finally:
-            self.replicas[i].in_flight -= 1
+            self._finish(i, body)
 
     async def _complete_hedged(self, body: ChatRequest, hedge: HedgePolicy) -> ChatResponse:
         loop = asyncio.get_running_loop()
@@ -269,14 +292,14 @@ class ReplicaRouter:
         hedge.requests += 1
         tried: set[int] = set()
         running: dict[asyncio.Task, tuple[int, float, bool]] = {}
-        meta: dict[asyncio.Task, tuple[float, int]] = {}
+        meta: dict[asyncio.Task, tuple[float, tuple[int, int]]] = {}
 
         def launch(is_hedge: bool) -> None:
             i = self._start(body, tried)
             tried.add(i)
             task = asyncio.create_task(self._attempt(i, body))
             running[task] = (i, loop.time(), is_hedge)
-            meta[task] = (self.clock(), self.replicas[i].in_flight - 1)
+            meta[task] = (self.clock(), self._load_before(i, body))
 
         launch(False)
         t0 = loop.time()
@@ -328,7 +351,7 @@ class ReplicaRouter:
         while True:
             i = self._start(body, tried)
             tried.add(i)
-            t0, load = self.clock(), self.replicas[i].in_flight - 1
+            t0, load = self.clock(), self._load_before(i, body)
             try:
                 resp = await self.backends[i].complete(body)
             except Exception as exc:
@@ -339,7 +362,7 @@ class ReplicaRouter:
                     raise
                 continue
             finally:
-                self.replicas[i].in_flight -= 1
+                self._finish(i, body)
             self.record_success(i)
             self._observe(i, t0, load, body, resp)
             return resp
@@ -349,7 +372,7 @@ class ReplicaRouter:
         while True:
             i = self._start(body, tried)
             tried.add(i)
-            t0, load = self.clock(), self.replicas[i].in_flight - 1
+            t0, load = self.clock(), self._load_before(i, body)
             started = False
             try:
                 async for chunk in self.backends[i].stream(body):
@@ -365,7 +388,7 @@ class ReplicaRouter:
                     raise
                 continue
             finally:
-                self.replicas[i].in_flight -= 1
+                self._finish(i, body)
             self.record_success(i)
             self._observe(i, t0, load, body, None)
             return
@@ -392,7 +415,7 @@ class ReplicaRouter:
                     "s_per_token": (
                         None
                         if (coef := self.latency[i].coefficients()) is None
-                        else round(coef[0] + coef[1] * r.in_flight, 6)
+                        else round(coef[0], 6)
                     ),
                 }
                 for i, r in enumerate(self.replicas)

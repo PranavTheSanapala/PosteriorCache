@@ -5,48 +5,57 @@ from posteriorcache.gateway.costroute import LatencyModel
 
 def test_unknown_until_min_samples():
     m = LatencyModel(min_samples=3)
-    m.observe(1.0, 10, 0)
-    m.observe(1.0, 10, 0)
-    assert m.predict(10, 0) is None
-    m.observe(1.0, 10, 0)
-    assert m.predict(20, 0) == pytest.approx(2.0)
+    m.observe(1.0, 10, 0, 0)
+    m.observe(1.0, 10, 0, 0)
+    assert m.predict(10, 0, 0) is None
+    m.observe(1.0, 10, 0, 0)
+    assert m.predict(20, 0, 0) == pytest.approx(2.0)
 
 
-def test_fits_load_slope():
-    m = LatencyModel(decay=1.0, min_samples=2)
-    for load in range(6):
-        m.observe((0.01 + 0.005 * load) * 100, 100, load)
-    a, b = m.coefficients()
-    assert a == pytest.approx(0.01)
-    assert b == pytest.approx(0.005)
-    assert m.predict(50, 4) == pytest.approx(50 * 0.03)
+def test_fits_speed_batch_slowdown_and_queue_wait():
+    m = LatencyModel(decay=1.0, min_samples=3)
+    pts = [(16, 0, 0), (64, 4, 100), (256, 2, 40), (32, 9, 500), (128, 0, 0), (64, 1, 300)]
+    for tokens, calls, load in pts:
+        m.observe(0.01 * tokens + 0.001 * tokens * calls + 0.002 * load, tokens, calls, load)
+    assert m.coefficients() == pytest.approx([0.01, 0.001, 0.002])
+    assert m.predict(50, 2, 200) == pytest.approx(0.5 + 0.1 + 0.4)
 
 
-def test_constant_load_uses_mean_and_negative_slope_clipped():
+def test_no_load_spread_and_negative_terms_dropped():
     m = LatencyModel(decay=1.0, min_samples=1)
-    m.observe(2.0, 10, 3)
-    m.observe(4.0, 10, 3)
-    assert m.coefficients() == pytest.approx((0.3, 0.0))
+    m.observe(2.0, 10, 0, 0)
+    m.observe(4.0, 10, 0, 0)
+    assert m.coefficients() == pytest.approx([0.3, 0.0, 0.0])
     m2 = LatencyModel(decay=1.0, min_samples=1)
-    m2.observe(4.0, 10, 0)
-    m2.observe(2.0, 10, 4)
-    a, b = m2.coefficients()
-    assert b == 0.0 and a == pytest.approx(0.3)
+    m2.observe(4.0, 10, 0, 0)
+    m2.observe(2.0, 10, 4, 40)
+    a, b, c = m2.coefficients()
+    assert b == 0.0 and c == 0.0 and a > 0
 
 
 def test_decay_tracks_slowdown():
     m = LatencyModel(decay=0.8, min_samples=1)
     for _ in range(50):
-        m.observe(1.0, 100, 0)
+        m.observe(1.0, 100, 0, 0)
     for _ in range(30):
-        m.observe(5.0, 100, 0)
-    assert m.predict(100, 0) == pytest.approx(5.0, rel=0.01)
+        m.observe(5.0, 100, 0, 0)
+    assert m.predict(100, 0, 0) == pytest.approx(5.0, rel=0.01)
+
+
+def test_bound_learns_margin_from_misses():
+    m = LatencyModel(decay=1.0, min_samples=2)
+    m.observe(1.0, 10, 0, 0)
+    m.observe(1.0, 10, 0, 0)
+    for k in range(20):  # actual latency is 1.0-1.5x the point prediction
+        m.ratios.append(1.0 + k / 40)
+    assert m.bound(10, 0, 0, 0.9) == pytest.approx(1.0 * (1.0 + 18 / 40))
+    assert LatencyModel().bound(10, 0, 0, 0.9) is None
 
 
 def test_ignores_bad_samples_and_validates():
     m = LatencyModel(min_samples=1)
-    m.observe(1.0, 0, 0)
-    m.observe(-1.0, 10, 0)
+    m.observe(1.0, 0, 0, 0)
+    m.observe(-1.0, 10, 0, 0)
     assert m.n == 0
     with pytest.raises(ValueError):
         LatencyModel(decay=0.0)
@@ -54,11 +63,11 @@ def test_ignores_bad_samples_and_validates():
 
 # --- ReplicaRouter cost_slo policy -------------------------------------------
 
-import asyncio  # noqa: E402
+import asyncio
 
-from posteriorcache.gateway.backends import MockBackend  # noqa: E402
-from posteriorcache.gateway.costroute import current_deadline  # noqa: E402
-from posteriorcache.gateway.router import ReplicaRouter  # noqa: E402
+from posteriorcache.gateway.backends import MockBackend
+from posteriorcache.gateway.costroute import current_deadline
+from posteriorcache.gateway.router import ReplicaRouter
 
 
 class Clock:
@@ -93,15 +102,15 @@ def seeded(prices, s_per_token, slo_s=None):
         slo_s=slo_s, clock=Clock(),
     )
     for m, s in zip(router.latency, s_per_token):
-        for load in range(6):
-            m.observe(s * (1 + load) * 10, 10, load)
+        for k in range(6):  # wait = s per token of work ahead
+            m.observe(s * (10 + 10 * k * (k % 2)), 10, k % 3, 10 * k * (k % 2))
     return router
 
 
 def test_cost_slo_picks_cheapest_that_meets_deadline():
     router = seeded([3.0, 1.0], [0.01, 0.05], slo_s=1.0)
     assert router.choose(req(10))[0] == 1  # cheap: 0.5 s <= 1 s
-    router.replicas[1].in_flight = 3  # cheap now predicted 2 s
+    router.replicas[1].load_tokens = 30  # cheap now predicted 2 s
     assert router.choose(req(10))[0] == 0
     assert router.slo_routes == 2 and router.fallback_routes == 0
 
@@ -115,7 +124,7 @@ def test_cost_slo_falls_back_to_fastest_and_reads_context_deadline():
         current_deadline.reset(token)
     assert router.fallback_routes == 1
     loose = seeded([3.0, 1.0], [0.01, 0.05], slo_s=None)
-    loose.replicas[1].in_flight = 50
+    loose.replicas[1].load_tokens = 5000
     assert loose.choose(req(10))[0] == 1  # no SLO: cheapest whatever the load
 
 
