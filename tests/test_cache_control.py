@@ -89,3 +89,25 @@ def test_snapshot_keeps_per_entry_ttl(tmp_path):
     clock2.t = 6  # 11 s old now
     assert restored.get("short") is None
     assert restored.get("plain") is not None
+
+
+def _freshness_bench():
+    import importlib.util
+    from pathlib import Path
+
+    path = Path(__file__).resolve().parent.parent / "benchmarks" / "cache_freshness.py"
+    spec = importlib.util.spec_from_file_location("cache_freshness", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_freshness_benchmark_max_age_beats_one_global_ttl():
+    mod = _freshness_bench()
+    reqs = [r for r in mod.workload(seed=1) if r[0] < 600]
+    long_ttl = mod.run(reqs, 3600.0, directives=False)
+    short_ttl = mod.run(reqs, 30.0, directives=False)
+    per_request = mod.run(reqs, 3600.0, directives=True)
+    assert long_ttl["violations"] > 0
+    assert per_request["violations"] == short_ttl["violations"] == 0
+    assert per_request["hit_rate"] > short_ttl["hit_rate"]
