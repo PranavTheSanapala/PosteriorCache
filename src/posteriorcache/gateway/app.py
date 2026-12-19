@@ -16,7 +16,10 @@ miss, coalesced, bypass or shed.
 With ``scheduler`` set, backend calls (never cache hits) pass through a
 deadline-ordered admission queue. A request's deadline is its arrival time
 plus the ``X-PosteriorCache-Deadline-Ms`` header, or the gateway's default
-SLO; requests that cannot make it are shed with a 429.
+SLO; requests that cannot make it are shed with a 429. Requests sent with
+``X-PosteriorCache-Priority: batch`` are offline work: they get no default
+deadline, wait behind every interactive request and never use the scheduler's
+reserved slots (``batch_reserve``), so they only fill idle backend capacity.
 
 ``stream: true`` requests get server-sent events. Cache hits are replayed as a
 chunk stream; misses are relayed from the backend chunk by chunk while being
@@ -58,7 +61,7 @@ from .costroute import current_deadline
 from .cache_control import CacheDirectives, parse_cache_control
 from .response_cache import ResponseCache, is_cacheable, request_key
 from .lint import lint_request
-from .scheduler import DeadlineScheduler, Overloaded
+from .scheduler import PRIORITIES, DeadlineScheduler, Overloaded
 from .semantic import SemanticCache
 from .snapshot import CacheSnapshotter
 from .tenants import RateLimited, TenantLimiter, UnknownKey
@@ -66,6 +69,11 @@ from .streaming import DONE, StreamAccumulator, StreamFanout, response_to_chunks
 
 CATEGORY_HEADER = "x-posteriorcache-category"
 DEADLINE_HEADER = "x-posteriorcache-deadline-ms"
+PRIORITY_HEADER = "x-posteriorcache-priority"
+
+
+class BadPriority(ValueError):
+    """The priority header named an unknown class."""
 
 
 LATENCY_BUCKETS = (0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30)
@@ -105,6 +113,7 @@ class GatewayMetrics:
         self.lint_findings = 0
         # Requests that carried each cache directive.
         self.cache_control = dict.fromkeys(("no_cache", "no_store", "max_age", "ttl"), 0)
+        self.by_priority = {"interactive": 0, "batch": 0}
 
     def observe_directives(self, d: CacheDirectives) -> None:
         if not d.any:
@@ -125,6 +134,7 @@ class GatewayMetrics:
             "saved_dollars": round(self.saved_dollars, 6),
             "lint_findings": self.lint_findings,
             "cache_control": dict(self.cache_control),
+            "requests_by_priority": dict(self.by_priority),
             "streams": self.streams,
             "streams_aborted": self.streams_aborted,
             "mean_ttft_s": {k: round(h.sum / h.total, 6) for k, h in self.ttft.items() if h.total},
@@ -248,17 +258,27 @@ def create_app(
         if tenants is not None:
             tenants.check_budget(request.state.tenant)
 
+    def priority_of(request: Request) -> str:
+        return getattr(request.state, "priority", "interactive")
+
+    def budget_for(request: Request) -> float | None:
+        """Deadline budget in seconds: the header, else the default SLO for
+        interactive requests (batch work has no deadline unless it asks)."""
+        raw = request.headers.get(DEADLINE_HEADER)
+        if raw is not None:
+            return float(raw) / 1000
+        return None if priority_of(request) == "batch" else default_slo_s
+
     def deadline_for(request: Request) -> float | None:
         if scheduler is None:
             return None
-        raw = request.headers.get(DEADLINE_HEADER)
-        budget = float(raw) / 1000 if raw is not None else default_slo_s
+        budget = budget_for(request)
         return None if budget is None else request.state.arrival + budget
 
-    async def call_backend(body: dict, deadline: float | None = None) -> ChatResponse:
+    async def call_backend(body: dict, request: Request) -> ChatResponse:
         if scheduler is None:
             return await _timed_backend(body)
-        async with scheduler.slot(deadline):
+        async with scheduler.slot(deadline_for(request), priority_of(request)):
             return await _timed_backend(body)
 
     async def _timed_backend(body: dict) -> ChatResponse:
@@ -269,13 +289,14 @@ def create_app(
             metrics.backend_calls += 1
             metrics.backend_seconds += time.perf_counter() - start
 
-    async def open_slot(deadline: float | None):
+    async def open_slot(request: Request):
         """Take a scheduler slot now (raising Overloaded before any bytes are
         sent); returns the callback that frees it."""
         if scheduler is None:
             return lambda: None
-        await scheduler.acquire(deadline)
-        return scheduler.release
+        priority = priority_of(request)
+        await scheduler.acquire(deadline_for(request), priority)
+        return lambda: scheduler.release(priority)
 
     def stream_reply(chunks, outcome: str, from_backend: bool = False, on_complete=None,
                      release=lambda: None, request: Request | None = None,
@@ -318,10 +339,9 @@ def create_app(
         )
 
     async def streaming(body: dict, request: Request) -> StreamingResponse:
-        deadline = deadline_for(request)
         if not is_cacheable(body):
             check_budget(request)
-            release = await open_slot(deadline)
+            release = await open_slot(request)
             return stream_reply(
                 backend.stream(body), "bypass", from_backend=True, release=release, request=request
             )
@@ -346,7 +366,7 @@ def create_app(
                 return stream_reply(_replay(asyncio.shield(pending)), "coalesced", request=request)
 
         check_budget(request)
-        release = await open_slot(deadline)
+        release = await open_slot(request)
         start = time.perf_counter()
 
         def finish(done: StreamFanout) -> None:
@@ -389,6 +409,11 @@ def create_app(
                 "Retry-After": str(max(1, math.ceil(exc.retry_after))),
             },
         )
+
+    @app.exception_handler(BadPriority)
+    async def bad_priority(request: Request, exc: BadPriority) -> JSONResponse:
+        error = {"message": str(exc), "type": "invalid_request_error", "code": "invalid_priority"}
+        return JSONResponse({"error": error}, status_code=400)
 
     @app.exception_handler(UnknownKey)
     async def unauthorized(request: Request, exc: UnknownKey) -> JSONResponse:
@@ -437,13 +462,17 @@ def create_app(
 
     async def _chat_completions(request: Request) -> JSONResponse | StreamingResponse:
         request.state.arrival = scheduler.clock() if scheduler is not None else 0.0
+        priority = request.headers.get(PRIORITY_HEADER, "interactive").strip().lower()
+        if priority not in PRIORITIES:
+            raise BadPriority(f"{PRIORITY_HEADER} must be one of {', '.join(PRIORITIES)}")
+        request.state.priority = priority
+        metrics.by_priority[priority] += 1
         if tenants is not None:
             request.state.tenant = tenants.identify(request.headers)
             tenants.admit(request.state.tenant)
         body = await request.json()
         current_category.set(request.headers.get(CATEGORY_HEADER, "default"))
-        raw_deadline = request.headers.get(DEADLINE_HEADER)
-        budget = float(raw_deadline) / 1000 if raw_deadline is not None else default_slo_s
+        budget = budget_for(request)
         # On time.monotonic, the replica router's default clock (cost_slo routing).
         current_deadline.set(None if budget is None else time.monotonic() + budget)
         metrics.requests += 1
@@ -453,7 +482,7 @@ def create_app(
             return await streaming(body, request)
         if not is_cacheable(body):
             check_budget(request)
-            return reply(await call_backend(body, deadline_for(request)), "bypass", request)
+            return reply(await call_backend(body, request), "bypass", request)
 
         category = request.headers.get(CATEGORY_HEADER, "default")
         key, namespace = cache_key(body, request)
@@ -478,7 +507,7 @@ def create_app(
         future: asyncio.Future[ChatResponse] = asyncio.get_running_loop().create_future()
         inflight[key] = future
         try:
-            response = await call_backend(body, deadline_for(request))
+            response = await call_backend(body, request)
         except Exception as exc:
             future.set_exception(exc)
             future.exception()  # mark retrieved so waiters own the error
@@ -545,6 +574,12 @@ def render_prometheus(
     ]
     for outcome, n in metrics.by_outcome.items():
         lines.append(f'posteriorcache_requests_total{{outcome="{outcome}"}} {n}')
+    lines += [
+        "# HELP posteriorcache_priority_requests_total Chat completion requests by priority class.",
+        "# TYPE posteriorcache_priority_requests_total counter",
+    ]
+    for priority, n in metrics.by_priority.items():
+        lines.append(f'posteriorcache_priority_requests_total{{priority="{priority}"}} {n}')
     c = cache.stats()
     lines += [
         "# HELP posteriorcache_backend_calls_total Requests forwarded to the backend.",
@@ -600,6 +635,12 @@ def render_prometheus(
             "# HELP posteriorcache_queue_wait_seconds_total Time requests spent queued.",
             "# TYPE posteriorcache_queue_wait_seconds_total counter",
             f"posteriorcache_queue_wait_seconds_total {st['queue_wait_seconds']:.6f}",
+            "# HELP posteriorcache_batch_active Batch-priority backend calls in flight.",
+            "# TYPE posteriorcache_batch_active gauge",
+            f"posteriorcache_batch_active {st['active_batch']}",
+            "# HELP posteriorcache_batch_queue_depth Batch requests waiting for spare capacity.",
+            "# TYPE posteriorcache_batch_queue_depth gauge",
+            f"posteriorcache_batch_queue_depth {st['batch_queue_depth']}",
         ]
     if router is not None:  # a ReplicaRouter's stats() method
         rs = router()

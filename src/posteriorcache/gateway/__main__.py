@@ -214,6 +214,19 @@ def build_parser() -> argparse.ArgumentParser:
         "--max-queue", type=int, default=None, help="shed arrivals beyond this many waiting"
     )
     p.add_argument(
+        "--batch-reserve",
+        type=int,
+        default=0,
+        help="with --max-concurrency: backend slots that X-PosteriorCache-Priority: batch "
+        "requests may never use, kept free for interactive traffic",
+    )
+    p.add_argument(
+        "--max-batch-queue",
+        type=int,
+        default=None,
+        help="shed batch-priority arrivals beyond this many waiting (default: unbounded)",
+    )
+    p.add_argument(
         "--slo-ms",
         type=float,
         default=None,
@@ -341,7 +354,12 @@ def build_app(args: argparse.Namespace):
         else None
     )
     scheduler = (
-        DeadlineScheduler(args.max_concurrency, max_queue=args.max_queue)
+        DeadlineScheduler(
+            args.max_concurrency,
+            max_queue=args.max_queue,
+            batch_reserve=args.batch_reserve,
+            max_batch_queue=args.max_batch_queue,
+        )
         if args.max_concurrency is not None
         else None
     )

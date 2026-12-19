@@ -13,4 +13,5 @@ semantic_threshold = 0.92   # serve near-duplicate prompts
 price_per_mtok = 0.60       # report dollars saved
 max_concurrency = 32        # backend calls in flight; the rest queue earliest-deadline-first
 max_queue = 512             # shed arrivals beyond this with a 429
+batch_reserve = 8           # slots X-PosteriorCache-Priority: batch requests never use
 slo_ms = 10000              # default deadline when no X-PosteriorCache-Deadline-Ms header

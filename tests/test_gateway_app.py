@@ -509,3 +509,74 @@ def test_stream_coalescing_can_be_disabled():
 
     outcomes = [r.headers["x-posteriorcache"] for r in asyncio.run(scenario())]
     assert outcomes == ["miss"] * 3 and backend.stream_calls == 3
+
+
+def test_batch_priority_yields_to_interactive_and_skips_default_slo():
+    from posteriorcache.gateway.scheduler import DeadlineScheduler
+
+    backend, gate = _gated_backend()
+    order = []
+    inner = backend.complete
+
+    async def record(b):
+        order.append(b["messages"][0]["content"])
+        return await inner(b)
+
+    backend.complete = record
+    # A 150 ms default SLO would shed anything queued behind the gate, but
+    # batch work carries no deadline unless it sends one.
+    app = create_app(backend, scheduler=DeadlineScheduler(1), default_slo_s=0.15)
+    batch = {"X-PosteriorCache-Priority": "batch"}
+
+    async def scenario():
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://gw") as client:
+            post = client.post
+            first = asyncio.create_task(post("/v1/chat/completions", json=body("first")))
+            await asyncio.sleep(0.02)
+            bulk = asyncio.create_task(post("/v1/chat/completions", json=body("bulk"), headers=batch))
+            await asyncio.sleep(0.02)
+            chat = asyncio.create_task(
+                post(
+                    "/v1/chat/completions",
+                    json=body("chat"),
+                    headers={"X-PosteriorCache-Deadline-Ms": "5000"},
+                )
+            )
+            await asyncio.sleep(0.3)  # past the default SLO
+            gate.set()
+            return await asyncio.gather(first, bulk, chat)
+
+    responses = asyncio.run(scenario())
+    assert [r.status_code for r in responses] == [200, 200, 200]
+    assert order == ["first", "chat", "bulk"]
+    stats = TestClient(app).get("/stats").json()
+    assert stats["gateway"]["requests_by_priority"] == {"interactive": 2, "batch": 1}
+    assert stats["scheduler"]["admitted_batch"] == 1
+
+
+def test_unknown_priority_is_a_400():
+    client = TestClient(create_app(MockBackend(time_scale=0)))
+    r = client.post(
+        "/v1/chat/completions", json=body(), headers={"X-PosteriorCache-Priority": "urgent"}
+    )
+    assert r.status_code == 400
+    assert r.json()["error"]["code"] == "invalid_priority"
+
+
+def test_batch_reserve_cli_flags_and_metrics():
+    from posteriorcache.gateway.__main__ import build_app, build_parser
+
+    args = ["--max-concurrency", "4", "--batch-reserve", "1", "--max-batch-queue", "8"]
+    app = build_app(build_parser().parse_args(args + ["--mock-time-scale", "0"]))
+    assert app.state.scheduler.batch_reserve == 1
+    assert app.state.scheduler.max_batch_queue == 8
+    client = TestClient(app)
+    r = client.post(
+        "/v1/chat/completions", json=body(), headers={"X-PosteriorCache-Priority": "Batch"}
+    )
+    assert r.status_code == 200
+    text = client.get("/metrics").text
+    assert 'posteriorcache_priority_requests_total{priority="batch"} 1' in text
+    assert "posteriorcache_batch_active 0" in text
+    assert "posteriorcache_batch_queue_depth 0" in text
