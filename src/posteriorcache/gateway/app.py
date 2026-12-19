@@ -65,6 +65,7 @@ from .backends import Backend, ChatResponse, list_models
 from .batches import BatchError, BatchStore
 from .cache_control import CacheDirectives, parse_cache_control
 from .cascade import current_category
+from .embeddings import BadEmbeddingRequest, EmbeddingService
 from .costroute import current_deadline
 from .lint import lint_request
 from .response_cache import ResponseCache, is_cacheable, request_key
@@ -185,6 +186,7 @@ def create_app(
     batch_api: bool = True,
     batch_concurrency: int = 16,
     batch_state_dir: str | None = None,
+    embeddings: EmbeddingService | None = None,
 ) -> FastAPI:
     """Build the gateway. ``dollars_per_mtok`` prices backend tokens so the
     gateway can report the dollars its caches saved. ``scheduler`` bounds
@@ -209,7 +211,11 @@ def create_app(
     ``/v1/batches``): each batch line is replayed through this gateway as a
     ``batch``-priority request, at most ``batch_concurrency`` at a time.
     ``batch_state_dir`` makes files and batches durable: unfinished batches are
-    resumed when the app starts, re-sending only lines without a result."""
+    resumed when the app starts, re-sending only lines without a result.
+
+    ``/v1/embeddings`` is served when the backend has ``embed()``: each input
+    is cached on its own (:mod:`.embeddings`), so only inputs nobody has
+    embedded yet go upstream. Pass ``embeddings`` to size the cache."""
     if cache_scope not in ("shared", "tenant"):
         raise ValueError(f"cache_scope must be 'shared' or 'tenant', not {cache_scope!r}")
     cache = cache if cache is not None else ResponseCache()
@@ -253,6 +259,9 @@ def create_app(
 
         batches = BatchStore(send_line, concurrency=batch_concurrency, state_dir=batch_state_dir)
     app.state.batches = batches
+    if embeddings is None and hasattr(backend, "embed"):
+        embeddings = EmbeddingService(backend.embed)
+    app.state.embeddings = embeddings
 
     def owner_of(request: Request) -> str:
         return getattr(request.state, "tenant", "default")
@@ -558,6 +567,60 @@ def create_app(
         store(key, body, response, category, owner, namespace, cc)
         return reply(response, "miss", request)
 
+    @app.exception_handler(BadEmbeddingRequest)
+    async def bad_embedding(request: Request, exc: BadEmbeddingRequest) -> JSONResponse:
+        error = {"message": str(exc), "type": "invalid_request_error", "code": "invalid_input"}
+        return JSONResponse({"error": error}, status_code=400)
+
+    @app.post("/v1/embeddings", response_model=None)
+    async def create_embeddings(request: Request) -> JSONResponse:
+        """OpenAI ``embeddings.create`` with a per-input cache: the reply says
+        ``X-PosteriorCache: hit|coalesced|partial|miss|bypass`` and
+        ``X-PosteriorCache-Inputs-Cached: <served without upstream>/<inputs>``."""
+        if embeddings is None:
+            error = {"message": "the backend does not serve embeddings", "type": "invalid_request_error"}
+            return JSONResponse({"error": error}, status_code=404)
+        request.state.arrival = scheduler.clock() if scheduler is not None else 0.0
+        priority = request.headers.get(PRIORITY_HEADER, "interactive").strip().lower()
+        if priority not in PRIORITIES:
+            raise BadPriority(f"{PRIORITY_HEADER} must be one of {', '.join(PRIORITIES)}")
+        request.state.priority = priority
+        if tenants is not None:
+            request.state.tenant = tenants.identify(request.headers)
+            tenants.admit(request.state.tenant)
+        body = await request.json()
+        if not isinstance(body, dict):
+            raise BadEmbeddingRequest("request body must be a JSON object")
+        cc = directives(request)
+        use_cache = cc.lookup and not cc.no_store
+
+        async def upstream(up_body: dict) -> dict:
+            check_budget(request)
+            if scheduler is None:
+                return await _timed_embed(up_body)
+            async with scheduler.slot(deadline_for(request), priority_of(request)):
+                return await _timed_embed(up_body)
+
+        namespace = owner_of(request) if cache_scope == "tenant" else ""
+        try:
+            resp, out = await embeddings.embed(body, namespace, use_cache, upstream)
+        except UPSTREAM_ERRORS as exc:
+            return upstream_failed(exc)
+        label = out.label if use_cache else "bypass"
+        if tenants is not None:
+            tenants.record(request.state.tenant, label, out.upstream_tokens)
+        headers = reply_headers(label, None)
+        headers["X-PosteriorCache-Inputs-Cached"] = f"{out.inputs - out.upstream}/{out.inputs}"
+        return JSONResponse(resp, headers=headers)
+
+    async def _timed_embed(body: dict) -> dict:
+        start = time.perf_counter()
+        try:
+            return await backend.embed(body)  # type: ignore[attr-defined]
+        finally:
+            metrics.backend_calls += 1
+            metrics.backend_seconds += time.perf_counter() - start
+
     @app.post("/v1/lint")
     async def lint(request: Request) -> dict[str, Any]:
         """Check a chat request's layout for prefix-cache busters."""
@@ -575,6 +638,7 @@ def create_app(
             cascade=getattr(backend, "cascade_stats", None),
             snapshot=snapshot,
             batches=batches,
+            embeddings=embeddings,
         )
 
     async def served_models() -> list[str]:
@@ -631,6 +695,8 @@ def create_app(
             out["snapshot"] = snapshot.stats()
         if batches is not None:
             out["batches"] = batches.stats()
+        if embeddings is not None:
+            out["embeddings"] = embeddings.stats()
         return out
 
     return app
@@ -645,6 +711,7 @@ def render_prometheus(
     snapshot: CacheSnapshotter | None = None,
     cascade: Any = None,
     batches: BatchStore | None = None,
+    embeddings: EmbeddingService | None = None,
 ) -> str:
     """Metrics in the Prometheus text exposition format."""
     lines = [
@@ -829,6 +896,22 @@ def render_prometheus(
             "# TYPE posteriorcache_batch_resumed_lines_total counter",
             f'posteriorcache_batch_resumed_lines_total{{action="resent"}} {bs["resumed_lines"]}',
             f'posteriorcache_batch_resumed_lines_total{{action="kept"}} {bs["skipped_lines"]}',
+        ]
+    if embeddings is not None:
+        es = embeddings.stats()
+        lines += [
+            "# HELP posteriorcache_embedding_inputs_total Embedding inputs by how they were served.",
+            "# TYPE posteriorcache_embedding_inputs_total counter",
+        ]
+        for k in ("hits", "coalesced", "duplicates", "upstream_inputs"):
+            lines.append(f'posteriorcache_embedding_inputs_total{{outcome="{k.removesuffix("_inputs")}"}} {es[k]}')
+        lines += [
+            "# HELP posteriorcache_embedding_upstream_calls_total Upstream embedding calls.",
+            "# TYPE posteriorcache_embedding_upstream_calls_total counter",
+            f"posteriorcache_embedding_upstream_calls_total {es['upstream_calls']}",
+            "# HELP posteriorcache_embedding_cache_entries Cached embedding vectors.",
+            "# TYPE posteriorcache_embedding_cache_entries gauge",
+            f"posteriorcache_embedding_cache_entries {es['entries']}",
         ]
     if cascade is not None:  # a CascadeBackend's cascade_stats() method
         cs = cascade()

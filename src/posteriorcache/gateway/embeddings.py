@@ -146,8 +146,17 @@ class EmbeddingService:
         self.totals = EmbedOutcome()
 
     async def embed(
-        self, body: dict[str, Any], namespace: str = "", use_cache: bool = True
+        self,
+        body: dict[str, Any],
+        namespace: str = "",
+        use_cache: bool = True,
+        upstream: EmbedFn | None = None,
     ) -> tuple[dict[str, Any], EmbedOutcome]:
+        """Serve one request. ``namespace`` partitions the cache (per tenant);
+        ``use_cache=False`` sends every input upstream and stores nothing;
+        ``upstream`` replaces the backend call for this request (the gateway
+        wraps it in budget checks and a scheduler slot), and is only called
+        when some input is missing."""
         items = normalize_inputs(body.get("input"))
         model = str(body.get("model", ""))
         dims = body.get("dimensions")
@@ -174,7 +183,8 @@ class EmbeddingService:
             else:
                 missing[key] = item
         if missing:
-            found.update(await self._fetch(body, missing, out, use_cache))
+            fetch = upstream or self._embed
+            found.update(await self._fetch(fetch, body, missing, out, use_cache))
         for key, fut in waits.items():
             found[key] = await asyncio.shield(fut)
         model_out = body.get("model", model)
@@ -200,6 +210,7 @@ class EmbeddingService:
 
     async def _fetch(
         self,
+        fetch: EmbedFn,
         body: dict[str, Any],
         missing: dict[str, EmbedInput],
         out: EmbedOutcome,
@@ -211,7 +222,7 @@ class EmbeddingService:
             self._inflight.update(futures)
         upstream_body = {**body, "input": list(missing.values()), "encoding_format": "float"}
         try:
-            resp = await self._embed(upstream_body)
+            resp = await fetch(upstream_body)
             vectors = _vectors(resp, len(missing))
         except Exception as exc:
             for fut in futures.values():

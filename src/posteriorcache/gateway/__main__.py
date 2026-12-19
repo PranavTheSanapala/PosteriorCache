@@ -9,6 +9,7 @@ from ..costmodel import CostModel
 from .app import create_app
 from .backends import MockBackend, OpenAICompatibleBackend
 from .cascade import CASCADE_POLICIES, CascadeBackend
+from .embeddings import EmbeddingCache, EmbeddingService
 from .response_cache import ResponseCache
 from .hedging import HedgePolicy
 from .router import POLICIES, ReplicaRouter
@@ -187,6 +188,12 @@ def build_parser() -> argparse.ArgumentParser:
         default=16,
         help="OpenAI Batch API (/v1/files, /v1/batches): lines of one batch in flight; "
         "0 turns the Batch API off",
+    )
+    p.add_argument(
+        "--embedding-cache-size",
+        type=int,
+        default=100_000,
+        help="/v1/embeddings: vectors kept in the per-input LRU cache (default 100000)",
     )
     p.add_argument(
         "--batch-state-dir",
@@ -412,6 +419,11 @@ def build_app(args: argparse.Namespace):
         batch_api=args.batch_concurrency > 0,
         batch_concurrency=max(1, args.batch_concurrency),
         batch_state_dir=args.batch_state_dir,
+        embeddings=(
+            EmbeddingService(backend.embed, EmbeddingCache(args.embedding_cache_size))
+            if hasattr(backend, "embed")
+            else None
+        ),
         snapshot=(
             CacheSnapshotter(cache, args.cache_snapshot, args.snapshot_interval or None)
             if args.cache_snapshot

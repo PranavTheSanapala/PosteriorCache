@@ -154,3 +154,90 @@ def test_router_embed_fails_over():
     resp = run(router.embed({"model": "m", "input": ["a", "b"]}))
     assert len(resp["data"]) == 2 and good.embed_calls == 1
     assert router.retries == 1
+
+
+# --- gateway integration -------------------------------------------------
+from fastapi.testclient import TestClient  # noqa: E402
+
+from posteriorcache.gateway.app import create_app  # noqa: E402
+from posteriorcache.gateway.tenants import TenantLimiter  # noqa: E402
+
+
+def test_gateway_embeddings_endpoint_caches_per_input():
+    backend = MockBackend(time_scale=0)
+    client = TestClient(create_app(backend))
+    r = client.post("/v1/embeddings", json={"model": "m", "input": ["a", "b"]})
+    assert r.status_code == 200 and r.headers["x-posteriorcache"] == "miss"
+    assert r.headers["x-posteriorcache-inputs-cached"] == "0/2"
+    body = r.json()
+    assert body["object"] == "list" and [d["index"] for d in body["data"]] == [0, 1]
+    r = client.post("/v1/embeddings", json={"model": "m", "input": ["a", "c"]})
+    assert r.headers["x-posteriorcache"] == "partial"
+    assert r.headers["x-posteriorcache-inputs-cached"] == "1/2"
+    r = client.post("/v1/embeddings", json={"model": "m", "input": "c", "encoding_format": "base64"})
+    assert r.headers["x-posteriorcache"] == "hit" and isinstance(r.json()["data"][0]["embedding"], str)
+    assert backend.embed_inputs == 3
+    r = client.post("/v1/embeddings", json={"model": "m", "input": "c"}, headers={"Cache-Control": "no-cache"})
+    assert r.headers["x-posteriorcache"] == "bypass" and backend.embed_inputs == 4
+    stats = client.get("/stats").json()["embeddings"]
+    assert stats["hits"] == 2 and stats["upstream_inputs"] == 4  # the bypass went upstream too
+    metrics = client.get("/metrics").text
+    assert 'posteriorcache_embedding_inputs_total{outcome="hits"} 2' in metrics
+    assert "posteriorcache_embedding_upstream_calls_total 3" in metrics
+
+
+def test_gateway_embeddings_rejects_bad_input():
+    client = TestClient(create_app(MockBackend(time_scale=0)))
+    r = client.post("/v1/embeddings", json={"model": "m", "input": []})
+    assert r.status_code == 400 and r.json()["error"]["code"] == "invalid_input"
+    r = client.post("/v1/embeddings", json=["nope"])
+    assert r.status_code == 400
+
+
+def test_gateway_embeddings_404_without_embed_backend():
+    class ChatOnly:
+        async def complete(self, body):
+            return {}
+
+    client = TestClient(create_app(ChatOnly()))
+    assert client.post("/v1/embeddings", json={"model": "m", "input": "a"}).status_code == 404
+
+
+def test_gateway_embeddings_upstream_error_is_502():
+    class Down(MockBackend):
+        async def embed(self, body):
+            raise httpx.ConnectError("down")
+
+    client = TestClient(create_app(Down(time_scale=0)))
+    r = client.post("/v1/embeddings", json={"model": "m", "input": "a"})
+    assert r.status_code == 502 and r.headers["x-posteriorcache"] == "upstream_error"
+
+
+def test_gateway_embedding_hits_are_free_against_token_budget():
+    lim = TenantLimiter(tokens_per_minute=1)
+    backend = MockBackend(time_scale=0)
+    client = TestClient(create_app(backend, tenants=lim))
+    assert client.post("/v1/embeddings", json={"model": "m", "input": "abcdefgh"}).status_code == 200
+    for _ in range(2):  # budget overdrawn, but repeats never reach the backend
+        r = client.post("/v1/embeddings", json={"model": "m", "input": "abcdefgh"})
+        assert r.status_code == 200 and r.headers["x-posteriorcache"] == "hit"
+    r = client.post("/v1/embeddings", json={"model": "m", "input": ["abcdefgh", "new"]})
+    assert r.status_code == 429
+    assert backend.embed_calls == 1
+
+
+def test_gateway_embeddings_tenant_scope_isolates():
+    backend = MockBackend(time_scale=0)
+    client = TestClient(create_app(backend, cache_scope="tenant", tenants=TenantLimiter()))
+    for tenant in ("a", "b", "a"):
+        client.post(
+            "/v1/embeddings", json={"model": "m", "input": "x"}, headers={"X-PosteriorCache-Tenant": tenant}
+        )
+    assert backend.embed_calls == 2
+
+
+def test_cli_sizes_embedding_cache():
+    from posteriorcache.gateway.__main__ import build_app, parse_args
+
+    app = build_app(parse_args(["--embedding-cache-size", "7"]))
+    assert app.state.embeddings.cache.capacity == 7
