@@ -124,3 +124,95 @@ def test_cancelled_waiter_does_not_leak_a_slot():
 def test_rejects_zero_concurrency():
     with pytest.raises(ValueError):
         DeadlineScheduler(0)
+
+
+def test_batch_never_takes_reserved_slots():
+    async def main():
+        s = DeadlineScheduler(3, clock=FakeClock(), batch_reserve=1)
+        await s.acquire(priority="batch")
+        await s.acquire(priority="batch")
+        third = asyncio.create_task(s.acquire(priority="batch"))
+        await asyncio.sleep(0)
+        assert not third.done() and s.batch_queue_depth == 1
+        await s.acquire(5.0)  # the reserved slot is still free for interactive work
+        assert s.active == 3 and s.active_batch == 2
+        s.release("batch")  # 1 free slot = the reserve: batch still waits
+        await asyncio.sleep(0)
+        assert not third.done()
+        s.release()
+        await third
+        assert s.active_batch == 2 and s.admitted_batch == 3
+
+    run(main())
+
+
+def test_interactive_waiters_go_before_batch_waiters():
+    async def main():
+        s = DeadlineScheduler(1, clock=FakeClock())
+        await s.acquire()
+        order = []
+
+        async def waiter(name, priority, deadline=None):
+            async with s.slot(deadline, priority):
+                order.append(name)
+
+        tasks = [
+            asyncio.create_task(waiter("batch-1", "batch")),
+            asyncio.create_task(waiter("batch-2", "batch")),
+            asyncio.create_task(waiter("chat", "interactive")),
+        ]
+        await asyncio.sleep(0)
+        s.release()
+        await asyncio.gather(*tasks)
+        assert order == ["chat", "batch-1", "batch-2"]
+        assert s.active == 0 and s.active_batch == 0
+
+    run(main())
+
+
+def test_batch_waits_while_interactive_queue_is_nonempty():
+    async def main():
+        s = DeadlineScheduler(2, clock=FakeClock())
+        await s.acquire()
+        await s.acquire()
+        chat = asyncio.create_task(s.acquire(10.0))
+        await asyncio.sleep(0)
+        batch = asyncio.create_task(s.acquire(priority="batch"))
+        await asyncio.sleep(0)
+        assert not batch.done()  # a free-looking slot is not enough
+        s.release()
+        await chat
+        assert not batch.done()
+        s.release()
+        await batch
+        assert s.active_batch == 1
+
+    run(main())
+
+
+def test_full_batch_queue_sheds_and_cancelled_batch_does_not_leak():
+    async def main():
+        s = DeadlineScheduler(1, clock=FakeClock(), max_batch_queue=1)
+        await s.acquire()
+        waiting = asyncio.create_task(s.acquire(priority="batch"))
+        await asyncio.sleep(0)
+        with pytest.raises(Overloaded) as err:
+            await s.acquire(priority="batch")
+        assert err.value.reason == "queue_full"
+        waiting.cancel()
+        await asyncio.sleep(0)
+        s.release()
+        assert s.active == 0 and s.active_batch == 0
+
+    run(main())
+
+
+def test_rejects_bad_reserve_and_priority():
+    with pytest.raises(ValueError):
+        DeadlineScheduler(2, batch_reserve=2)
+
+    async def main():
+        with pytest.raises(ValueError):
+            await DeadlineScheduler(1).acquire(priority="urgent")
+
+    run(main())
