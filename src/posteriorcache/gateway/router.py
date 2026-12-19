@@ -527,6 +527,32 @@ class ReplicaRouter:
             self._observe(i, t0, load, body, None)
             return
 
+    async def embed(self, body: dict[str, Any]) -> dict[str, Any]:
+        """Embeddings go to the least-loaded healthy replica, failing over like
+        chat calls; they skip prefix affinity and SLO cost tracking."""
+        tried: set[int] = set()
+        while True:
+            i = self._least_loaded(self._candidates(tried))
+            tried.add(i)
+            r = self.replicas[i]
+            r.tick(self.clock())
+            r.in_flight += 1
+            try:
+                resp = await self.backends[i].embed(body)
+            except Exception as exc:
+                if not is_replica_fault(exc):
+                    raise
+                self.record_failure(i)
+                if self._give_up(tried):
+                    raise
+                continue
+            finally:
+                r.tick(self.clock())
+                r.in_flight -= 1
+            self.record_success(i)
+            r.requests += 1
+            return resp
+
     async def models(self) -> list[str]:
         """Union of the healthy replicas' model ids (unreachable ones skipped)."""
         ids: list[str] = []

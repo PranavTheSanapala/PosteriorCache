@@ -85,6 +85,7 @@ class MockBackend:
         prefix_cache_blocks: int = 0,
         quality: Callable[[str], float] | None = None,
         model_id: str = "mock",
+        embedding_dim: int = 64,
     ):
         self.cost = cost or CostModel()
         self.model_id = model_id
@@ -95,6 +96,9 @@ class MockBackend:
         self.calls = 0
         self.prompt_tokens_processed = 0
         self.prefix_tokens_reused = 0
+        self.embedding_dim = embedding_dim
+        self.embed_calls = 0
+        self.embed_inputs = 0
 
     def _prefix_hit_chars(self, prompt: str) -> int:
         """Look up and then insert ``prompt``'s blocks; return cached chars."""
@@ -151,6 +155,34 @@ class MockBackend:
             if i:
                 await self._sleep(step)
             yield chunk
+
+    async def embed(self, body: dict[str, Any]) -> dict[str, Any]:
+        """OpenAI ``embeddings.create``: a deterministic unit vector per input
+        (``dimensions`` long, default ``embedding_dim``), after one batched
+        prefill over all inputs."""
+        import random
+
+        raw = body.get("input")
+        items = [raw] if isinstance(raw, str) or (raw and isinstance(raw[0], int)) else raw
+        dims = int(body.get("dimensions") or self.embedding_dim)
+        self.embed_calls += 1
+        self.embed_inputs += len(items)
+        counts = [len(x) if isinstance(x, list) else approx_tokens(x) for x in items]
+        await self._sleep(self.cost.prefill_time(sum(counts)))
+        data = []
+        for i, item in enumerate(items):
+            seed = hashlib.sha256(repr(item).encode()).digest()
+            rng = random.Random(seed)
+            vec = [rng.gauss(0.0, 1.0) for _ in range(dims)]
+            norm = sum(v * v for v in vec) ** 0.5 or 1.0
+            data.append({"object": "embedding", "index": i, "embedding": [v / norm for v in vec]})
+        total = sum(counts)
+        return {
+            "object": "list",
+            "data": data,
+            "model": body.get("model", self.model_id),
+            "usage": {"prompt_tokens": total, "total_tokens": total},
+        }
 
     def _response(self, body: ChatRequest, prompt: str, n_prompt: int, n_out: int) -> ChatResponse:
         digest = hashlib.sha256(prompt.encode()).hexdigest()[:12]
@@ -209,6 +241,11 @@ class OpenAICompatibleBackend:
                 chunk = parse_sse_line(line)
                 if chunk is not None:
                     yield chunk
+
+    async def embed(self, body: dict[str, Any]) -> dict[str, Any]:
+        resp = await self.client.post("/embeddings", json=body)
+        resp.raise_for_status()
+        return resp.json()
 
     async def models(self) -> list[str]:
         """Ids from the upstream's ``GET /models``."""
