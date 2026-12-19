@@ -5,7 +5,8 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import time
-from typing import Any, Protocol
+from collections import OrderedDict
+from typing import Any, AsyncIterator, Callable, Protocol
 
 from ..costmodel import CostModel
 
@@ -15,6 +16,19 @@ ChatResponse = dict[str, Any]
 
 class Backend(Protocol):
     async def complete(self, body: ChatRequest) -> ChatResponse: ...
+
+    def stream(self, body: ChatRequest) -> AsyncIterator[dict[str, Any]]:
+        """Yield ``chat.completion.chunk`` dicts for a ``stream: true`` request."""
+        ...
+
+
+async def list_models(backend: Backend) -> list[str]:
+    """Model ids a backend serves (``backend.models()``), deduplicated in
+    order; ``[]`` for a backend that cannot list its models."""
+    fn = getattr(backend, "models", None)
+    if fn is None:
+        return []
+    return list(dict.fromkeys(await fn()))
 
 
 def approx_tokens(text: str) -> int:
@@ -32,44 +46,132 @@ def prompt_text(body: ChatRequest) -> str:
     return "\n".join(parts)
 
 
+BLOCK_CHARS = 64  # about 16 tokens, the usual paged-KV block size
+
+
+def prefix_blocks(text: str, block_chars: int = BLOCK_CHARS) -> list[str]:
+    """Chained hashes of the full ``block_chars`` blocks of ``text``, so block
+    ``i``'s hash identifies the whole prefix up to it (vLLM APC style)."""
+    hashes, h = [], ""
+    for i in range(0, len(text) - block_chars + 1, block_chars):
+        h = hashlib.blake2b((h + text[i : i + block_chars]).encode(), digest_size=8).hexdigest()
+        hashes.append(h)
+    return hashes
+
+
 class MockBackend:
     """Deterministic fake LLM whose latency follows the simulator's cost model.
 
     Useful for tests, demos and load tests without a GPU. ``time_scale``
     shrinks the simulated latency (0 means no sleeping at all).
+
+    ``prefix_cache_blocks`` > 0 gives the replica its own LRU KV prefix cache
+    of that many 64-character blocks, like a vLLM/SGLang server: the cached
+    prefix of a prompt skips prefill. This is what makes routing matter when
+    several replicas sit behind one gateway.
+
+    ``quality(prompt)`` is the chance (0..1) that this model answers the
+    prompt well. When a request asks for ``logprobs``, the reply carries
+    OpenAI-style token logprobs: confident (about -0.05) for a good answer,
+    unsure (about -2.5) otherwise, decided by a hash of the prompt so it is
+    deterministic. This lets tests and benchmarks model a weaker, cheaper
+    model for cascade routing.
     """
 
-    def __init__(self, cost: CostModel | None = None, time_scale: float = 1.0):
+    def __init__(
+        self,
+        cost: CostModel | None = None,
+        time_scale: float = 1.0,
+        prefix_cache_blocks: int = 0,
+        quality: Callable[[str], float] | None = None,
+        model_id: str = "mock",
+    ):
         self.cost = cost or CostModel()
+        self.model_id = model_id
+        self.quality = quality
         self.time_scale = time_scale
+        self.prefix_cache_blocks = prefix_cache_blocks
+        self._blocks: OrderedDict[str, None] = OrderedDict()
         self.calls = 0
         self.prompt_tokens_processed = 0
+        self.prefix_tokens_reused = 0
 
-    async def complete(self, body: ChatRequest) -> ChatResponse:
+    def _prefix_hit_chars(self, prompt: str) -> int:
+        """Look up and then insert ``prompt``'s blocks; return cached chars."""
+        if self.prefix_cache_blocks <= 0:
+            return 0
+        blocks = prefix_blocks(prompt)
+        hit = 0
+        for h in blocks:
+            if h not in self._blocks:
+                break
+            hit += 1
+        for h in blocks:
+            self._blocks[h] = None
+            self._blocks.move_to_end(h)
+        while len(self._blocks) > self.prefix_cache_blocks:
+            self._blocks.popitem(last=False)
+        return hit * BLOCK_CHARS
+
+    def _account(self, body: ChatRequest) -> tuple[str, int, int, int]:
+        """Return the prompt, its token count, the output length, and how many
+        prompt tokens still need prefill after the replica's prefix cache."""
         self.calls += 1
         prompt = prompt_text(body)
         n_prompt = approx_tokens(prompt)
-        n_out = int(body.get("max_tokens") or 32)
-        self.prompt_tokens_processed += n_prompt
-        latency = self.cost.prefill_time(n_prompt) + n_out * self.cost.decode_step_time(
-            1, n_prompt
-        )
+        cached = max(0, min(n_prompt - 1, self._prefix_hit_chars(prompt) // 4))
+        self.prefix_tokens_reused += cached
+        self.prompt_tokens_processed += n_prompt - cached
+        return prompt, n_prompt, int(body.get("max_tokens") or 32), n_prompt - cached
+
+    async def _sleep(self, seconds: float) -> None:
         if self.time_scale > 0:
-            await asyncio.sleep(latency * self.time_scale)
+            await asyncio.sleep(seconds * self.time_scale)
+
+    async def models(self) -> list[str]:
+        return [self.model_id]
+
+    async def complete(self, body: ChatRequest) -> ChatResponse:
+        prompt, n_prompt, n_out, n_prefill = self._account(body)
+        await self._sleep(
+            self.cost.prefill_time(n_prefill) + n_out * self.cost.decode_step_time(1, n_prompt)
+        )
+        return self._response(body, prompt, n_prompt, n_out)
+
+    async def stream(self, body: ChatRequest) -> AsyncIterator[dict[str, Any]]:
+        """Stream the same reply as ``complete``: the first chunk arrives after
+        prefill, the rest are paced by the decode step time."""
+        from .streaming import response_to_chunks
+
+        prompt, n_prompt, n_out, n_prefill = self._account(body)
+        await self._sleep(self.cost.prefill_time(n_prefill))
+        chunks = list(response_to_chunks(self._response(body, prompt, n_prompt, n_out)))
+        step = n_out * self.cost.decode_step_time(1, n_prompt) / max(1, len(chunks) - 1)
+        for i, chunk in enumerate(chunks):
+            if i:
+                await self._sleep(step)
+            yield chunk
+
+    def _response(self, body: ChatRequest, prompt: str, n_prompt: int, n_out: int) -> ChatResponse:
         digest = hashlib.sha256(prompt.encode()).hexdigest()[:12]
         text = f"mock reply {digest}"
+        choice: dict[str, Any] = {
+            "index": 0,
+            "message": {"role": "assistant", "content": text},
+            "finish_reason": "stop",
+        }
+        if body.get("logprobs"):
+            good = int(digest, 16) / 16**12 < (self.quality(prompt) if self.quality else 1.0)
+            lp = -0.05 if good else -2.5
+            choice["logprobs"] = {
+                "content": [{"token": f"t{i}", "logprob": lp} for i in range(min(n_out, 16))]
+            }
         return {
             "id": f"chatcmpl-mock-{digest}",
             "object": "chat.completion",
             "created": int(time.time()),
             "model": body.get("model", "mock"),
-            "choices": [
-                {
-                    "index": 0,
-                    "message": {"role": "assistant", "content": text},
-                    "finish_reason": "stop",
-                }
-            ],
+            "choices": [choice],
             "usage": {
                 "prompt_tokens": n_prompt,
                 "completion_tokens": n_out,
@@ -93,6 +195,26 @@ class OpenAICompatibleBackend:
         resp = await self.client.post("/chat/completions", json=body)
         resp.raise_for_status()
         return resp.json()
+
+    async def stream(self, body: ChatRequest) -> AsyncIterator[dict[str, Any]]:
+        """Relay the upstream SSE stream chunk by chunk. Asks for a final usage
+        chunk (``stream_options.include_usage``) unless the client set it."""
+        from .streaming import parse_sse_line
+
+        body = {**body, "stream": True}
+        body.setdefault("stream_options", {"include_usage": True})
+        async with self.client.stream("POST", "/chat/completions", json=body) as resp:
+            resp.raise_for_status()
+            async for line in resp.aiter_lines():
+                chunk = parse_sse_line(line)
+                if chunk is not None:
+                    yield chunk
+
+    async def models(self) -> list[str]:
+        """Ids from the upstream's ``GET /models``."""
+        resp = await self.client.get("/models")
+        resp.raise_for_status()
+        return [m["id"] for m in resp.json().get("data", [])]
 
     async def aclose(self) -> None:
         await self.client.aclose()

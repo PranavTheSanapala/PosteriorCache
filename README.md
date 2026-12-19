@@ -30,10 +30,26 @@ likely each one is to be reused, learned online per traffic category.
 | Session-keyed admission on chat + one-shot API traffic (radix cache) | hits 48% to 60%, p99 TTFT -26%; token-level LFU loses 23 points to LRU ([results](docs/results/session-policy-sweep.md)) |
 | Tenant-fair caching next to a noisy neighbour | quiet tenant's hits 40% to 86% |
 | Gateway with posterior admission (load test) | 30% fewer backend calls, mean latency -35% |
+| Gateway deadline scheduler at 2x overload (EDF + shedding vs. FIFO) | interactive in-SLO 4% to 100%, goodput 3.4x ([results](docs/results/gateway-scheduling.md)) |
+| Offline batch priority with 4 reserved slots vs. a shared FIFO queue | backend busy 22% to 84% with chat 99.9% in SLO (FIFO: 0%) ([results](docs/results/batch-priority.md)) |
+| 600-line eval job via `/v1/batches` vs. a client-side loop, with live chat | chat 100% in SLO vs. 26-47%; repeated prompts free (600 lines, 400 calls) ([results](docs/results/batch-api.md)) |
+| Streaming (SSE) through the gateway with the response cache, Zipf FAQ mix | 2.6x req/s, p50 TTFT 7x lower, 63% fewer GPU calls ([results](docs/results/gateway-streaming.md)) |
+| Bursts of identical streamed misses, one upstream stream fanned out | 16x fewer backend calls, p50 TTFT 5.9x lower, 3.1x req/s ([results](docs/results/gateway-fanout.md)) |
+| Cache-aware routing over 4 replicas vs. round robin | prefill tokens halved, p50 TTFT 36% lower, 35% more req/s ([results](docs/results/gateway-routing.md)) |
+| Failover when 1 of 4 replicas hangs (retry + ejection vs. none) | 87.5% to 100% success, 8x fewer calls to the dead replica than retries alone ([results](docs/results/gateway-failover.md)) |
+| Hedged requests with 3% straggling calls (p95, per-token delay) | p99 slowdown 10x to 2.6x for 3.4% extra backend calls ([results](docs/results/gateway-hedging.md)) |
+| Cost-aware SLO routing, 1 fast + 2 spot replicas | 26-50% cheaper than least-loaded at 98.8%+ in SLO (3 ms/token); 19% cheaper at 99.3% (2 ms/token) ([results](docs/results/cost-routing.md)) |
+| Per-tenant rate limits with a noisy neighbour at 150% of capacity | quiet tenant p50 2.2 s to 41 ms; cache hits free against token budgets (4.4x more answers at 70% repeats) ([results](docs/results/gateway-tenants.md)) |
+| Posterior model cascade (small model first, escalate when unsure) | 42% of large-model cost at full quality, median latency 3.4x lower; at a 2x price gap 30% fewer wasted small calls than an always-try cascade ([results](docs/results/model-cascade.md)) |
+| Early-commit streaming through the cascade | streamed TTFT p50 251 ms to 23 ms vs judging the whole small reply, same cost, 99.9% quality ([results](docs/results/cascade-streaming.md)) |
+| Gateway response cache shared with a one-off-prompt flood | fair-share eviction lifts quiet tenants' hits 54% to 80%; per-tenant isolation costs 12-14 pts ([results](docs/results/gateway-cache-share.md)) |
 
 Simulated numbers come from an analytical cost model of a 7B model on one
 A100-class GPU; they compare policies, not absolute hardware speed. Negative
 results (depth-aware eviction, LFU vs. LRU) are reported below too.
+The [results report](docs/report.md) collects the sweeps with figures.
+
+![Prefix-cache hit rate by policy](docs/figures/cache-policies.svg)
 
 ## Quick start
 
@@ -94,7 +110,84 @@ batch prompts tagged with their category. The cache holds only 20 responses.
   backend calls than no caching (12% fewer than plain LRU), with mean latency
   down 35%.
 
+### Overload protection
+
+`--max-concurrency N` caps backend calls in flight and queues the rest in the
+gateway, earliest deadline first. Clients set a budget per request with
+`X-PosteriorCache-Deadline-Ms` (or a default with `--slo-ms`); a request that
+cannot get a slot in time, or arrives to a queue longer than `--max-queue`,
+gets an OpenAI-style 429 with `Retry-After` instead of a slow timeout. Cache
+hits skip the queue. `/stats` and `/metrics` report queue depth, wait time and
+shed counts. Under 2x overload this keeps chat turns 100% inside their SLO
+versus 4% with FIFO ([results](docs/results/gateway-scheduling.md)).
+
+### Streaming
+
+`stream: true` requests are served as server-sent events. Cache hits replay as
+a chunk stream; misses are relayed from the upstream as they arrive, then
+reassembled and offered to the cache, so streaming and plain clients share
+entries. `/metrics` adds a time-to-first-token histogram per outcome
+([results](docs/results/gateway-streaming.md)). Concurrent identical misses
+share one upstream stream: late joiners replay the chunks already sent and then
+follow it live ([results](docs/results/gateway-fanout.md)).
+
+Several upstreams: `--upstream http://gpu0:8000/v1,http://gpu1:8000/v1` puts a
+replica router in front of them. `--route cache_aware` (the default) sends each
+prompt to the replica that already holds its prefix in KV cache and falls back
+to least loaded when the fleet is imbalanced; `round_robin` and `least_loaded`
+are there for comparison ([results](docs/results/gateway-routing.md)). Try it
+without GPUs with `--upstream mock --mock-replicas 4`. A replica that fails
+`--fail-threshold` calls in a row is ejected for `--eject-seconds` and failed
+calls are retried on another replica (`--max-attempts`); if every try fails
+the client gets an OpenAI-style 502 ([results](docs/results/gateway-failover.md)).
+`--hedge-quantile 0.95` copies a call that is still running after the p95
+latency (scaled by `max_tokens`) to a second replica and keeps the first
+answer, capped by `--hedge-budget` ([results](docs/results/gateway-hedging.md)).
+For a mixed fleet, `--route cost_slo --replica-prices 3,1,1` sends each call
+to the cheapest replica whose learned latency bound meets its deadline
+(`X-PosteriorCache-Deadline-Ms` or `--slo-ms`) ([results](docs/results/cost-routing.md)).
+
+Multi-tenant: `--tenant-rps 50 --tenant-tpm 200000` gives each tenant (bearer
+key or `X-PosteriorCache-Tenant`) a request bucket and a per-minute token
+budget; `--api-keys sk-a=alice,sk-b=bob` makes keys mandatory. Only backend
+tokens are charged, so cached answers are free. Over-limit requests get a 429
+with `Retry-After`, and per-tenant usage is on `/stats` and `/metrics`
+([results](docs/results/gateway-tenants.md)).
+`--cache-scope tenant` keeps each tenant's cached answers private (no
+cross-tenant hits or timing probes); `--cache-fair-share` evicts from the
+tenant holding the most entries so a flood cannot flush everyone else
+([results](docs/results/gateway-cache-share.md)).
+
+Warm restarts: `--cache-snapshot /data/cache.jsonl` restores the response
+cache (and the admission policy's learned priors) at startup, saves it every
+`--snapshot-interval` seconds and on shutdown, so a deploy does not send every
+hot prompt back to the GPUs (2.6x fewer backend calls and 6x lower p99 right
+after a restart; [results](docs/results/gateway-restart.md)).
+
+Per-request freshness: clients send `Cache-Control: no-cache`, `no-store` or
+`max-age=N` (and `X-PosteriorCache-TTL: N` to shorten an answer's life), and
+hits carry an `Age` header. Freshness-sensitive callers can share a long-TTL
+cache safely: max-age on 20% of traffic keeps 80% hits with no stale answers,
+where a short global TTL drops to 52% ([results](docs/results/cache-freshness.md)).
+
+Model cascade: `--cascade-small URL` puts a cheap model in front of
+`--upstream` for requests with `"model": "auto"`. The small reply is kept when
+its mean token logprob is confident, otherwise the request escalates; a Beta
+posterior per `X-PosteriorCache-Category` learns where the small attempt is
+worth its price, so hopeless categories go straight to the large model
+([results](docs/results/model-cascade.md)). Add `--cascade-stream-commit 16`
+so streamed requests relay the small model live once its first 16 tokens look
+confident instead of waiting for the whole reply
+([results](docs/results/cascade-streaming.md)).
+
 Docker: `docker build -t posteriorcache . && docker run -p 8080:8080 -e POSTERIORCACHE_UPSTREAM=http://host:8000/v1 posteriorcache`
+
+**Try it in 30 seconds**, no GPU or server needed: `posteriorcache-demo` sends a
+support-bot workload through an in-process gateway and prints what it saved
+(80% of 200 requests never reach the model; hits answer 17x faster). The full
+stack with Prometheus is one command:
+`docker compose -f examples/docker-compose.yml up --build`. See
+[docs/quickstart.md](docs/quickstart.md).
 
 ## Results
 
@@ -317,6 +410,7 @@ GPU-only, paying only the copy time.
 | `calibrate.py` | `posteriorcache-calibrate`: fit cost-model constants to `vllm bench serve` runs ([guide](docs/calibration.md)) |
 | `loadgen.py` | `posteriorcache-loadgen`: streaming TTFT/TPOT benchmark of any live OpenAI-compatible endpoint ([guide](docs/live-endpoint.md)) |
 | `traces.py` | Loader for the Qwen Bailian production traces |
+| `plots.py` | Dependency-free SVG charts rebuilt from `docs/results/` tables (`benchmarks/make_figures.py`) |
 | `gateway/` | FastAPI gateway: backends, response cache, coalescing, metrics |
 
 ## Status

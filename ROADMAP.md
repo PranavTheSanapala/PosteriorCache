@@ -45,6 +45,9 @@ See [docs/research-notes.md](docs/research-notes.md) for the ideas behind these.
 - [x] Shortest-job-first and SLO-aware schedulers ([results](docs/results/sjf-slo-scheduling.md))
 - [x] Prefill/decode disaggregation model ([results](docs/results/pd-disaggregation.md))
 - [x] Speculative decoding cost model (draft acceptance rate vs. speedup) ([results](docs/results/speculative-decoding.md))
+- [x] Adaptive draft length: per-category Beta posterior over acceptance picks k each iteration ([results](docs/results/adaptive-speculation.md))
+- [x] Per-request draft lengths within a batch (long drafts for code, none for creative) ([results](docs/results/per-request-speculation.md))
+- [x] Fairness cap on per-request drafts (`max_slowdown` / `--spec-max-slowdown`: bound any category's TPOT slowdown vs batch-wide k) ([results](docs/results/per-request-speculation.md))
 - [x] Autoscaling simulation: replicas vs. cost under a p99 latency SLO ([results](docs/results/autoscaling.md))
 
 ## Phase 4 (week 3): Inference gateway product
@@ -58,10 +61,28 @@ See [docs/research-notes.md](docs/research-notes.md) for the ideas behind these.
 - [x] Gateway latency histograms and $ saved estimate in /metrics
 - [x] CLI entry point and Dockerfile
 - [x] Config file for gateway settings
+- [x] Deadline-aware upstream scheduler with load shedding (EDF queue, 429 + Retry-After) ([results](docs/results/gateway-scheduling.md))
+- [x] Batch priority class (`X-PosteriorCache-Priority: batch`, `--batch-reserve`): offline work fills idle capacity without hurting chat SLOs ([results](docs/results/batch-priority.md))
+- [x] OpenAI-compatible Files + Batch API (`/v1/files`, `/v1/batches`) on the batch class, and `GET /v1/models` ([results](docs/results/batch-api.md))
+- [x] Streaming (SSE) passthrough with cache replay, reassembly and TTFT metrics ([results](docs/results/gateway-streaming.md))
+- [x] Coalesce concurrent identical streamed misses (fan one upstream stream out to all waiters) ([results](docs/results/gateway-fanout.md))
+- [x] Cache-aware routing across several upstream replicas (prefix affinity with load-balance fallback) ([results](docs/results/gateway-routing.md))
+- [x] Replica health checks and failover (passive ejection, half-open probe, retry on another replica) ([results](docs/results/gateway-failover.md))
+- [x] Multi-tenant API keys, per-tenant rate limits and backend-token budgets (cache hits free) ([results](docs/results/gateway-tenants.md))
+- [x] Per-tenant cache isolation (`--cache-scope tenant`) and fair-share eviction by owner ([results](docs/results/gateway-cache-share.md))
+- [x] Warm restarts: cache snapshot at shutdown / periodically, restored with learned priors at startup ([results](docs/results/gateway-restart.md))
+- [x] Per-request cache control (`Cache-Control` no-cache / no-store / max-age, `X-PosteriorCache-TTL`, `Age` header) ([results](docs/results/cache-freshness.md))
+- [x] Model cascade routing: small model first, posterior per category decides when to skip straight to the large model ([results](docs/results/model-cascade.md))
+- [x] Early-commit streaming for the cascade: relay the small stream once its first N tokens look confident, cut it off otherwise ([results](docs/results/cascade-streaming.md))
+- [x] Hedged requests: copy a slow call to a second replica after a per-token latency quantile, first answer wins, with a hedge budget ([results](docs/results/gateway-hedging.md))
+- [x] Cost-aware SLO routing over a mixed fleet: cheapest replica whose learned latency bound meets the deadline (`--route cost_slo`) ([results](docs/results/cost-routing.md))
+- [x] Charge the batch slowdown a new call imposes on in-flight calls (`--delay-price`, `--protect-inflight`; negative result) ([results](docs/results/cost-routing.md#charging-the-batch-externality-negative-result))
+- [x] Fix the tight-deadline gap: fit latency on the mean concurrency each call ran under, not the send-time count (`--latency-feature`, `--explore-s` probes) ([results](docs/results/cost-routing.md#why-the-tight-deadline-used-to-fail-a-biased-fit-not-the-margin))
+- [x] Quickstart: `posteriorcache-demo` guided workload and a docker-compose stack with Prometheus ([guide](docs/quickstart.md))
 
 ## Phase 5 (week 4): Real-world grounding and release
 - [x] Replay the Qwen Bailian production trace (alibaba-edu/qwen-bailian-usagetraces-anon) through the simulator
 - [x] Posterior admission on the Bailian trace (per-session keys, per-type categories)
 - [x] `vllm bench` calibration script that fits CostModel constants on real hardware
 - [x] Optional adapter to benchmark a live OpenAI-compatible endpoint (`posteriorcache-loadgen`, docs/live-endpoint.md)
-- [ ] Plots and a results report in docs/
+- [x] Plots and a results report in docs/ (docs/report.md, docs/figures/, `benchmarks/make_figures.py`)

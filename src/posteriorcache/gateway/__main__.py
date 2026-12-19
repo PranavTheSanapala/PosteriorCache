@@ -5,10 +5,17 @@ from __future__ import annotations
 import argparse
 import os
 
+from ..costmodel import CostModel
 from .app import create_app
 from .backends import MockBackend, OpenAICompatibleBackend
+from .cascade import CASCADE_POLICIES, CascadeBackend
 from .response_cache import ResponseCache
+from .hedging import HedgePolicy
+from .router import POLICIES, ReplicaRouter
+from .scheduler import DeadlineScheduler
 from .semantic import SemanticCache
+from .snapshot import CacheSnapshotter
+from .tenants import TenantLimiter
 
 
 def load_config(path: str) -> dict:
@@ -23,13 +30,139 @@ def load_config(path: str) -> dict:
     return data.get("gateway", data)
 
 
+def _model_ids(value: str | list[str] | None) -> list[str] | None:
+    """``--served-models a,b`` or a TOML list ``served_models = ["a", "b"]``."""
+    if value is None:
+        return None
+    items = value.split(",") if isinstance(value, str) else value
+    return [m.strip() for m in items if m.strip()]
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description="OpenAI-compatible caching gateway")
     p.add_argument("--config", help="TOML file with gateway settings; flags override it")
     p.add_argument(
         "--upstream",
         default=os.environ.get("POSTERIORCACHE_UPSTREAM", "mock"),
-        help="OpenAI-compatible base URL (e.g. http://localhost:8000/v1), or 'mock'",
+        help="OpenAI-compatible base URL (e.g. http://localhost:8000/v1), or 'mock'; "
+        "a comma-separated list puts the replica router in front of several servers",
+    )
+    p.add_argument(
+        "--route",
+        choices=POLICIES,
+        default="cache_aware",
+        help="how misses are spread over several upstreams",
+    )
+    p.add_argument(
+        "--fail-threshold",
+        type=int,
+        default=3,
+        help="with several upstreams: consecutive failures that eject a replica",
+    )
+    p.add_argument(
+        "--eject-seconds",
+        type=float,
+        default=10.0,
+        help="with several upstreams: how long an ejected replica gets no traffic",
+    )
+    p.add_argument(
+        "--max-attempts",
+        type=int,
+        default=2,
+        help="with several upstreams: tries per request, retries going to another replica",
+    )
+    p.add_argument(
+        "--hedge-quantile",
+        type=float,
+        default=0.0,
+        help="with several upstreams: hedge a call still running after this latency "
+        "quantile (e.g. 0.95) on a second replica; 0 turns hedging off",
+    )
+    p.add_argument(
+        "--hedge-budget",
+        type=float,
+        default=0.05,
+        help="with hedging: most extra backend calls, as a fraction of requests",
+    )
+    p.add_argument(
+        "--replica-prices",
+        help="with several upstreams: comma-separated price per output token of each "
+        "replica (e.g. 3,1,1); --route cost_slo sends each request to the cheapest "
+        "replica predicted to meet its deadline (header or --slo-ms)",
+    )
+    p.add_argument(
+        "--delay-price",
+        type=float,
+        default=0.0,
+        help="with --route cost_slo: price charged per second of slowdown a call would "
+        "add to the calls already in a replica's batch (0 = ignore that externality)",
+    )
+    p.add_argument(
+        "--protect-inflight",
+        action="store_true",
+        help="with --route cost_slo: skip a replica when the new call would push one of "
+        "its on-time in-flight calls past its deadline",
+    )
+    p.add_argument(
+        "--latency-feature",
+        choices=("lifetime", "send"),
+        default="lifetime",
+        help="with --route cost_slo: fit each replica's latency on the mean concurrency a "
+        "call ran under (lifetime, default) or on the count when it was sent (send)",
+    )
+    p.add_argument(
+        "--explore-s",
+        type=float,
+        default=None,
+        help="with --route cost_slo: send one probe to a replica predicted too slow whose "
+        "latency model has not been updated for this many seconds",
+    )
+    p.add_argument(
+        "--mock-replica-scales",
+        help="with --mock-replicas: comma-separated slowdown factor per mock replica "
+        "(e.g. 1,3,3), to model a mixed fleet",
+    )
+    p.add_argument(
+        "--mock-replicas",
+        type=int,
+        default=1,
+        help="with --upstream mock: number of mock replicas, each with its own KV prefix cache",
+    )
+    p.add_argument(
+        "--cascade-small",
+        help="cheap model's OpenAI-compatible base URL (or 'mock'): requests for "
+        "--cascade-alias try it first and escalate to --upstream when unsure",
+    )
+    p.add_argument("--cascade-small-model", help="model name sent to the small upstream")
+    p.add_argument("--cascade-large-model", help="model name sent to the large upstream")
+    p.add_argument(
+        "--cascade-alias", default="auto", help="model name clients use to ask for the cascade"
+    )
+    p.add_argument(
+        "--cascade-cost-ratio",
+        type=float,
+        default=0.1,
+        help="small model's price per token over the large model's",
+    )
+    p.add_argument("--cascade-policy", choices=CASCADE_POLICIES, default="posterior")
+    p.add_argument(
+        "--cascade-min-logprob",
+        type=float,
+        default=-1.0,
+        help="mean token logprob below which a small reply is escalated",
+    )
+    p.add_argument(
+        "--cascade-stream-commit",
+        type=int,
+        default=0,
+        help="for streamed requests, relay the small model live once this many confident "
+        "tokens are seen (0 = wait for and judge the whole small reply)",
+    )
+    p.add_argument(
+        "--mock-small-quality",
+        type=float,
+        default=0.7,
+        help="with --cascade-small mock: share of prompts the mock small model answers well",
     )
     p.add_argument("--host", default="127.0.0.1")
     p.add_argument("--port", type=int, default=8080)
@@ -43,6 +176,42 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument("--reuse-horizon", type=float, default=300.0)
     p.add_argument(
+        "--cache-scope",
+        choices=("shared", "tenant"),
+        default="shared",
+        help="shared: tenants reuse each other's cached answers; tenant: isolate caches per tenant",
+    )
+    p.add_argument(
+        "--batch-concurrency",
+        type=int,
+        default=16,
+        help="OpenAI Batch API (/v1/files, /v1/batches): lines of one batch in flight; "
+        "0 turns the Batch API off",
+    )
+    p.add_argument(
+        "--served-models",
+        help="comma-separated model ids for GET /v1/models (default: ask the upstream)",
+    )
+    p.add_argument(
+        "--cache-fair-share",
+        action="store_true",
+        default=False,
+        help="when full, evict from the tenant holding the most cache entries",
+    )
+    p.add_argument(
+        "--cache-snapshot",
+        default=None,
+        metavar="PATH",
+        help="persist the response cache here: restored at startup, saved periodically and on shutdown",
+    )
+    p.add_argument(
+        "--snapshot-interval",
+        type=float,
+        default=300.0,
+        metavar="SECONDS",
+        help="seconds between cache snapshots (0: only on shutdown)",
+    )
+    p.add_argument(
         "--semantic-threshold",
         type=float,
         default=None,
@@ -54,27 +223,195 @@ def build_parser() -> argparse.ArgumentParser:
         default=0.0,
         help="backend price in $ per 1M tokens, to report dollars saved",
     )
+    p.add_argument(
+        "--max-concurrency",
+        type=int,
+        default=None,
+        help="enable the deadline scheduler: max backend calls in flight",
+    )
+    p.add_argument(
+        "--max-queue", type=int, default=None, help="shed arrivals beyond this many waiting"
+    )
+    p.add_argument(
+        "--batch-reserve",
+        type=int,
+        default=0,
+        help="with --max-concurrency: backend slots that X-PosteriorCache-Priority: batch "
+        "requests may never use, kept free for interactive traffic",
+    )
+    p.add_argument(
+        "--max-batch-queue",
+        type=int,
+        default=None,
+        help="shed batch-priority arrivals beyond this many waiting (default: unbounded)",
+    )
+    p.add_argument(
+        "--slo-ms",
+        type=float,
+        default=None,
+        help="default deadline budget when no X-PosteriorCache-Deadline-Ms header is sent",
+    )
     p.add_argument("--mock-time-scale", type=float, default=1.0)
+    p.add_argument(
+        "--tenant-rps",
+        type=float,
+        default=None,
+        help="per-tenant request rate limit (requests/s, cache hits included)",
+    )
+    p.add_argument("--tenant-burst", type=float, default=None, help="per-tenant burst size")
+    p.add_argument(
+        "--tenant-tpm",
+        type=float,
+        default=None,
+        help="per-tenant backend token budget per minute (cache answers are free)",
+    )
+    p.add_argument(
+        "--api-keys",
+        type=_api_keys,
+        default=None,
+        help="comma list of key=tenant; when set, requests need a known bearer key "
+        "(config file: an [gateway.api_keys] table)",
+    )
+    p.add_argument(
+        "--tenant-limits",
+        type=dict,
+        default=None,
+        help=argparse.SUPPRESS,  # config file only: {tenant = {rps=..., burst=..., tokens_per_minute=...}}
+    )
     return p
+
+
+def _api_keys(value: str | dict) -> dict:
+    if isinstance(value, dict):
+        return value
+    pairs = (item.split("=", 1) for item in value.split(",") if item.strip())
+    return {key.strip(): tenant.strip() for key, tenant in pairs}
+
+
+def _floats(value, n: int, flag: str) -> list[float] | None:
+    """Parse a comma-separated list of ``n`` floats (None when unset)."""
+    if value is None:
+        return None
+    items = value if isinstance(value, list) else str(value).split(",")
+    out = [float(x) for x in items if str(x).strip()]
+    if len(out) != n:
+        raise SystemExit(f"{flag} needs {n} values, got {len(out)}")
+    return out
 
 
 def build_app(args: argparse.Namespace):
     if args.upstream == "mock":
-        backend = MockBackend(time_scale=args.mock_time_scale)
+        n = max(1, args.mock_replicas)
+        scales = _floats(args.mock_replica_scales, n, "--mock-replica-scales") or [1.0] * n
+        backends = [
+            MockBackend(
+                time_scale=args.mock_time_scale * scale,
+                prefix_cache_blocks=10_000 if args.mock_replicas > 1 else 0,
+            )
+            for scale in scales
+        ]
     else:
-        backend = OpenAICompatibleBackend(args.upstream, os.environ.get("POSTERIORCACHE_API_KEY"))
+        key = os.environ.get("POSTERIORCACHE_API_KEY")
+        urls = [u.strip() for u in args.upstream.split(",") if u.strip()]
+        backends = [OpenAICompatibleBackend(u, key) for u in urls]
+    backend = (
+        backends[0]
+        if len(backends) == 1
+        else ReplicaRouter(
+            backends,
+            policy=args.route,
+            fail_threshold=args.fail_threshold,
+            eject_s=args.eject_seconds,
+            max_attempts=args.max_attempts,
+            hedge=(
+                HedgePolicy(quantile=args.hedge_quantile, budget=args.hedge_budget)
+                if args.hedge_quantile > 0
+                else None
+            ),
+            prices=_floats(args.replica_prices, len(backends), "--replica-prices"),
+            slo_s=args.slo_ms / 1000 if args.slo_ms is not None else None,
+            delay_price=args.delay_price,
+            protect_inflight=args.protect_inflight,
+            latency_feature=args.latency_feature,
+            explore_s=args.explore_s,
+        )
+    )
+    if args.cascade_small:
+        if args.cascade_small == "mock":
+            quality = args.mock_small_quality
+            small = MockBackend(
+                cost=CostModel(prefill_s_per_token=0.00002, decode_base_s=0.002),
+                time_scale=args.mock_time_scale,
+                quality=lambda _prompt: quality,
+            )
+        else:
+            small = OpenAICompatibleBackend(
+                args.cascade_small, os.environ.get("POSTERIORCACHE_SMALL_API_KEY")
+            )
+        backend = CascadeBackend(
+            small,
+            backend,
+            small_model=args.cascade_small_model,
+            large_model=args.cascade_large_model,
+            alias=args.cascade_alias,
+            cost_ratio=args.cascade_cost_ratio,
+            policy=args.cascade_policy,
+            min_logprob=args.cascade_min_logprob,
+            stream_commit_tokens=args.cascade_stream_commit,
+            seed=None,
+        )
     cache = ResponseCache(
         max_entries=args.max_entries,
         ttl_s=args.ttl,
         admission_threshold=args.admission_threshold,
         horizon=args.reuse_horizon,
+        fair_share=args.cache_fair_share,
     )
     semantic = (
         SemanticCache(threshold=args.semantic_threshold)
         if args.semantic_threshold is not None
         else None
     )
-    return create_app(backend, cache, semantic, dollars_per_mtok=args.price_per_mtok)
+    scheduler = (
+        DeadlineScheduler(
+            args.max_concurrency,
+            max_queue=args.max_queue,
+            batch_reserve=args.batch_reserve,
+            max_batch_queue=args.max_batch_queue,
+        )
+        if args.max_concurrency is not None
+        else None
+    )
+    tenant_flags = (args.tenant_rps, args.tenant_tpm, args.api_keys, args.tenant_limits)
+    tenants = (
+        TenantLimiter(
+            rps=args.tenant_rps,
+            burst=args.tenant_burst,
+            tokens_per_minute=args.tenant_tpm,
+            api_keys=_api_keys(args.api_keys) if args.api_keys else None,
+            overrides=args.tenant_limits,
+        )
+        if any(f is not None for f in tenant_flags)
+        else None
+    )
+    return create_app(
+        backend,
+        cache,
+        semantic,
+        dollars_per_mtok=args.price_per_mtok,
+        scheduler=scheduler,
+        default_slo_s=args.slo_ms / 1000 if args.slo_ms is not None else None,
+        tenants=tenants,
+        cache_scope=args.cache_scope,
+        models=_model_ids(args.served_models),
+        batch_api=args.batch_concurrency > 0,
+        batch_concurrency=max(1, args.batch_concurrency),
+        snapshot=(
+            CacheSnapshotter(cache, args.cache_snapshot, args.snapshot_interval or None)
+            if args.cache_snapshot
+            else None
+        ),
+    )
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:

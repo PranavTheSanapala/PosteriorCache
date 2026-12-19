@@ -2,7 +2,7 @@
 
 Request path:
 
-1. Non-deterministic requests (temperature > 0, streaming) bypass the cache.
+1. Non-deterministic requests (temperature > 0, n > 1) bypass the cache.
 2. Deterministic requests are looked up in the response cache (hit: no GPU).
 3. On a miss, identical requests already in flight are coalesced: they all
    await one backend call instead of each paying for it.
@@ -11,24 +11,76 @@ Request path:
 
 Optionally, a semantic cache answers near-duplicate prompts after an exact
 miss. Every response carries an ``X-PosteriorCache`` header: hit, semantic,
-miss, coalesced or bypass.
+miss, coalesced, bypass or shed.
+
+With ``scheduler`` set, backend calls (never cache hits) pass through a
+deadline-ordered admission queue. A request's deadline is its arrival time
+plus the ``X-PosteriorCache-Deadline-Ms`` header, or the gateway's default
+SLO; requests that cannot make it are shed with a 429. Requests sent with
+``X-PosteriorCache-Priority: batch`` are offline work: they get no default
+deadline, wait behind every interactive request and never use the scheduler's
+reserved slots (``batch_reserve``), so they only fill idle backend capacity.
+
+``stream: true`` requests get server-sent events. Cache hits are replayed as a
+chunk stream; misses are relayed from the backend chunk by chunk while being
+reassembled, and the complete response is offered to the cache afterwards, so
+streamed and non-streamed clients share entries. Concurrent identical misses
+are coalesced across both modes: one upstream stream is fanned out to every
+streaming waiter (late joiners replay from the first chunk), non-streaming
+waiters get the reassembled response, and a streaming client that arrives
+while a plain call is in flight gets its result replayed. A scheduler slot is taken
+before the first byte (so overload is still a clean 429) and held until the
+stream ends. Time to first token is recorded per outcome.
+
+With ``tenants`` set, each request is first attributed to a tenant (API key or
+``X-PosteriorCache-Tenant``) and drawn from its request bucket; requests bound
+for the backend also need token budget left. Over-limit requests get a 429
+(``X-PosteriorCache: throttled``) with Retry-After, unknown keys a 401. Only
+backend tokens are charged, so cached answers do not consume a tenant's budget.
+
+Clients can steer the cache per request with ``Cache-Control`` (``no-cache``,
+``no-store``, ``max-age=N``) and ``X-PosteriorCache-TTL``; see
+:mod:`.cache_control`. Cache hits carry an ``Age`` header in seconds.
 """
 
 from __future__ import annotations
 
 import asyncio
+import math
 import time
-from typing import Any
+from collections.abc import AsyncIterator, Sequence
+from contextlib import asynccontextmanager
+from typing import Annotated, Any
 
-from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse, PlainTextResponse
+import httpx
+from fastapi import FastAPI, File, Form, Request, UploadFile
+from fastapi.responses import (
+    JSONResponse,
+    PlainTextResponse,
+    Response,
+    StreamingResponse,
+)
 
-from .backends import Backend, ChatResponse
-from .response_cache import ResponseCache, is_cacheable, request_key
+from .backends import Backend, ChatResponse, list_models
+from .batches import BatchError, BatchStore
+from .cache_control import CacheDirectives, parse_cache_control
+from .cascade import current_category
+from .costroute import current_deadline
 from .lint import lint_request
+from .response_cache import ResponseCache, is_cacheable, request_key
+from .scheduler import PRIORITIES, DeadlineScheduler, Overloaded
 from .semantic import SemanticCache
+from .snapshot import CacheSnapshotter
+from .streaming import DONE, StreamAccumulator, StreamFanout, response_to_chunks, sse
+from .tenants import RateLimited, TenantLimiter, UnknownKey
 
 CATEGORY_HEADER = "x-posteriorcache-category"
+DEADLINE_HEADER = "x-posteriorcache-deadline-ms"
+PRIORITY_HEADER = "x-posteriorcache-priority"
+
+
+class BadPriority(ValueError):
+    """The priority header named an unknown class."""
 
 
 LATENCY_BUCKETS = (0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30)
@@ -55,12 +107,29 @@ class GatewayMetrics:
     def __init__(self, dollars_per_mtok: float = 0.0) -> None:
         self.dollars_per_mtok = dollars_per_mtok
         self.latency: dict[str, LatencyHistogram] = {}
+        self.ttft: dict[str, LatencyHistogram] = {}
+        self.streams = 0
+        self.streams_aborted = 0
         self.requests = 0
-        self.by_outcome = {"hit": 0, "semantic": 0, "miss": 0, "coalesced": 0, "bypass": 0}
+        self.by_outcome = dict.fromkeys(
+            ("hit", "semantic", "miss", "coalesced", "bypass", "shed", "upstream_error", "throttled"), 0
+        )
         self.backend_calls = 0
         self.backend_seconds = 0.0
         self.saved_tokens = 0
         self.lint_findings = 0
+        # Requests that carried each cache directive.
+        self.cache_control = dict.fromkeys(("no_cache", "no_store", "max_age", "ttl"), 0)
+        self.by_priority = {"interactive": 0, "batch": 0}
+
+    def observe_directives(self, d: CacheDirectives) -> None:
+        if not d.any:
+            return
+        for name, on in (
+            ("no_cache", d.no_cache), ("no_store", d.no_store),
+            ("max_age", d.max_age is not None), ("ttl", d.ttl is not None),
+        ):
+            self.cache_control[name] += on
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -71,6 +140,11 @@ class GatewayMetrics:
             "saved_tokens": self.saved_tokens,
             "saved_dollars": round(self.saved_dollars, 6),
             "lint_findings": self.lint_findings,
+            "cache_control": dict(self.cache_control),
+            "requests_by_priority": dict(self.by_priority),
+            "streams": self.streams,
+            "streams_aborted": self.streams_aborted,
+            "mean_ttft_s": {k: round(h.sum / h.total, 6) for k, h in self.ttft.items() if h.total},
             "mean_latency_s": {
                 k: round(h.sum / h.total, 6) for k, h in self.latency.items() if h.total
             },
@@ -81,22 +155,168 @@ class GatewayMetrics:
         return self.saved_tokens * self.dollars_per_mtok / 1e6
 
 
+# Errors that mean the upstream (every replica tried) failed the request.
+UPSTREAM_ERRORS = (httpx.HTTPError, OSError, TimeoutError)
+
+
+async def _aiter(items):
+    for item in items:
+        yield item
+
+
+async def _replay(pending):
+    """Chunks of a response that is still being computed."""
+    for chunk in response_to_chunks(await pending):
+        yield chunk
+
+
 def create_app(
     backend: Backend,
     cache: ResponseCache | None = None,
     semantic: SemanticCache | None = None,
     dollars_per_mtok: float = 0.0,
+    scheduler: DeadlineScheduler | None = None,
+    default_slo_s: float | None = None,
+    coalesce_streams: bool = True,
+    tenants: TenantLimiter | None = None,
+    cache_scope: str = "shared",
+    snapshot: CacheSnapshotter | None = None,
+    models: Sequence[str] | None = None,
+    batch_api: bool = True,
+    batch_concurrency: int = 16,
 ) -> FastAPI:
     """Build the gateway. ``dollars_per_mtok`` prices backend tokens so the
-    gateway can report the dollars its caches saved."""
-    app = FastAPI(title="PosteriorCache gateway")
+    gateway can report the dollars its caches saved. ``scheduler`` bounds
+    upstream concurrency; ``default_slo_s`` is the deadline budget for requests
+    without a deadline header. ``coalesce_streams=False`` sends every streamed
+    miss upstream on its own (for comparison benchmarks). ``tenants`` turns on
+    per-tenant rate limits, token budgets and usage accounting.
+
+    ``cache_scope="tenant"`` partitions the response cache, the semantic cache
+    and request coalescing by tenant, so one tenant can never be served (or
+    time) another tenant's answers; ``"shared"`` lets every tenant reuse every
+    answer. Either way each cached entry is owned by the tenant that paid for
+    it, which the cache's fair-share eviction uses.
+
+    ``snapshot`` persists ``cache``: it is restored when the app starts, saved
+    periodically, and saved again on shutdown (warm restarts).
+
+    ``models`` pins the ids ``GET /v1/models`` lists; by default the gateway
+    asks the backend (replicas' and cascade models merged).
+
+    ``batch_api`` serves OpenAI's Files + Batch API (``/v1/files``,
+    ``/v1/batches``): each batch line is replayed through this gateway as a
+    ``batch``-priority request, at most ``batch_concurrency`` at a time."""
+    if cache_scope not in ("shared", "tenant"):
+        raise ValueError(f"cache_scope must be 'shared' or 'tenant', not {cache_scope!r}")
     cache = cache if cache is not None else ResponseCache()
+    if snapshot is not None and snapshot.cache is not cache:
+        raise ValueError("snapshot must wrap the gateway's response cache")
+
+    @asynccontextmanager
+    async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+        if snapshot is not None:
+            await snapshot.start()
+        try:
+            yield
+        finally:
+            if batches is not None:
+                await batches.aclose()
+            if snapshot is not None:
+                await snapshot.stop()
+
+    app = FastAPI(title="PosteriorCache gateway", lifespan=lifespan)
     metrics = GatewayMetrics(dollars_per_mtok)
     inflight: dict[str, asyncio.Future[ChatResponse]] = {}
+    stream_inflight: dict[str, StreamFanout] = {}
     app.state.cache, app.state.metrics, app.state.backend = cache, metrics, backend
-    app.state.semantic = semantic
+    app.state.semantic, app.state.scheduler = semantic, scheduler
+    app.state.tenants = tenants
+    batches: BatchStore | None = None
+    if batch_api:
 
-    async def call_backend(body: dict) -> ChatResponse:
+        async def send_line(url: str, body: dict, headers: dict[str, str]):
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app), base_url="http://gateway"
+            ) as client:
+                r = await client.post(url, json=body, headers=headers)
+            try:
+                payload = r.json()
+            except ValueError:
+                payload = {"error": {"message": r.text, "type": "server_error"}}
+            return r.status_code, payload, dict(r.headers)
+
+        batches = BatchStore(send_line, concurrency=batch_concurrency)
+    app.state.batches = batches
+
+    def owner_of(request: Request) -> str:
+        return getattr(request.state, "tenant", "default")
+
+    def cache_key(body: dict, request: Request) -> tuple[str, str]:
+        """(key, semantic namespace) for this request under the cache scope."""
+        key = request_key(body)
+        if cache_scope == "tenant":
+            owner = owner_of(request)
+            return f"{owner}:{key}", owner
+        return key, ""
+
+    def directives(request: Request) -> CacheDirectives:
+        cc = parse_cache_control(request.headers)
+        metrics.observe_directives(cc)
+        return cc
+
+    def lookup(key: str, category: str, cc: CacheDirectives) -> tuple[ChatResponse, float] | None:
+        if not cc.lookup:
+            cache.model.observe(key, category, cache.clock())  # still evidence of reuse
+            return None
+        return cache.lookup(key, category, max_age=cc.max_age)
+
+    def store(key, body, response, category, owner, namespace, cc: CacheDirectives) -> None:
+        if cc.no_store:
+            return
+        cache.put(key, response, category, owner=owner, ttl=cc.ttl)
+        if semantic is not None and cc.ttl is None:  # semantic entries never expire
+            semantic.put(body, response, namespace)
+
+    def reply_headers(outcome: str, age: float | None) -> dict[str, str]:
+        headers = {"X-PosteriorCache": outcome}
+        if age is not None:
+            headers["Age"] = str(int(age))
+        return headers
+
+    def charge(request: Request | None, outcome: str, usage: dict | None) -> None:
+        if tenants is not None and request is not None:
+            tenants.record(request.state.tenant, outcome, (usage or {}).get("total_tokens", 0))
+
+    def check_budget(request: Request) -> None:
+        """Backend-bound requests need budget left; cache answers never do."""
+        if tenants is not None:
+            tenants.check_budget(request.state.tenant)
+
+    def priority_of(request: Request) -> str:
+        return getattr(request.state, "priority", "interactive")
+
+    def budget_for(request: Request) -> float | None:
+        """Deadline budget in seconds: the header, else the default SLO for
+        interactive requests (batch work has no deadline unless it asks)."""
+        raw = request.headers.get(DEADLINE_HEADER)
+        if raw is not None:
+            return float(raw) / 1000
+        return None if priority_of(request) == "batch" else default_slo_s
+
+    def deadline_for(request: Request) -> float | None:
+        if scheduler is None:
+            return None
+        budget = budget_for(request)
+        return None if budget is None else request.state.arrival + budget
+
+    async def call_backend(body: dict, request: Request) -> ChatResponse:
+        if scheduler is None:
+            return await _timed_backend(body)
+        async with scheduler.slot(deadline_for(request), priority_of(request)):
+            return await _timed_backend(body)
+
+    async def _timed_backend(body: dict) -> ChatResponse:
         start = time.perf_counter()
         try:
             return await backend.complete(body)
@@ -104,11 +324,158 @@ def create_app(
             metrics.backend_calls += 1
             metrics.backend_seconds += time.perf_counter() - start
 
-    def reply(response: ChatResponse, outcome: str) -> JSONResponse:
+    async def open_slot(request: Request):
+        """Take a scheduler slot now (raising Overloaded before any bytes are
+        sent); returns the callback that frees it."""
+        if scheduler is None:
+            return lambda: None
+        priority = priority_of(request)
+        await scheduler.acquire(deadline_for(request), priority)
+        return lambda: scheduler.release(priority)
+
+    def stream_reply(chunks, outcome: str, from_backend: bool = False, on_complete=None,
+                     release=lambda: None, request: Request | None = None,
+                     age: float | None = None) -> StreamingResponse:
+        """SSE response over an async or plain iterator of chunks."""
         metrics.by_outcome[outcome] += 1
+        metrics.streams += 1
+        start = time.perf_counter()
+        source = chunks if hasattr(chunks, "__aiter__") else _aiter(chunks)
+
+        async def events():
+            acc = StreamAccumulator()
+            try:
+                async for chunk in source:
+                    if not acc.chunks:
+                        metrics.ttft.setdefault(outcome, LatencyHistogram()).observe(
+                            time.perf_counter() - start
+                        )
+                    acc.add(chunk)
+                    yield sse(chunk)
+                yield DONE
+            except BaseException:  # client went away or upstream failed
+                metrics.streams_aborted += 1
+                raise
+            finally:
+                if from_backend:
+                    metrics.backend_calls += 1
+                    metrics.backend_seconds += time.perf_counter() - start
+                release()
+            if on_complete is not None and acc.complete:
+                on_complete(acc.response())
+            if outcome in ("hit", "semantic", "coalesced"):
+                metrics.saved_tokens += (acc.usage or {}).get("total_tokens", 0)
+            charge(request, outcome, acc.usage)
+
+        return StreamingResponse(
+            events(),
+            media_type="text/event-stream",
+            headers=reply_headers(outcome, age) | {"Cache-Control": "no-cache"},
+        )
+
+    async def streaming(body: dict, request: Request) -> StreamingResponse:
+        if not is_cacheable(body):
+            check_budget(request)
+            release = await open_slot(request)
+            return stream_reply(
+                backend.stream(body), "bypass", from_backend=True, release=release, request=request
+            )
+        category = request.headers.get(CATEGORY_HEADER, "default")
+        key, namespace = cache_key(body, request)
+        owner = owner_of(request)
+        cc = directives(request)
+        found = lookup(key, category, cc)
+        if found is not None:
+            return stream_reply(response_to_chunks(found[0]), "hit", request=request, age=found[1])
+        if semantic is not None and cc.semantic_lookup:
+            near = semantic.get(body, namespace)
+            if near is not None:
+                return stream_reply(response_to_chunks(near[0]), "semantic", request=request)
+
+        if coalesce_streams:
+            fanout = stream_inflight.get(key)
+            if fanout is not None:
+                return stream_reply(fanout.subscribe(), "coalesced", request=request)
+            pending = inflight.get(key)
+            if pending is not None:
+                return stream_reply(_replay(asyncio.shield(pending)), "coalesced", request=request)
+
+        check_budget(request)
+        release = await open_slot(request)
+        start = time.perf_counter()
+
+        def finish(done: StreamFanout) -> None:
+            if stream_inflight.get(key) is done:
+                del stream_inflight[key]
+            metrics.backend_calls += 1
+            metrics.backend_seconds += time.perf_counter() - start
+            release()
+            if done.error is None and done.accumulator.complete:
+                store(key, body, done.accumulator.response(), category, owner, namespace, cc)
+
+        fanout = StreamFanout(backend.stream(body), on_done=finish)
+        if coalesce_streams:
+            stream_inflight[key] = fanout
+        return stream_reply(fanout.subscribe(), "miss", request=request)
+
+    @app.exception_handler(Overloaded)
+    async def shed(request: Request, exc: Overloaded) -> JSONResponse:
+        metrics.by_outcome["shed"] += 1
+        error = {"message": f"gateway overloaded ({exc.reason})", "type": "overloaded", "code": exc.reason}
+        return JSONResponse(
+            {"error": error},
+            status_code=429,
+            headers={"X-PosteriorCache": "shed", "Retry-After": "1"},
+        )
+
+    @app.exception_handler(RateLimited)
+    async def throttled(request: Request, exc: RateLimited) -> JSONResponse:
+        metrics.by_outcome["throttled"] += 1
+        error = {
+            "message": f"rate limit exceeded for tenant {exc.tenant} ({exc.reason})",
+            "type": "rate_limit_exceeded",
+            "code": exc.reason,
+        }
+        return JSONResponse(
+            {"error": error},
+            status_code=429,
+            headers={
+                "X-PosteriorCache": "throttled",
+                "Retry-After": str(max(1, math.ceil(exc.retry_after))),
+            },
+        )
+
+    @app.exception_handler(BadPriority)
+    async def bad_priority(request: Request, exc: BadPriority) -> JSONResponse:
+        error = {"message": str(exc), "type": "invalid_request_error", "code": "invalid_priority"}
+        return JSONResponse({"error": error}, status_code=400)
+
+    @app.exception_handler(UnknownKey)
+    async def unauthorized(request: Request, exc: UnknownKey) -> JSONResponse:
+        error = {"message": str(exc), "type": "invalid_request_error", "code": "invalid_api_key"}
+        return JSONResponse({"error": error}, status_code=401)
+
+    def upstream_failed(exc: Exception) -> JSONResponse:
+        """Every replica we tried failed: answer like an OpenAI server would,
+        passing an upstream HTTP status through and using 502 otherwise."""
+        metrics.by_outcome["upstream_error"] += 1
+        status = getattr(getattr(exc, "response", None), "status_code", None) or 502
+        error = {
+            "message": f"upstream failed: {type(exc).__name__}: {exc}",
+            "type": "upstream_error",
+        }
+        return JSONResponse(
+            {"error": error}, status_code=status, headers={"X-PosteriorCache": "upstream_error"}
+        )
+
+    def reply(
+        response: ChatResponse, outcome: str, request: Request | None = None, age: float | None = None
+    ) -> JSONResponse:
+        metrics.by_outcome[outcome] += 1
+        charge(request, outcome, response.get("usage"))
         if outcome in ("hit", "semantic", "coalesced"):
             metrics.saved_tokens += response.get("usage", {}).get("total_tokens", 0)
-        return JSONResponse(response, headers={"X-PosteriorCache": outcome})
+        return JSONResponse(response, headers=reply_headers(outcome, age))
 
     @app.middleware("http")
     async def time_requests(request: Request, call_next):
@@ -122,32 +489,60 @@ def create_app(
         return response
 
     @app.post("/v1/chat/completions")
-    async def chat_completions(request: Request) -> JSONResponse:
+    async def chat_completions(request: Request) -> Response:
+        try:
+            return await _chat_completions(request)
+        except UPSTREAM_ERRORS as exc:  # a stream's errors surface later, mid-body
+            return upstream_failed(exc)
+
+    async def _chat_completions(request: Request) -> JSONResponse | StreamingResponse:
+        request.state.arrival = scheduler.clock() if scheduler is not None else 0.0
+        priority = request.headers.get(PRIORITY_HEADER, "interactive").strip().lower()
+        if priority not in PRIORITIES:
+            raise BadPriority(f"{PRIORITY_HEADER} must be one of {', '.join(PRIORITIES)}")
+        request.state.priority = priority
+        metrics.by_priority[priority] += 1
+        if tenants is not None:
+            request.state.tenant = tenants.identify(request.headers)
+            tenants.admit(request.state.tenant)
         body = await request.json()
+        current_category.set(request.headers.get(CATEGORY_HEADER, "default"))
+        budget = budget_for(request)
+        # On time.monotonic, the replica router's default clock (cost_slo routing).
+        current_deadline.set(None if budget is None else time.monotonic() + budget)
         metrics.requests += 1
         lint_count = len(lint_request(body))
         metrics.lint_findings += lint_count
+        if body.get("stream"):
+            return await streaming(body, request)
         if not is_cacheable(body):
-            return reply(await call_backend(body), "bypass")
+            check_budget(request)
+            return reply(await call_backend(body, request), "bypass", request)
 
         category = request.headers.get(CATEGORY_HEADER, "default")
-        key = request_key(body)
-        cached = cache.get(key, category)
-        if cached is not None:
-            return reply(cached, "hit")
-        if semantic is not None:
-            near = semantic.get(body)
+        key, namespace = cache_key(body, request)
+        owner = owner_of(request)
+        cc = directives(request)
+        found = lookup(key, category, cc)
+        if found is not None:
+            return reply(found[0], "hit", request, age=found[1])
+        if semantic is not None and cc.semantic_lookup:
+            near = semantic.get(body, namespace)
             if near is not None:
-                return reply(near[0], "semantic")
+                return reply(near[0], "semantic", request)
 
         pending = inflight.get(key)
         if pending is not None:
-            return reply(await asyncio.shield(pending), "coalesced")
+            return reply(await asyncio.shield(pending), "coalesced", request)
+        fanout = stream_inflight.get(key)
+        if fanout is not None:
+            return reply(await fanout.result(), "coalesced", request)
 
+        check_budget(request)
         future: asyncio.Future[ChatResponse] = asyncio.get_running_loop().create_future()
         inflight[key] = future
         try:
-            response = await call_backend(body)
+            response = await call_backend(body, request)
         except Exception as exc:
             future.set_exception(exc)
             future.exception()  # mark retrieved so waiters own the error
@@ -155,10 +550,8 @@ def create_app(
         finally:
             inflight.pop(key, None)
         future.set_result(response)
-        cache.put(key, response, category)
-        if semantic is not None:
-            semantic.put(body, response)
-        return reply(response, "miss")
+        store(key, body, response, category, owner, namespace, cc)
+        return reply(response, "miss", request)
 
     @app.post("/v1/lint")
     async def lint(request: Request) -> dict[str, Any]:
@@ -168,7 +561,50 @@ def create_app(
 
     @app.get("/metrics", response_class=PlainTextResponse)
     async def prometheus() -> str:
-        return render_prometheus(metrics, cache)
+        return render_prometheus(
+            metrics,
+            cache,
+            scheduler,
+            router=getattr(backend, "stats", None),
+            tenants=tenants,
+            cascade=getattr(backend, "cascade_stats", None),
+            snapshot=snapshot,
+        )
+
+    async def served_models() -> list[str]:
+        if models is not None:
+            return list(dict.fromkeys(models))
+        return await list_models(backend)
+
+    def model_card(model_id: str) -> dict[str, Any]:
+        return {"id": model_id, "object": "model", "created": 0, "owned_by": "posteriorcache"}
+
+    @app.get("/v1/models", response_model=None)
+    async def list_served_models() -> dict[str, Any] | JSONResponse:
+        """OpenAI ``models.list``: what clients may put in ``model``."""
+        try:
+            ids = await served_models()
+        except UPSTREAM_ERRORS as exc:
+            return upstream_failed(exc)
+        return {"object": "list", "data": [model_card(m) for m in ids]}
+
+    @app.get("/v1/models/{model_id:path}", response_model=None)
+    async def retrieve_model(model_id: str) -> dict[str, Any] | JSONResponse:
+        try:
+            ids = await served_models()
+        except UPSTREAM_ERRORS as exc:
+            return upstream_failed(exc)
+        if model_id not in ids:
+            error = {
+                "message": f"The model '{model_id}' does not exist",
+                "type": "invalid_request_error",
+                "code": "model_not_found",
+            }
+            return JSONResponse({"error": error}, status_code=404)
+        return model_card(model_id)
+
+    if batches is not None:
+        register_batch_routes(app, batches, tenants)
 
     @app.get("/healthz")
     async def healthz() -> dict[str, str]:
@@ -176,12 +612,33 @@ def create_app(
 
     @app.get("/stats")
     async def stats() -> dict[str, Any]:
-        return {"gateway": metrics.as_dict(), "cache": cache.stats()}
+        out = {"gateway": metrics.as_dict(), "cache": cache.stats()}
+        if scheduler is not None:
+            out["scheduler"] = scheduler.stats()
+        if hasattr(backend, "stats"):  # e.g. a ReplicaRouter
+            out["router"] = backend.stats()
+        if hasattr(backend, "cascade_stats"):
+            out["cascade"] = backend.cascade_stats()
+        if tenants is not None:
+            out["tenants"] = tenants.stats()
+        if snapshot is not None:
+            out["snapshot"] = snapshot.stats()
+        if batches is not None:
+            out["batches"] = batches.stats()
+        return out
 
     return app
 
 
-def render_prometheus(metrics: GatewayMetrics, cache: ResponseCache) -> str:
+def render_prometheus(
+    metrics: GatewayMetrics,
+    cache: ResponseCache,
+    scheduler: DeadlineScheduler | None = None,
+    router: Any = None,
+    tenants: TenantLimiter | None = None,
+    snapshot: CacheSnapshotter | None = None,
+    cascade: Any = None,
+) -> str:
     """Metrics in the Prometheus text exposition format."""
     lines = [
         "# HELP posteriorcache_requests_total Chat completion requests by cache outcome.",
@@ -189,6 +646,12 @@ def render_prometheus(metrics: GatewayMetrics, cache: ResponseCache) -> str:
     ]
     for outcome, n in metrics.by_outcome.items():
         lines.append(f'posteriorcache_requests_total{{outcome="{outcome}"}} {n}')
+    lines += [
+        "# HELP posteriorcache_priority_requests_total Chat completion requests by priority class.",
+        "# TYPE posteriorcache_priority_requests_total counter",
+    ]
+    for priority, n in metrics.by_priority.items():
+        lines.append(f'posteriorcache_priority_requests_total{{priority="{priority}"}} {n}')
     c = cache.stats()
     lines += [
         "# HELP posteriorcache_backend_calls_total Requests forwarded to the backend.",
@@ -206,23 +669,239 @@ def render_prometheus(metrics: GatewayMetrics, cache: ResponseCache) -> str:
         "# HELP posteriorcache_admission_rejected_total Responses the admission policy skipped.",
         "# TYPE posteriorcache_admission_rejected_total counter",
         f"posteriorcache_admission_rejected_total {c['rejected']}",
+        "# HELP posteriorcache_cache_evicted_total Cached responses evicted for space.",
+        "# TYPE posteriorcache_cache_evicted_total counter",
+        f"posteriorcache_cache_evicted_total {c['evicted']}",
+        "# HELP posteriorcache_cache_owner_entries Cached responses per owning tenant.",
+        "# TYPE posteriorcache_cache_owner_entries gauge",
+        *(f'posteriorcache_cache_owner_entries{{owner="{o}"}} {n}' for o, n in c["owners"].items()),
         "# HELP posteriorcache_lint_findings_total Cache-busting prompt layouts seen.",
         "# TYPE posteriorcache_lint_findings_total counter",
         f"posteriorcache_lint_findings_total {metrics.lint_findings}",
+        "# HELP posteriorcache_cache_control_total Requests carrying each cache directive.",
+        "# TYPE posteriorcache_cache_control_total counter",
+        *(
+            f'posteriorcache_cache_control_total{{directive="{d}"}} {n}'
+            for d, n in metrics.cache_control.items()
+        ),
+        "# HELP posteriorcache_cache_stale_total Cached answers refused as older than max-age.",
+        "# TYPE posteriorcache_cache_stale_total counter",
+        f"posteriorcache_cache_stale_total {c['stale']}",
         "# HELP posteriorcache_saved_dollars_total Estimated backend spend avoided.",
         "# TYPE posteriorcache_saved_dollars_total counter",
         f"posteriorcache_saved_dollars_total {metrics.saved_dollars:.6f}",
-        "# HELP posteriorcache_request_seconds Gateway latency by cache outcome.",
-        "# TYPE posteriorcache_request_seconds histogram",
     ]
-    for outcome, h in sorted(metrics.latency.items()):
-        for bound, count in zip(h.buckets, h.counts):
-            lines.append(
-                f'posteriorcache_request_seconds_bucket{{outcome="{outcome}",le="{bound}"}} {count}'
-            )
+    if scheduler is not None:
+        st = scheduler.stats()
         lines += [
-            f'posteriorcache_request_seconds_bucket{{outcome="{outcome}",le="+Inf"}} {h.total}',
-            f'posteriorcache_request_seconds_sum{{outcome="{outcome}"}} {h.sum:.6f}',
-            f'posteriorcache_request_seconds_count{{outcome="{outcome}"}} {h.total}',
+            "# HELP posteriorcache_upstream_active Backend calls in flight.",
+            "# TYPE posteriorcache_upstream_active gauge",
+            f"posteriorcache_upstream_active {st['active']}",
+            "# HELP posteriorcache_queue_depth Requests waiting for a backend slot.",
+            "# TYPE posteriorcache_queue_depth gauge",
+            f"posteriorcache_queue_depth {st['queue_depth']}",
+            "# HELP posteriorcache_shed_total Requests refused by the scheduler.",
+            "# TYPE posteriorcache_shed_total counter",
+            f'posteriorcache_shed_total{{reason="queue_full"}} {st["shed_queue_full"]}',
+            f'posteriorcache_shed_total{{reason="deadline"}} {st["shed_deadline"]}',
+            "# HELP posteriorcache_queue_wait_seconds_total Time requests spent queued.",
+            "# TYPE posteriorcache_queue_wait_seconds_total counter",
+            f"posteriorcache_queue_wait_seconds_total {st['queue_wait_seconds']:.6f}",
+            "# HELP posteriorcache_batch_active Batch-priority backend calls in flight.",
+            "# TYPE posteriorcache_batch_active gauge",
+            f"posteriorcache_batch_active {st['active_batch']}",
+            "# HELP posteriorcache_batch_queue_depth Batch requests waiting for spare capacity.",
+            "# TYPE posteriorcache_batch_queue_depth gauge",
+            f"posteriorcache_batch_queue_depth {st['batch_queue_depth']}",
         ]
+    if router is not None:  # a ReplicaRouter's stats() method
+        rs = router()
+        lines += [
+            "# HELP posteriorcache_routed_total Backend calls per replica and route kind.",
+            "# TYPE posteriorcache_routed_total counter",
+            f'posteriorcache_routed_total{{route="affinity"}} {rs["affinity_routes"]}',
+            f'posteriorcache_routed_total{{route="balanced"}} {rs["balanced_routes"]}',
+            f'posteriorcache_routed_total{{route="in_slo"}} {rs.get("slo_routes", 0)}',
+            f'posteriorcache_routed_total{{route="slo_fallback"}} {rs.get("fallback_routes", 0)}',
+            f'posteriorcache_routed_total{{route="protected"}} {rs.get("protected_routes", 0)}',
+            f'posteriorcache_routed_total{{route="explore"}} {rs.get("explore_routes", 0)}',
+            "# HELP posteriorcache_router_cost_total Price x completion tokens of answered calls.",
+            "# TYPE posteriorcache_router_cost_total counter",
+            f"posteriorcache_router_cost_total {rs.get('cost', 0.0)}",
+            "# HELP posteriorcache_router_delay_inflicted_seconds_total Predicted delay "
+            "routed calls added to calls already in flight.",
+            "# TYPE posteriorcache_router_delay_inflicted_seconds_total counter",
+            "posteriorcache_router_delay_inflicted_seconds_total "
+            f"{rs.get('delay_inflicted_s', 0.0)}",
+            "# HELP posteriorcache_replica_requests_total Backend calls sent to each replica.",
+            "# TYPE posteriorcache_replica_requests_total counter",
+        ] + [
+            f'posteriorcache_replica_requests_total{{replica="{i}"}} {r["requests"]}'
+            for i, r in enumerate(rs["replicas"])
+        ]
+        lines += [
+            "# HELP posteriorcache_replica_healthy 1 if the replica takes traffic, 0 if ejected.",
+            "# TYPE posteriorcache_replica_healthy gauge",
+        ] + [
+            f'posteriorcache_replica_healthy{{replica="{i}"}} {int(r["healthy"])}'
+            for i, r in enumerate(rs["replicas"])
+        ]
+        lines += [
+            "# HELP posteriorcache_replica_failures_total Failed backend calls per replica.",
+            "# TYPE posteriorcache_replica_failures_total counter",
+        ] + [
+            f'posteriorcache_replica_failures_total{{replica="{i}"}} {r["failures"]}'
+            for i, r in enumerate(rs["replicas"])
+        ]
+        lines += [
+            "# HELP posteriorcache_router_retries_total Calls retried on another replica.",
+            "# TYPE posteriorcache_router_retries_total counter",
+            f"posteriorcache_router_retries_total {rs['retries']}",
+            "# HELP posteriorcache_router_failed_total Requests that failed on every try.",
+            "# TYPE posteriorcache_router_failed_total counter",
+            f"posteriorcache_router_failed_total {rs['failed_requests']}",
+        ]
+        if rs.get("hedging"):
+            hs = rs["hedging"]
+            lines += [
+                "# HELP posteriorcache_hedges_total Hedged copies of slow calls, by outcome.",
+                "# TYPE posteriorcache_hedges_total counter",
+                f'posteriorcache_hedges_total{{outcome="won"}} {hs["hedge_wins"]}',
+                f'posteriorcache_hedges_total{{outcome="lost"}} {hs["hedges"] - hs["hedge_wins"]}',
+                f'posteriorcache_hedges_total{{outcome="over_budget"}} {hs["denied"]}',
+            ]
+    if tenants is not None:
+        rows = tenants.stats()
+        lines += [
+            "# HELP posteriorcache_tenant_requests_total Requests admitted per tenant.",
+            "# TYPE posteriorcache_tenant_requests_total counter",
+        ] + [f'posteriorcache_tenant_requests_total{{tenant="{t}"}} {r["requests"]}' for t, r in rows.items()]
+        lines += [
+            "# HELP posteriorcache_tenant_throttled_total Requests refused by tenant limits.",
+            "# TYPE posteriorcache_tenant_throttled_total counter",
+        ] + [f'posteriorcache_tenant_throttled_total{{tenant="{t}"}} {r["throttled"]}' for t, r in rows.items()]
+        lines += [
+            "# HELP posteriorcache_tenant_tokens_total Tokens per tenant, by who paid for them.",
+            "# TYPE posteriorcache_tenant_tokens_total counter",
+        ]
+        for t, r in rows.items():
+            lines += [
+                f'posteriorcache_tenant_tokens_total{{tenant="{t}",source="backend"}} {r["backend_tokens"]}',
+                f'posteriorcache_tenant_tokens_total{{tenant="{t}",source="cache"}} {r["saved_tokens"]}',
+            ]
+    lines += [
+        "# HELP posteriorcache_streams_total Streaming (SSE) responses, and those cut short.",
+        "# TYPE posteriorcache_streams_total counter",
+        f'posteriorcache_streams_total{{state="started"}} {metrics.streams}',
+        f'posteriorcache_streams_total{{state="aborted"}} {metrics.streams_aborted}',
+    ]
+    if snapshot is not None:
+        lines += [
+            "# HELP posteriorcache_snapshot_restored_entries Cache entries restored at startup.",
+            "# TYPE posteriorcache_snapshot_restored_entries gauge",
+            f"posteriorcache_snapshot_restored_entries {snapshot.restored}",
+            "# HELP posteriorcache_snapshot_saves_total Cache snapshots written, and failures.",
+            "# TYPE posteriorcache_snapshot_saves_total counter",
+            f'posteriorcache_snapshot_saves_total{{result="ok"}} {snapshot.saves}',
+            f'posteriorcache_snapshot_saves_total{{result="failed"}} {snapshot.failures}',
+        ]
+    if cascade is not None:  # a CascadeBackend's cascade_stats() method
+        cs = cascade()
+        lines += [
+            "# HELP posteriorcache_cascade_total Cascaded requests by how they were answered.",
+            "# TYPE posteriorcache_cascade_total counter",
+            f'posteriorcache_cascade_total{{route="small_accepted"}} {cs["small_accepted"]}',
+            f'posteriorcache_cascade_total{{route="escalated"}} {cs["escalated"]}',
+            f'posteriorcache_cascade_total{{route="direct_large"}} {cs["direct_large"]}',
+            "# HELP posteriorcache_cascade_stream_total Early-commit small streams by outcome.",
+            "# TYPE posteriorcache_cascade_stream_total counter",
+            f'posteriorcache_cascade_stream_total{{outcome="committed"}} {cs["stream_committed"]}',
+            f'posteriorcache_cascade_stream_total{{outcome="aborted"}} {cs["stream_aborted"]}',
+            "# HELP posteriorcache_cascade_tokens_total Backend tokens spent per model tier.",
+            "# TYPE posteriorcache_cascade_tokens_total counter",
+            f'posteriorcache_cascade_tokens_total{{tier="small"}} {cs["small_tokens"]}',
+            f'posteriorcache_cascade_tokens_total{{tier="large"}} {cs["large_tokens"]}',
+            "# HELP posteriorcache_cascade_acceptance Posterior mean small-model acceptance.",
+            "# TYPE posteriorcache_cascade_acceptance gauge",
+        ]
+        lines += [
+            f'posteriorcache_cascade_acceptance{{category="{c}"}} {p}'
+            for c, p in cs["acceptance"].items()
+        ]
+    lines += _histogram(
+        "posteriorcache_request_seconds",
+        "Gateway latency by cache outcome (headers sent, for streams).",
+        metrics.latency,
+    )
+    lines += _histogram(
+        "posteriorcache_ttft_seconds",
+        "Time to first streamed chunk by cache outcome.",
+        metrics.ttft,
+    )
     return "\n".join(lines) + "\n"
+
+
+def _histogram(name: str, help_text: str, by_outcome: dict[str, LatencyHistogram]) -> list[str]:
+    lines = [f"# HELP {name} {help_text}", f"# TYPE {name} histogram"]
+    for outcome, h in sorted(by_outcome.items()):
+        for bound, count in zip(h.buckets, h.counts):
+            lines.append(f'{name}_bucket{{outcome="{outcome}",le="{bound}"}} {count}')
+        lines += [
+            f'{name}_bucket{{outcome="{outcome}",le="+Inf"}} {h.total}',
+            f'{name}_sum{{outcome="{outcome}"}} {h.sum:.6f}',
+            f'{name}_count{{outcome="{outcome}"}} {h.total}',
+        ]
+    return lines
+
+
+def register_batch_routes(app: FastAPI, store: BatchStore, tenants: TenantLimiter | None) -> None:
+    """OpenAI Files + Batch API routes. With tenants, every file and batch
+    belongs to the API key that created it and is invisible to others."""
+    forwarded = ("authorization", CATEGORY_HEADER)
+
+    def owner(request: Request) -> str | None:
+        return tenants.identify(request.headers) if tenants is not None else None
+
+    @app.exception_handler(BatchError)
+    async def batch_error(request: Request, exc: BatchError) -> JSONResponse:
+        error = {"message": str(exc), "type": "invalid_request_error", "code": exc.code}
+        return JSONResponse({"error": error}, status_code=exc.status)
+
+    @app.post("/v1/files")
+    async def upload_file(
+        request: Request, file: Annotated[UploadFile, File()], purpose: Annotated[str, Form()]
+    ) -> dict[str, Any]:
+        content = await file.read()
+        return store.add_file(content, purpose, file.filename or "upload.jsonl", owner(request))
+
+    @app.get("/v1/files/{file_id}")
+    async def retrieve_file(request: Request, file_id: str) -> dict[str, Any]:
+        return store.get_file(file_id, owner(request)).as_dict()
+
+    @app.get("/v1/files/{file_id}/content")
+    async def file_content(request: Request, file_id: str) -> Response:
+        f = store.get_file(file_id, owner(request))
+        return Response(f.content, media_type="application/jsonl")
+
+    @app.delete("/v1/files/{file_id}")
+    async def delete_file(request: Request, file_id: str) -> dict[str, Any]:
+        return store.delete_file(file_id, owner(request))
+
+    @app.post("/v1/batches")
+    async def create_batch(request: Request) -> dict[str, Any]:
+        spec = await request.json()
+        headers = {h: request.headers[h] for h in forwarded if h in request.headers}
+        headers[PRIORITY_HEADER] = "batch"
+        return store.create_batch(spec, owner(request), headers)
+
+    @app.get("/v1/batches")
+    async def list_batches(request: Request, limit: int = 20) -> dict[str, Any]:
+        return store.list_batches(owner(request), limit)
+
+    @app.get("/v1/batches/{batch_id}")
+    async def retrieve_batch(request: Request, batch_id: str) -> dict[str, Any]:
+        return store.public(store.get_batch(batch_id, owner(request)))
+
+    @app.post("/v1/batches/{batch_id}/cancel")
+    async def cancel_batch(request: Request, batch_id: str) -> dict[str, Any]:
+        return store.cancel(batch_id, owner(request))

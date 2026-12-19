@@ -24,7 +24,7 @@ from .schedulers import (
     StaticBatcher,
 )
 from .simulator import EngineStats, simulate
-from .speculative import SpeculativeDecoding
+from .speculative import AdaptiveSpeculation, PerRequestSpeculation, SpeculativeDecoding
 from .workload import poisson_workload, session_workload
 
 Policy = Callable[[], tuple]
@@ -121,16 +121,25 @@ def run(args: argparse.Namespace) -> dict[str, Summary]:
     for name, make in candidates.items():
         scheduler, cache = make()
         stats = EngineStats()
-        spec = (
-            SpeculativeDecoding(
+        spec: SpeculativeDecoding | None = None
+        if args.spec_adaptive or args.spec_per_request:
+            kw: dict = dict(
+                alpha=args.spec_alpha,
+                draft_cost_ratio=args.spec_draft_ratio,
+                max_draft=args.spec_k or 8,
+                seed=args.seed,
+            )
+            if args.spec_per_request:
+                spec = PerRequestSpeculation(max_slowdown=args.spec_max_slowdown, **kw)
+            else:
+                spec = AdaptiveSpeculation(**kw)
+        elif args.spec_k:
+            spec = SpeculativeDecoding(
                 k=args.spec_k,
                 alpha=args.spec_alpha,
                 draft_cost_ratio=args.spec_draft_ratio,
                 seed=args.seed,
             )
-            if args.spec_k
-            else None
-        )
         out = simulate(
             reqs,
             scheduler,
@@ -193,6 +202,22 @@ def build_parser() -> argparse.ArgumentParser:
         "--spec-k", type=int, default=0, help="speculative draft tokens per step (0 = off)"
     )
     p.add_argument("--spec-alpha", type=float, default=0.7, help="draft token acceptance rate")
+    p.add_argument(
+        "--spec-adaptive",
+        action="store_true",
+        help="learn acceptance with a Beta posterior and pick k (0..--spec-k, default 8) per step",
+    )
+    p.add_argument(
+        "--spec-per-request",
+        action="store_true",
+        help="like --spec-adaptive, but give each request its own draft length",
+    )
+    p.add_argument(
+        "--spec-max-slowdown",
+        type=float,
+        default=None,
+        help="with --spec-per-request: cap any category's time/token at (1+X) x batch-wide k",
+    )
     p.add_argument(
         "--spec-draft-ratio", type=float, default=0.08, help="draft step cost / target step cost"
     )

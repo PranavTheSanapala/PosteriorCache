@@ -1,0 +1,58 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="720" height="360" viewBox="0 0 720 360" font-family="sans-serif" font-size="12">
+<rect width="720" height="360" fill="white"/>
+<text x="360.0" y="20" text-anchor="middle" font-size="15" font-weight="bold">TTFT SLO attainment (2 s) vs offered load</text>
+<text transform="translate(16 199.0) rotate(-90)" text-anchor="middle">requests within SLO (%)</text>
+<line x1="64" x2="704" y1="304.0" y2="304.0" stroke="#ddd"/>
+<text x="58" y="308.0" text-anchor="end">0</text>
+<line x1="64" x2="704" y1="262.0" y2="262.0" stroke="#ddd"/>
+<text x="58" y="266.0" text-anchor="end">20</text>
+<line x1="64" x2="704" y1="220.0" y2="220.0" stroke="#ddd"/>
+<text x="58" y="224.0" text-anchor="end">40</text>
+<line x1="64" x2="704" y1="178.0" y2="178.0" stroke="#ddd"/>
+<text x="58" y="182.0" text-anchor="end">60</text>
+<line x1="64" x2="704" y1="136.0" y2="136.0" stroke="#ddd"/>
+<text x="58" y="140.0" text-anchor="end">80</text>
+<line x1="64" x2="704" y1="94.0" y2="94.0" stroke="#ddd"/>
+<text x="58" y="98.0" text-anchor="end">100</text>
+<text x="144.0" y="320" text-anchor="middle">4</text>
+<text x="304.0" y="320" text-anchor="middle">8</text>
+<text x="464.0" y="320" text-anchor="middle">12</text>
+<text x="624.0" y="320" text-anchor="middle">16</text>
+<polyline points="144.0,94.0 304.0,152.8 464.0,271.4 624.0,279.9" fill="none" stroke="#0072B2" stroke-width="2"/>
+<circle cx="144.0" cy="94.0" r="3.5" fill="#0072B2"><title>fcfs @ 4: 100</title></circle>
+<circle cx="304.0" cy="152.8" r="3.5" fill="#0072B2"><title>fcfs @ 8: 72</title></circle>
+<circle cx="464.0" cy="271.4" r="3.5" fill="#0072B2"><title>fcfs @ 12: 15.5</title></circle>
+<circle cx="624.0" cy="279.9" r="3.5" fill="#0072B2"><title>fcfs @ 16: 11.5</title></circle>
+<polyline points="144.0,94.0 304.0,106.2 464.0,233.0 624.0,275.2" fill="none" stroke="#E69F00" stroke-width="2"/>
+<circle cx="144.0" cy="94.0" r="3.5" fill="#E69F00"><title>lpm @ 4: 100</title></circle>
+<circle cx="304.0" cy="106.2" r="3.5" fill="#E69F00"><title>lpm @ 8: 94.2</title></circle>
+<circle cx="464.0" cy="233.0" r="3.5" fill="#E69F00"><title>lpm @ 12: 33.8</title></circle>
+<circle cx="624.0" cy="275.2" r="3.5" fill="#E69F00"><title>lpm @ 16: 13.7</title></circle>
+<polyline points="144.0,94.0 304.0,103.9 464.0,214.8 624.0,251.5" fill="none" stroke="#009E73" stroke-width="2"/>
+<circle cx="144.0" cy="94.0" r="3.5" fill="#009E73"><title>sjf (learned) @ 4: 100</title></circle>
+<circle cx="304.0" cy="103.9" r="3.5" fill="#009E73"><title>sjf (learned) @ 8: 95.3</title></circle>
+<circle cx="464.0" cy="214.8" r="3.5" fill="#009E73"><title>sjf (learned) @ 12: 42.5</title></circle>
+<circle cx="624.0" cy="251.5" r="3.5" fill="#009E73"><title>sjf (learned) @ 16: 25</title></circle>
+<polyline points="144.0,94.0 304.0,128.2 464.0,242.5 624.0,255.3" fill="none" stroke="#D55E00" stroke-width="2"/>
+<circle cx="144.0" cy="94.0" r="3.5" fill="#D55E00"><title>sjf (oracle) @ 4: 100</title></circle>
+<circle cx="304.0" cy="128.2" r="3.5" fill="#D55E00"><title>sjf (oracle) @ 8: 83.7</title></circle>
+<circle cx="464.0" cy="242.5" r="3.5" fill="#D55E00"><title>sjf (oracle) @ 12: 29.3</title></circle>
+<circle cx="624.0" cy="255.3" r="3.5" fill="#D55E00"><title>sjf (oracle) @ 16: 23.2</title></circle>
+<polyline points="144.0,94.0 304.0,116.5 464.0,198.6 624.0,247.7" fill="none" stroke="#CC79A7" stroke-width="2"/>
+<circle cx="144.0" cy="94.0" r="3.5" fill="#CC79A7"><title>slo-edf @ 4: 100</title></circle>
+<circle cx="304.0" cy="116.5" r="3.5" fill="#CC79A7"><title>slo-edf @ 8: 89.3</title></circle>
+<circle cx="464.0" cy="198.6" r="3.5" fill="#CC79A7"><title>slo-edf @ 12: 50.2</title></circle>
+<circle cx="624.0" cy="247.7" r="3.5" fill="#CC79A7"><title>slo-edf @ 16: 26.8</title></circle>
+<rect x="64.0" y="27" width="10" height="10" fill="#0072B2"/>
+<text x="78.0" y="36">fcfs</text>
+<rect x="384.0" y="27" width="10" height="10" fill="#E69F00"/>
+<text x="398.0" y="36">lpm</text>
+<rect x="64.0" y="45" width="10" height="10" fill="#009E73"/>
+<text x="78.0" y="54">sjf (learned)</text>
+<rect x="384.0" y="45" width="10" height="10" fill="#D55E00"/>
+<text x="398.0" y="54">sjf (oracle)</text>
+<rect x="64.0" y="63" width="10" height="10" fill="#CC79A7"/>
+<text x="78.0" y="72">slo-edf</text>
+<line x1="64" x2="704" y1="304" y2="304" stroke="#333"/>
+<text x="384.0" y="352" text-anchor="middle">offered load (req/s)</text>
+</svg>

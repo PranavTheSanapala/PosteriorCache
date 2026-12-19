@@ -1,0 +1,150 @@
+import asyncio
+
+import pytest
+
+from posteriorcache.gateway.streaming import (
+    DONE,
+    StreamAccumulator,
+    StreamFanout,
+    parse_sse_line,
+    response_to_chunks,
+    split_text,
+    sse,
+)
+
+RESPONSE = {
+    "id": "chatcmpl-1",
+    "object": "chat.completion",
+    "created": 7,
+    "model": "m",
+    "choices": [
+        {"index": 0, "message": {"role": "assistant", "content": "a  b c"}, "finish_reason": "length"}
+    ],
+    "usage": {"prompt_tokens": 3, "completion_tokens": 3, "total_tokens": 6},
+}
+
+
+def test_split_text_round_trips():
+    for text in ["", "one", "a  b c", " lead", "trail ", "x\ny z"]:
+        assert "".join(split_text(text)) == text
+
+
+def test_sse_encoding_round_trips():
+    chunk = {"choices": [{"delta": {"content": "hi"}}]}
+    line = sse(chunk).decode().strip()
+    assert parse_sse_line(line) == chunk
+    assert parse_sse_line(DONE.decode().strip()) is None
+    assert parse_sse_line(": comment") is None
+    assert parse_sse_line("") is None
+
+
+def test_response_replays_as_chunks_and_rebuilds():
+    chunks = list(response_to_chunks(RESPONSE))
+    assert chunks[0]["choices"][0]["delta"]["role"] == "assistant"
+    assert chunks[-2]["choices"][0]["finish_reason"] == "length"
+    assert chunks[-1]["choices"] == [] and chunks[-1]["usage"] == RESPONSE["usage"]
+    acc = StreamAccumulator()
+    for c in chunks:
+        acc.add(c)
+    assert acc.response() == RESPONSE
+
+
+def test_logprobs_spread_over_chunks_and_rebuild():
+    tokens = [{"token": f"t{i}", "logprob": -0.1 * i} for i in range(7)]
+    resp = {**RESPONSE, "choices": [{**RESPONSE["choices"][0], "logprobs": {"content": tokens}}]}
+    chunks = list(response_to_chunks(resp))
+    per_chunk = [
+        len(((c.get("choices") or [{}])[0].get("logprobs") or {}).get("content") or [])
+        for c in chunks
+    ]
+    assert sum(per_chunk) == 7 and per_chunk[0] == 0
+    acc = StreamAccumulator()
+    for c in chunks:
+        acc.add(c)
+    assert acc.response()["choices"][0]["logprobs"]["content"] == tokens
+    # No logprobs in, none out.
+    acc = StreamAccumulator()
+    for c in response_to_chunks(RESPONSE):
+        acc.add(c)
+    assert "logprobs" not in acc.response()["choices"][0]
+
+
+def test_accumulator_is_incomplete_without_finish_reason():
+    acc = StreamAccumulator()
+    acc.add({"id": "x", "choices": [{"index": 0, "delta": {"content": "par"}}]})
+    assert not acc.complete
+    assert acc.response()["choices"][0]["message"]["content"] == "par"
+    assert "usage" not in acc.response()
+
+
+async def _gated(chunks, gate):
+    for i, chunk in enumerate(chunks):
+        if i == 2:
+            await gate.wait()
+        yield chunk
+
+
+async def _collect(it):
+    return [c async for c in it]
+
+
+def test_fanout_late_subscriber_gets_whole_stream():
+    chunks = list(response_to_chunks(RESPONSE))
+
+    async def scenario():
+        gate = asyncio.Event()
+        done = []
+        fan = StreamFanout(_gated(chunks, gate), on_done=done.append)
+        early = asyncio.create_task(_collect(fan.subscribe()))
+        await asyncio.sleep(0.01)  # pump is parked mid-stream
+        late = asyncio.create_task(_collect(fan.subscribe()))
+        await asyncio.sleep(0.01)
+        gate.set()
+        return await early, await late, await fan.result(), fan, done
+
+    early, late, result, fan, done = asyncio.run(scenario())
+    assert early == chunks and late == chunks
+    assert result == RESPONSE and done == [fan] and fan.subscribers == 2
+
+
+def test_fanout_survives_subscriber_leaving_and_propagates_errors():
+    chunks = list(response_to_chunks(RESPONSE))
+
+    async def failing():
+        yield chunks[0]
+        raise ConnectionError("upstream reset")
+
+    async def scenario():
+        fan = StreamFanout(_gated(chunks, asyncio.Event()))
+        quitter = fan.subscribe()
+        assert await quitter.__anext__() == chunks[0]
+        await quitter.aclose()  # client went away; pump carries on
+        assert not fan.task.done()
+
+        broken = StreamFanout(failing())
+        got = []
+        with pytest.raises(ConnectionError):
+            async for c in broken.subscribe():
+                got.append(c)
+        with pytest.raises(ConnectionError):
+            await broken.result()
+        fan.task.cancel()
+        return got
+
+    assert asyncio.run(scenario()) == chunks[:1]
+
+
+def test_fanout_result_rejects_truncated_stream():
+    chunks = [c for c in response_to_chunks(RESPONSE) if not c["choices"] or not c["choices"][0]["finish_reason"]]
+
+    async def source():
+        for c in chunks:
+            yield c
+
+    async def scenario():
+        fan = StreamFanout(source())
+        with pytest.raises(RuntimeError):
+            await fan.result()
+        return await _collect(fan.subscribe())
+
+    assert asyncio.run(scenario()) == chunks

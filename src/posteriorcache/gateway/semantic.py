@@ -57,6 +57,12 @@ def cosine(a: Vector, b: Vector) -> float:
     return sum(v * b.get(k, 0.0) for k, v in a.items())
 
 
+def _scoped(parts: tuple[str, str] | None, namespace: str) -> tuple[str, str] | None:
+    if parts is None or not namespace:
+        return parts
+    return f"{namespace}\x00{parts[0]}", parts[1]
+
+
 def split_request(body: ChatRequest) -> tuple[str, str] | None:
     """Return (context key, last user message), or None if not applicable."""
     messages: Sequence[dict] = body.get("messages") or []
@@ -92,8 +98,10 @@ class SemanticCache:
     def __len__(self) -> int:
         return len(self._entries)
 
-    def get(self, body: ChatRequest) -> tuple[ChatResponse, float] | None:
-        parts = split_request(body)
+    def get(self, body: ChatRequest, namespace: str = "") -> tuple[ChatResponse, float] | None:
+        """``namespace`` (for example a tenant id) partitions the cache: a
+        lookup only matches entries stored under the same namespace."""
+        parts = _scoped(split_request(body), namespace)
         if parts is None:
             return None
         context, message = parts
@@ -111,8 +119,8 @@ class SemanticCache:
         self.hits += 1
         return self._entries[best][1], best_sim
 
-    def put(self, body: ChatRequest, response: ChatResponse) -> None:
-        parts = split_request(body)
+    def put(self, body: ChatRequest, response: ChatResponse, namespace: str = "") -> None:
+        parts = _scoped(split_request(body), namespace)
         if parts is None:
             return
         self._entries[parts] = (self.embed(parts[1]), response)
