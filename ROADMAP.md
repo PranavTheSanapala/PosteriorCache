@@ -62,6 +62,7 @@ See [docs/research-notes.md](docs/research-notes.md) for the ideas behind these.
 - [x] CLI entry point and Dockerfile
 - [x] Config file for gateway settings
 - [x] Deadline-aware upstream scheduler with load shedding (EDF queue, 429 + Retry-After) ([results](docs/results/gateway-scheduling.md))
+- [x] Batch priority class (`X-PosteriorCache-Priority: batch`, `--batch-reserve`): offline work fills idle capacity without hurting chat SLOs ([results](docs/results/batch-priority.md))
 - [x] Streaming (SSE) passthrough with cache replay, reassembly and TTFT metrics ([results](docs/results/gateway-streaming.md))
 - [x] Coalesce concurrent identical streamed misses (fan one upstream stream out to all waiters) ([results](docs/results/gateway-fanout.md))
 - [x] Cache-aware routing across several upstream replicas (prefix affinity with load-balance fallback) ([results](docs/results/gateway-routing.md))

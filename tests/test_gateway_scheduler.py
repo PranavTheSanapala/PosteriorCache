@@ -216,3 +216,32 @@ def test_rejects_bad_reserve_and_priority():
             await DeadlineScheduler(1).acquire(priority="urgent")
 
     run(main())
+
+
+def test_batch_priority_benchmark_fills_idle_capacity_within_slo():
+    import importlib.util
+    import sys
+    from pathlib import Path
+
+    bench = Path(__file__).resolve().parent.parent / "benchmarks"
+    sys.path.insert(0, str(bench))
+    try:
+        spec = importlib.util.spec_from_file_location("batch_priority", bench / "batch_priority.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+    finally:
+        sys.path.remove(str(bench))
+    mod.DURATION_S = 120.0
+
+    async def main():
+        return [await mod.run(s, 4.0) for s in ("chat only", "shared FIFO", "priority r=4")]
+
+    loop = mod.VirtualTimeLoop()
+    try:
+        alone, fifo, reserved = loop.run_until_complete(main())
+    finally:
+        loop.close()
+    assert alone["slo"] == 1.0 and alone["batch"] == 0
+    assert fifo["slo"] < 0.1  # chat stuck behind the batch job
+    assert reserved["slo"] > 0.97 and reserved["batch"] > 0.8 * fifo["batch"]
+    assert reserved["util"] > 2 * alone["util"]
