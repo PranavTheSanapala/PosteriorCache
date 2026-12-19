@@ -64,6 +64,7 @@ See [docs/research-notes.md](docs/research-notes.md) for the ideas behind these.
 - [x] Deadline-aware upstream scheduler with load shedding (EDF queue, 429 + Retry-After) ([results](docs/results/gateway-scheduling.md))
 - [x] Batch priority class (`X-PosteriorCache-Priority: batch`, `--batch-reserve`): offline work fills idle capacity without hurting chat SLOs ([results](docs/results/batch-priority.md))
 - [x] OpenAI-compatible Files + Batch API (`/v1/files`, `/v1/batches`) on the batch class, and `GET /v1/models` ([results](docs/results/batch-api.md))
+- [x] Durable batches: journal finished lines and resume unfinished batches after a restart (`--batch-state-dir`) ([results](docs/results/batch-restart.md))
 - [x] Streaming (SSE) passthrough with cache replay, reassembly and TTFT metrics ([results](docs/results/gateway-streaming.md))
 - [x] Coalesce concurrent identical streamed misses (fan one upstream stream out to all waiters) ([results](docs/results/gateway-fanout.md))
 - [x] Cache-aware routing across several upstream replicas (prefix affinity with load-balance fallback) ([results](docs/results/gateway-routing.md))

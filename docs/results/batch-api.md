@@ -62,5 +62,5 @@ Supported: `POST/GET/DELETE /v1/files`, `GET /v1/files/{id}/content`,
 `POST /v1/batches`, `GET /v1/batches[/{id}]`, `POST /v1/batches/{id}/cancel`,
 plus `GET /v1/models`. With API keys, files and batches are private to their
 tenant and batch lines count against that tenant's budget. State is in memory
-(lost on restart). `--batch-concurrency N` sets lines in flight (0 turns the
+unless `--batch-state-dir` makes it durable ([restarts](batch-restart.md)). `--batch-concurrency N` sets lines in flight (0 turns the
 API off); `--batch-reserve` sets the slots chat keeps.
