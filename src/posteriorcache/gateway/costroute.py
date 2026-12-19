@@ -13,12 +13,17 @@ predicted replica when none can. Its predictions come from one
 Latency model: a continuous-batching server gets slower per token as its
 batch grows, and past its batch limit calls also queue behind the work
 ahead, so each model fits ``latency = a*max_tokens + b*max_tokens*calls +
-c*load`` (``calls`` and ``load`` are the calls and output tokens in flight
-on the replica when the request was sent) by least squares over
+c*load`` (``load`` is the output tokens in flight on the replica when the
+request was sent; ``calls`` is, by default, the mean number of other calls
+the request actually shared the replica with over its lifetime, which the
+router measures, because the count at send time misses calls that join
+later and biases the fit towards a slow idle term) by least squares over
 exponentially decayed sums, which tracks drift such as a replica
 slowing down or a pool being scaled. Until a replica has ``min_samples``
 observations its prediction is ``None`` and the router treats it as feasible,
-so new or recovered replicas get explored instead of starved. A fixed
+so new or recovered replicas get explored instead of starved; with
+``explore_s`` the router also sends one probe to a replica whose model has
+not been fed for that long, so a pessimistic fit cannot starve it. A fixed
 safety margin would be wrong for some replica, so the router compares the
 deadline with a learned bound instead: the prediction times a quantile of
 that replica's recent actual/predicted ratios (split-conformal style).

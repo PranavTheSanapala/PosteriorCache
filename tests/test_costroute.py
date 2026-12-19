@@ -285,3 +285,61 @@ def test_gateway_cli_externality_flags_and_metrics():
     assert 'posteriorcache_routed_total{route="protected"} 0' in text
     assert "posteriorcache_router_delay_inflicted_seconds_total" in text
     assert "delay_inflicted_s" in client.get("/stats").json()["router"]
+
+
+# --- lifetime concurrency feature and stale-replica probes -----------------------
+
+
+def recorder(router, i=0):
+    seen = []
+    router.latency[i].observe = lambda s, t, calls, load: seen.append((s, t, calls, load))
+    return seen
+
+
+def test_lifetime_feature_reports_mean_concurrency_not_send_count():
+    clock = Clock()
+    for feature, expected in (("lifetime", 1 / 3), ("send", 0)):
+        router = ReplicaRouter(
+            [MockBackend(time_scale=0)], policy="cost_slo", clock=clock,
+            latency_feature=feature,
+        )
+        seen = recorder(router)
+        clock.t = 0.0
+        a, b = req(10), req(20)
+        router._start(a)
+        load_a = router._load_before(0, a)  # A alone when sent
+        clock.t = 1.0
+        router._start(b)  # B joins A's batch
+        load_b = router._load_before(0, b)
+        clock.t = 2.0
+        router._finish(0, b)
+        router._observe(0, 1.0, load_b, b, None)
+        clock.t = 3.0
+        router._finish(0, a)
+        router._observe(0, 0.0, load_a, a, None)
+        # B shared all of its second with A; A had company for 1 s of 3.
+        assert seen[0][2] == pytest.approx(1.0)
+        assert seen[1][2] == pytest.approx(expected)
+        assert seen[1][3] == 0 and seen[1][0] == pytest.approx(3.0)
+    with pytest.raises(ValueError):
+        ReplicaRouter([MockBackend(time_scale=0)], latency_feature="nope")
+
+
+def test_explore_probes_a_replica_whose_model_went_stale():
+    router = seeded([3.0, 1.0], [0.01, 0.5], slo_s=1.0)  # cheap predicted 5 s
+    assert router.choose(req(10))[0] == 0  # no probing by default
+    router = seeded([3.0, 1.0], [0.01, 0.5], slo_s=1.0)
+    router.explore_s = 2.0
+    router.clock.t = 1.0
+    assert router.choose(req(10))[0] == 0  # fed recently enough (t=0)
+    router.clock.t = 2.5
+    assert router._start(req(10)) == 1  # stale: one probe call
+    assert router.explore_routes == 1
+    assert router._start(req(10)) == 0  # only one probe in flight at a time
+    router._finish(1, req(10))
+    assert router.choose(req(10))[0] == 1  # probe done but model not refreshed
+    router._last_obs[1] = 2.5
+    assert router.choose(req(10))[0] == 0
+    assert router.stats()["explore_routes"] == 2
+    with pytest.raises(ValueError):
+        ReplicaRouter([MockBackend(time_scale=0)], explore_s=0)

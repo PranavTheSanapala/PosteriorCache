@@ -75,6 +75,17 @@ class _ReplicaState:
         # cost_slo bookkeeping per in-flight call, keyed by id(body):
         # [max_tokens, start, predicted finish or None, deadline or None]
         self.calls: dict[int, list] = {}
+        # Time integral of in_flight, so a finished call can report the mean
+        # concurrency it actually ran under, not just the count when sent.
+        self.busy_area = 0.0
+        self.area_t: float | None = None
+
+    def tick(self, now: float) -> float:
+        """Advance the in_flight time integral to ``now`` and return it."""
+        if self.area_t is not None:
+            self.busy_area += self.in_flight * max(0.0, now - self.area_t)
+        self.area_t = now
+        return self.busy_area
 
     def remaining(self, call: list, now: float) -> float:
         """Estimated tokens ``call`` still has to generate: its size times the
@@ -134,6 +145,8 @@ class ReplicaRouter:
         slo_quantile: float = 0.95,
         delay_price: float = 0.0,
         protect_inflight: bool = False,
+        explore_s: float | None = None,
+        latency_feature: str = "lifetime",
     ):
         if not backends:
             raise ValueError("ReplicaRouter needs at least one backend")
@@ -143,6 +156,10 @@ class ReplicaRouter:
             raise ValueError("fail_threshold and max_attempts must be at least 1")
         if delay_price < 0:
             raise ValueError("delay_price must be non-negative")
+        if latency_feature not in ("lifetime", "send"):
+            raise ValueError("latency_feature must be 'lifetime' or 'send'")
+        if explore_s is not None and explore_s <= 0:
+            raise ValueError("explore_s must be positive (or None to disable probing)")
         if prices is not None and len(prices) != len(backends):
             raise ValueError("prices needs one entry per backend")
         self.backends = list(backends)
@@ -152,6 +169,18 @@ class ReplicaRouter:
         self.delay_price = delay_price
         self.protect_inflight = protect_inflight
         self.protected_routes = 0  # replicas skipped to keep in-flight calls on time
+        # cost_slo exploration: a replica whose latency model has not been fed
+        # for explore_s seconds gets one probe call even if predicted too slow,
+        # so a pessimistic early fit cannot starve it forever.
+        self.explore_s = explore_s
+        # Fit latency on the mean concurrency over each call's lifetime
+        # ("lifetime") or on the count when it was sent ("send"). The send
+        # count misses calls that join later, so its fit attributes batch
+        # slowdown to the idle term (errors-in-variables attenuation).
+        self.latency_feature = latency_feature
+        self.explore_routes = 0
+        self._last_obs = [0.0] * len(backends)  # clock of each model's last update
+        self._probing = [False] * len(backends)
         self.delay_inflicted = 0.0  # predicted seconds added to in-flight calls
         self.latency = [LatencyModel(decay=latency_decay) for _ in self.backends]
         self.policy = policy
@@ -275,8 +304,21 @@ class ReplicaRouter:
         }
         charge = self.delay_price > 0 or self.protect_inflight
         ext = {i: self._externality(i) if charge else (0.0, 0) for i in candidates}
+        stale = set()
+        if self.explore_s is not None and budget is not None:
+            now = self.clock()
+            stale = {
+                i
+                for i in candidates
+                if preds[i] is not None
+                and preds[i] > budget
+                and not self._probing[i]
+                and now - self._last_obs[i] >= self.explore_s
+            }
         feasible = [
-            i for i in candidates if budget is None or preds[i] is None or preds[i] <= budget
+            i
+            for i in candidates
+            if budget is None or preds[i] is None or preds[i] <= budget or i in stale
         ]
         if self.protect_inflight:
             safe = [i for i in feasible if ext[i][1] == 0]
@@ -285,7 +327,7 @@ class ReplicaRouter:
             feasible = safe or feasible
         if feasible:
             self.slo_routes += 1
-            return min(
+            choice = min(
                 feasible,
                 key=lambda i: (
                     self.prices[i] * size + self.delay_price * ext[i][0],
@@ -294,6 +336,10 @@ class ReplicaRouter:
                     i,
                 ),
             )
+            if choice in stale:
+                self.explore_routes += 1
+                self._probing[choice] = True
+            return choice
         self.fallback_routes += 1
         return min(candidates, key=lambda i: (preds[i], self.prices[i], i))
 
@@ -314,24 +360,36 @@ class ReplicaRouter:
         self, i: int, started: float, load: tuple[int, int], body: ChatRequest, resp: Any
     ) -> None:
         """Feed a finished call to replica ``i``'s latency model and bill it."""
-        self.latency[i].observe(self.clock() - started, _size(body), *load)
+        now = self.clock()
+        calls, tokens, area = load
+        seconds = now - started
+        if self.latency_feature == "lifetime" and seconds > 0:
+            # Mean number of *other* calls in flight while this one ran.
+            mean = (self.replicas[i].tick(now) - area) / seconds - 1.0
+            calls = max(0.0, mean)
+        self.latency[i].observe(seconds, _size(body), calls, tokens)
+        self._last_obs[i] = self.clock()
         usage = resp.get("usage") if isinstance(resp, dict) else None
         tokens = (usage or {}).get("completion_tokens") or _size(body)
         self.cost += self.prices[i] * tokens
 
-    def _load_before(self, i: int, body: ChatRequest) -> tuple[int, int]:
-        """Calls and tokens that were in flight on ``i`` before this one."""
+    def _load_before(self, i: int, body: ChatRequest) -> tuple[int, int, float]:
+        """Calls and tokens that were in flight on ``i`` before this one, and
+        the replica's in_flight time integral at the start."""
         r = self.replicas[i]
-        return r.in_flight - 1, r.load_tokens - _size(body)
+        return r.in_flight - 1, r.load_tokens - _size(body), r.tick(self.clock())
 
     def _finish(self, i: int, body: ChatRequest) -> None:
+        self._probing[i] = False  # also on errors, so a failed probe is retried later
         self.replicas[i].calls.pop(id(body), None)
+        self.replicas[i].tick(self.clock())
         self.replicas[i].in_flight -= 1
         self.replicas[i].load_tokens -= _size(body)
 
     def _start(self, body: ChatRequest, exclude: set[int] | None = None) -> int:
         i, blocks = self.choose(body, exclude or set())
         r = self.replicas[i]
+        r.tick(self.clock())
         r.in_flight += 1
         r.load_tokens += _size(body)
         r.requests += 1
@@ -472,6 +530,7 @@ class ReplicaRouter:
             "slo_routes": self.slo_routes,
             "fallback_routes": self.fallback_routes,
             "protected_routes": self.protected_routes,
+            "explore_routes": self.explore_routes,
             "delay_inflicted_s": round(self.delay_inflicted, 6),
             "cost": round(self.cost, 6),
             "hedging": self.hedge.stats() if self.hedge is not None else None,
