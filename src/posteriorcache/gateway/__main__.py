@@ -189,6 +189,11 @@ def build_parser() -> argparse.ArgumentParser:
         "0 turns the Batch API off",
     )
     p.add_argument(
+        "--batch-state-dir",
+        help="directory that makes Batch API files and batches durable; unfinished "
+        "batches resume after a restart (default: in memory)",
+    )
+    p.add_argument(
         "--served-models",
         help="comma-separated model ids for GET /v1/models (default: ask the upstream)",
     )
@@ -406,6 +411,7 @@ def build_app(args: argparse.Namespace):
         models=_model_ids(args.served_models),
         batch_api=args.batch_concurrency > 0,
         batch_concurrency=max(1, args.batch_concurrency),
+        batch_state_dir=args.batch_state_dir,
         snapshot=(
             CacheSnapshotter(cache, args.cache_snapshot, args.snapshot_interval or None)
             if args.cache_snapshot

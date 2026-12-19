@@ -19,6 +19,7 @@ services:
       - --price-per-mtok=0.60
       - --max-concurrency=32
       - --cache-snapshot=/data/cache.jsonl
+      - --batch-state-dir=/data/batches
     volumes:
       - cache-data:/data
     ports:

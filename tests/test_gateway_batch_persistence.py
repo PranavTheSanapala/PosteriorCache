@@ -143,3 +143,50 @@ def test_deleted_files_are_removed_from_disk(tmp_path):
     store.delete_file(f["id"], None)
     assert list((tmp_path / "files").iterdir()) == []
     assert BatchStore(Upstream(), state_dir=tmp_path).files == {}
+
+
+def test_gateway_resumes_batches_across_app_restarts(tmp_path):
+    import httpx
+
+    from posteriorcache.gateway.app import create_app
+    from posteriorcache.gateway.backends import MockBackend
+
+    async def scenario():
+        first = MockBackend(time_scale=0.02)
+        app = create_app(first, batch_concurrency=1, batch_state_dir=str(tmp_path))
+        async with app.router.lifespan_context(app):
+            transport = httpx.ASGITransport(app=app)
+            async with httpx.AsyncClient(transport=transport, base_url="http://gw") as c:
+                fid = (await c.post("/v1/files", files={"file": ("in", jsonl(12))},
+                                    data={"purpose": "batch"})).json()["id"]
+                spec = {"input_file_id": fid, "endpoint": URL, "completion_window": "24h"}
+                batch_id = (await c.post("/v1/batches", json=spec)).json()["id"]
+                while app.state.batches.batches[batch_id]["request_counts"]["completed"] < 3:
+                    await asyncio.sleep(0.005)
+        second = MockBackend(time_scale=0)
+        app2 = create_app(second, batch_state_dir=str(tmp_path))
+        async with app2.router.lifespan_context(app2):
+            await app2.state.batches.tasks[batch_id]
+            transport = httpx.ASGITransport(app=app2)
+            async with httpx.AsyncClient(transport=transport, base_url="http://gw") as c:
+                batch = (await c.get(f"/v1/batches/{batch_id}")).json()
+                out = (await c.get(f"/v1/files/{batch['output_file_id']}/content")).text
+                metrics = (await c.get("/metrics")).text
+        return first, second, batch, out, metrics
+
+    first, second, batch, out, metrics = asyncio.run(scenario())
+    assert batch["status"] == "completed"
+    assert batch["request_counts"] == {"total": 12, "completed": 12, "failed": 0}
+    assert len(out.splitlines()) == 12
+    assert first.calls + second.calls <= 13  # at most the in-flight line is sent twice
+    assert second.calls < 12
+    assert 'posteriorcache_batch_resumed_lines_total{action="kept"}' in metrics
+    assert 'posteriorcache_batches{status="completed"} 1' in metrics
+
+
+def test_cli_batch_state_dir_flag(tmp_path):
+    from posteriorcache.gateway.__main__ import build_app, parse_args
+
+    app = build_app(parse_args(["--batch-state-dir", str(tmp_path / "state")]))
+    assert app.state.batches.state_dir == tmp_path / "state"
+    assert (tmp_path / "state" / "batches").is_dir()

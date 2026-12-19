@@ -7,6 +7,7 @@ max_entries = 20000
 ttl = 1800
 cache_snapshot = "/tmp/posteriorcache-cache.jsonl"  # warm restarts (restored at startup)
 snapshot_interval = 300
+batch_state_dir = "/tmp/posteriorcache-batches"  # Batch API jobs survive restarts
 admission_threshold = 0.3   # Bayesian admission: cache only likely-repeated requests
 reuse_horizon = 300
 semantic_threshold = 0.92   # serve near-duplicate prompts

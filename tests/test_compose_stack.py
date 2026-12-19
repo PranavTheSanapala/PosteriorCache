@@ -26,6 +26,8 @@ def test_gateway_command_builds_a_working_app(tmp_path):
     assert args.host == "0.0.0.0" and args.port == 8080
     assert args.mock_replicas == 2 and args.route == "cache_aware"
     args.cache_snapshot = str(tmp_path / "cache.jsonl")  # /data only exists in the container
+    assert args.batch_state_dir == "/data/batches"
+    args.batch_state_dir = str(tmp_path / "batches")
     with TestClient(build_app(args)) as client:
         body = {"model": "m", "temperature": 0, "messages": [{"role": "user", "content": "hi"}]}
         for _ in range(3):

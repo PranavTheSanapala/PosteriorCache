@@ -184,6 +184,7 @@ def create_app(
     models: Sequence[str] | None = None,
     batch_api: bool = True,
     batch_concurrency: int = 16,
+    batch_state_dir: str | None = None,
 ) -> FastAPI:
     """Build the gateway. ``dollars_per_mtok`` prices backend tokens so the
     gateway can report the dollars its caches saved. ``scheduler`` bounds
@@ -206,7 +207,9 @@ def create_app(
 
     ``batch_api`` serves OpenAI's Files + Batch API (``/v1/files``,
     ``/v1/batches``): each batch line is replayed through this gateway as a
-    ``batch``-priority request, at most ``batch_concurrency`` at a time."""
+    ``batch``-priority request, at most ``batch_concurrency`` at a time.
+    ``batch_state_dir`` makes files and batches durable: unfinished batches are
+    resumed when the app starts, re-sending only lines without a result."""
     if cache_scope not in ("shared", "tenant"):
         raise ValueError(f"cache_scope must be 'shared' or 'tenant', not {cache_scope!r}")
     cache = cache if cache is not None else ResponseCache()
@@ -217,6 +220,8 @@ def create_app(
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         if snapshot is not None:
             await snapshot.start()
+        if batches is not None:
+            await batches.resume()
         try:
             yield
         finally:
@@ -246,7 +251,7 @@ def create_app(
                 payload = {"error": {"message": r.text, "type": "server_error"}}
             return r.status_code, payload, dict(r.headers)
 
-        batches = BatchStore(send_line, concurrency=batch_concurrency)
+        batches = BatchStore(send_line, concurrency=batch_concurrency, state_dir=batch_state_dir)
     app.state.batches = batches
 
     def owner_of(request: Request) -> str:
@@ -569,6 +574,7 @@ def create_app(
             tenants=tenants,
             cascade=getattr(backend, "cascade_stats", None),
             snapshot=snapshot,
+            batches=batches,
         )
 
     async def served_models() -> list[str]:
@@ -638,6 +644,7 @@ def render_prometheus(
     tenants: TenantLimiter | None = None,
     snapshot: CacheSnapshotter | None = None,
     cascade: Any = None,
+    batches: BatchStore | None = None,
 ) -> str:
     """Metrics in the Prometheus text exposition format."""
     lines = [
@@ -804,6 +811,24 @@ def render_prometheus(
             "# TYPE posteriorcache_snapshot_saves_total counter",
             f'posteriorcache_snapshot_saves_total{{result="ok"}} {snapshot.saves}',
             f'posteriorcache_snapshot_saves_total{{result="failed"}} {snapshot.failures}',
+        ]
+    if batches is not None:
+        bs = batches.stats()
+        lines += [
+            "# HELP posteriorcache_batches Batch API batches by status.",
+            "# TYPE posteriorcache_batches gauge",
+        ]
+        lines += [f'posteriorcache_batches{{status="{k}"}} {v}' for k, v in sorted(bs["batches"].items())]
+        lines += [
+            "# HELP posteriorcache_batch_lines_total Batch lines sent, by upstream status.",
+            "# TYPE posteriorcache_batch_lines_total counter",
+        ]
+        lines += [f'posteriorcache_batch_lines_total{{status="{k}"}} {v}' for k, v in sorted(bs["lines"].items())]
+        lines += [
+            "# HELP posteriorcache_batch_resumed_lines_total Batch lines after a restart: resent or kept from the journal.",
+            "# TYPE posteriorcache_batch_resumed_lines_total counter",
+            f'posteriorcache_batch_resumed_lines_total{{action="resent"}} {bs["resumed_lines"]}',
+            f'posteriorcache_batch_resumed_lines_total{{action="kept"}} {bs["skipped_lines"]}',
         ]
     if cascade is not None:  # a CascadeBackend's cascade_stats() method
         cs = cascade()
