@@ -23,7 +23,10 @@ Policies:
   :data:`~.costroute.current_deadline`, else ``slo_s`` from now) with
   probability ``slo_quantile``, and to the
   fastest predicted replica when none can. With no deadline and no ``slo_s``
-  it is plain cheapest-first. See ``costroute.py``.
+  it is plain cheapest-first. ``delay_price`` adds the batch slowdown a call
+  would inflict on the replica's in-flight calls to its price, and
+  ``protect_inflight`` skips replicas where that slowdown would make an
+  on-time in-flight call late. See ``costroute.py``.
 
 Health and failover (passive health checks, Envoy "outlier detection" style):
 a replica that fails ``fail_threshold`` calls in a row (connection error,
@@ -69,6 +72,17 @@ class _ReplicaState:
         self.consecutive_failures = 0
         self.ejections = 0
         self.ejected_until = 0.0
+        # cost_slo bookkeeping per in-flight call, keyed by id(body):
+        # [max_tokens, start, predicted finish or None, deadline or None]
+        self.calls: dict[int, list] = {}
+
+    def remaining(self, call: list, now: float) -> float:
+        """Estimated tokens ``call`` still has to generate: its size times the
+        unelapsed share of its predicted duration (all of it if unknown)."""
+        size, start, finish, _ = call
+        if finish is None or finish <= start:
+            return float(size)
+        return size * min(1.0, max(0.0, (finish - now) / (finish - start)))
 
     def match(self, blocks: list[str]) -> int:
         n = 0
@@ -118,6 +132,8 @@ class ReplicaRouter:
         slo_s: float | None = None,
         latency_decay: float = 0.98,
         slo_quantile: float = 0.95,
+        delay_price: float = 0.0,
+        protect_inflight: bool = False,
     ):
         if not backends:
             raise ValueError("ReplicaRouter needs at least one backend")
@@ -125,12 +141,18 @@ class ReplicaRouter:
             raise ValueError(f"unknown routing policy {policy!r}; pick one of {POLICIES}")
         if fail_threshold < 1 or max_attempts < 1:
             raise ValueError("fail_threshold and max_attempts must be at least 1")
+        if delay_price < 0:
+            raise ValueError("delay_price must be non-negative")
         if prices is not None and len(prices) != len(backends):
             raise ValueError("prices needs one entry per backend")
         self.backends = list(backends)
         self.prices = [float(p) for p in prices] if prices is not None else [1.0] * len(backends)
         self.slo_s = slo_s
         self.slo_quantile = slo_quantile
+        self.delay_price = delay_price
+        self.protect_inflight = protect_inflight
+        self.protected_routes = 0  # replicas skipped to keep in-flight calls on time
+        self.delay_inflicted = 0.0  # predicted seconds added to in-flight calls
         self.latency = [LatencyModel(decay=latency_decay) for _ in self.backends]
         self.policy = policy
         self.cache_threshold = cache_threshold
@@ -222,27 +244,71 @@ class ReplicaRouter:
         self.balanced_routes += 1
         return self._least_loaded(candidates, by_cache=True), blocks
 
+    def _deadline(self) -> float | None:
+        deadline = current_deadline.get()
+        if deadline is None and self.slo_s is not None:
+            deadline = self.clock() + self.slo_s
+        return deadline
+
+    def _externality(self, i: int) -> tuple[float, int]:
+        """Seconds of delay one more call on ``i`` adds to its in-flight calls,
+        and how many of them that would push from on time to late."""
+        r, model, now = self.replicas[i], self.latency[i], self.clock()
+        total, pushed = 0.0, 0
+        for call in r.calls.values():
+            extra = model.slowdown(r.remaining(call, now))
+            total += extra
+            finish, deadline = call[2], call[3]
+            if finish is not None and deadline is not None and finish <= deadline < finish + extra:
+                pushed += 1
+        return total, pushed
+
     def _cheapest_in_time(self, body: ChatRequest, candidates: list[int]) -> int:
         size = _size(body)
-        deadline = current_deadline.get()
-        budget = deadline - self.clock() if deadline is not None else self.slo_s
+        deadline = self._deadline()
+        budget = deadline - self.clock() if deadline is not None else None
         preds = {
             i: self.latency[i].bound(
                 size, self.replicas[i].in_flight, self.replicas[i].load_tokens, self.slo_quantile
             )
             for i in candidates
         }
+        charge = self.delay_price > 0 or self.protect_inflight
+        ext = {i: self._externality(i) if charge else (0.0, 0) for i in candidates}
         feasible = [
             i for i in candidates if budget is None or preds[i] is None or preds[i] <= budget
         ]
+        if self.protect_inflight:
+            safe = [i for i in feasible if ext[i][1] == 0]
+            if safe and len(safe) < len(feasible):
+                self.protected_routes += 1
+            feasible = safe or feasible
         if feasible:
             self.slo_routes += 1
             return min(
                 feasible,
-                key=lambda i: (self.prices[i], preds[i] or 0.0, self.replicas[i].in_flight, i),
+                key=lambda i: (
+                    self.prices[i] * size + self.delay_price * ext[i][0],
+                    preds[i] or 0.0,
+                    self.replicas[i].in_flight,
+                    i,
+                ),
             )
         self.fallback_routes += 1
         return min(candidates, key=lambda i: (preds[i], self.prices[i], i))
+
+    def _admit(self, i: int, body: ChatRequest) -> None:
+        """Record a call placed on ``i``: delay the predicted finish of the
+        calls already there by the batch slowdown it causes, and track it."""
+        r, model, now = self.replicas[i], self.latency[i], self.clock()
+        for call in r.calls.values():
+            if call[2] is not None:
+                extra = model.slowdown(r.remaining(call, now))
+                call[2] += extra
+                self.delay_inflicted += extra
+        size = _size(body)
+        pred = model.bound(size, r.in_flight - 1, r.load_tokens - size, self.slo_quantile)
+        r.calls[id(body)] = [size, now, None if pred is None else now + pred, self._deadline()]
 
     def _observe(
         self, i: int, started: float, load: tuple[int, int], body: ChatRequest, resp: Any
@@ -259,6 +325,7 @@ class ReplicaRouter:
         return r.in_flight - 1, r.load_tokens - _size(body)
 
     def _finish(self, i: int, body: ChatRequest) -> None:
+        self.replicas[i].calls.pop(id(body), None)
         self.replicas[i].in_flight -= 1
         self.replicas[i].load_tokens -= _size(body)
 
@@ -270,6 +337,8 @@ class ReplicaRouter:
         r.requests += 1
         if blocks:
             r.insert(blocks)
+        if self.policy == "cost_slo":
+            self._admit(i, body)
         return i
 
     def _give_up(self, tried: set[int]) -> bool:
@@ -402,6 +471,8 @@ class ReplicaRouter:
             "failed_requests": self.failed_requests,
             "slo_routes": self.slo_routes,
             "fallback_routes": self.fallback_routes,
+            "protected_routes": self.protected_routes,
+            "delay_inflicted_s": round(self.delay_inflicted, 6),
             "cost": round(self.cost, 6),
             "hedging": self.hedge.stats() if self.hedge is not None else None,
             "replicas": [

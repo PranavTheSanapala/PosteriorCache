@@ -23,6 +23,16 @@ safety margin would be wrong for some replica, so the router compares the
 deadline with a learned bound instead: the prediction times a quantile of
 that replica's recent actual/predicted ratios (split-conformal style).
 
+Batch externality: on a continuous-batching replica a new call slows every
+call already in its batch (the ``b*max_tokens*calls`` term), a cost the
+newcomer's own prediction does not see. Greedy routing therefore fills cheap
+replicas to the edge of the deadline and then pushes the calls already there
+past theirs. With ``delay_price`` the router charges each candidate the
+seconds of delay it would add to in-flight calls (``b`` times each call's
+estimated remaining tokens, see :meth:`LatencyModel.slowdown`), and with
+``protect_inflight`` it refuses a replica where that delay would push an
+in-flight call that is still on time past its deadline.
+
 The request's deadline comes from :data:`current_deadline`, an absolute time
 on the router's clock that the gateway app sets per request from the
 ``X-PosteriorCache-Deadline-Ms`` header (or its default SLO).
@@ -125,6 +135,16 @@ class LatencyModel:
         if coef is None:
             return None
         return sum(c * x for c, x in zip(coef, self._x(tokens, calls, load)))
+
+    def slowdown(self, remaining_tokens: float) -> float:
+        """Seconds one extra concurrent call adds to a call with
+        ``remaining_tokens`` tokens still to generate: the fitted batch
+        slowdown ``b`` per token times the tokens left (0 before the model
+        has ``min_samples`` observations or if no slowdown was measured)."""
+        coef = self.coefficients()
+        if coef is None:
+            return 0.0
+        return coef[1] * max(0.0, remaining_tokens)
 
     def bound(self, tokens: int, calls: int, load: float, quantile: float) -> float | None:
         """A latency the call stays under with about ``quantile`` probability:

@@ -197,3 +197,71 @@ def test_app_sets_deadline_from_header_and_default_slo():
                 headers={"Cache-Control": "no-store"})
     assert t0 + 0.2 < seen[0] < time.monotonic() + 0.25
     assert seen[1] > time.monotonic() + 1.5
+
+
+# --- batch externality ---------------------------------------------------------
+
+
+def test_slowdown_is_batch_term_times_remaining_tokens():
+    m = LatencyModel(decay=1.0)
+    assert m.slowdown(100) == 0.0  # unknown model: no charge
+    for calls in range(6):
+        m.observe(0.01 * 10 + 0.002 * 10 * calls, 10, calls, 0)
+    assert m.slowdown(50) == pytest.approx(0.002 * 50)
+    assert m.slowdown(-5) == 0.0
+
+
+def batching(prices, b, **kw):
+    """Two replicas, same idle speed, batch slowdown ``b[i]`` s/token/call."""
+    router = ReplicaRouter(
+        [MockBackend(time_scale=0) for _ in prices], policy="cost_slo", prices=prices,
+        clock=Clock(), **kw,
+    )
+    for m, bi in zip(router.latency, b):
+        for calls in range(6):
+            m.observe(0.001 * 10 + bi * 10 * calls, 10, calls, 0)
+    return router
+
+
+def test_admit_tracks_calls_and_delays_their_finish():
+    router = batching([1.0, 1.0], [0.002, 0.002], slo_s=10.0)
+    first, second = req(100), req(100)
+    i = router._start(first)
+    call = router.replicas[i].calls[id(first)]
+    finish0 = call[2]
+    assert call[0] == 100 and call[3] == pytest.approx(10.0)
+    router.replicas[1 - i].in_flight = 99  # force the second call onto i
+    router.replicas[1 - i].load_tokens = 10**6
+    assert router._start(second) == i
+    assert call[2] == pytest.approx(finish0 + 0.002 * 100)
+    assert router.stats()["delay_inflicted_s"] == pytest.approx(0.2)
+    router._finish(i, first)
+    assert id(first) not in router.replicas[i].calls
+
+
+def test_delay_price_steers_away_from_a_busy_batch():
+    plain = batching([1.0, 1.2], [0.002, 0.002], slo_s=10.0)
+    priced = batching([1.0, 1.2], [0.002, 0.002], slo_s=10.0, delay_price=100.0)
+    for router in (plain, priced):
+        for _ in range(3):  # three 100-token calls in flight on the cheap replica
+            router.replicas[0].calls[id(object())] = [100, 0.0, None, None]
+    # Without the charge the cheaper replica wins; with it, 3 x 0.2 s x 100
+    # = 60 extra outweighs the 0.2 x 10 = 2 price gap.
+    assert plain.choose(req(10))[0] == 0
+    assert priced.choose(req(10))[0] == 1
+
+
+def test_protect_inflight_skips_replica_that_would_make_a_call_late():
+    router = batching([1.0, 3.0], [0.002, 0.002], slo_s=10.0, protect_inflight=True)
+    # In-flight call on the cheap replica: 100 tokens left, finishes at 1.0,
+    # deadline 1.1; one more call adds 0.2 s and makes it late.
+    router.replicas[0].calls[1] = [100, 0.0, 1.0, 1.1]
+    assert router.choose(req(10))[0] == 1
+    assert router.protected_routes == 1
+    router.replicas[0].calls[1][3] = 1.5  # enough slack: cheap is fine again
+    assert router.choose(req(10))[0] == 0
+    router.replicas[1].calls[2] = [100, 0.0, 1.0, 1.1]
+    router.replicas[0].calls[1][3] = 1.1  # both would be pushed: fall back to price
+    assert router.choose(req(10))[0] == 0
+    with pytest.raises(ValueError):
+        ReplicaRouter([MockBackend(time_scale=0)] * 2, policy="cost_slo", delay_price=-1)
