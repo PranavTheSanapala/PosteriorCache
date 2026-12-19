@@ -307,7 +307,7 @@ class ReplicaRouter:
                 call[2] += extra
                 self.delay_inflicted += extra
         size = _size(body)
-        pred = model.bound(size, r.in_flight - 1, r.load_tokens - size, self.slo_quantile)
+        pred = model.predict(size, r.in_flight - 1, r.load_tokens - size)
         r.calls[id(body)] = [size, now, None if pred is None else now + pred, self._deadline()]
 
     def _observe(

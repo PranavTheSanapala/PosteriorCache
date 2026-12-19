@@ -15,13 +15,17 @@ Policies compared:
 * ``least_loaded``: price-blind balancing over all three.
 * ``cheapest``: ``cost_slo`` with no deadline, i.e. cheap replicas first.
 * ``cost_slo``: cheapest replica predicted to meet each request's deadline.
+* ``cost_slo+protect``: also skips a replica where the new call would push
+  an on-time in-flight call past its deadline (``protect_inflight``).
+* ``cost_slo+delay``: also charges ``DELAY_PRICE`` per second of slowdown
+  the call adds to in-flight calls (``delay_price``), plus protection.
 
 Reports SLO attainment (finished by the deadline), cost per request relative
 to ``fast_only``, and p50 / p99 latency, at three arrival rates.
 
 Runs on a virtual-time event loop, so results are deterministic.
 
-Usage: python benchmarks/cost_routing.py   (~3 s)
+Usage: python benchmarks/cost_routing.py   (~10 s)
 """
 
 from __future__ import annotations
@@ -42,7 +46,9 @@ SIZES = (16, 64, 256)
 SLOS = (0.003, 0.002)  # deadline, seconds per requested token (spot is ~1 ms idle)
 SLO_PER_TOKEN = SLOS[0]
 N_REQUESTS = 2000
-RATES = (100, 200, 250)  # requests per second; the fleet saturates near 300
+RATES = (100, 200, 250)
+DELAY_PRICE = 200.0  # price units per second of delay inflicted on in-flight calls
+POLICIES = ("fast_only", "least_loaded", "cheapest", "cost_slo", "cost_slo+protect", "cost_slo+delay")  # requests per second; the fleet saturates near 300
 
 
 class BatchingReplica:
@@ -117,8 +123,12 @@ def make_router(policy: str) -> ReplicaRouter:
         return ReplicaRouter(replicas[:1], policy="least_loaded", prices=PRICES[:1], clock=clock)
     if policy == "least_loaded":
         return ReplicaRouter(replicas, policy="least_loaded", prices=PRICES, clock=clock)
-    # "cheapest" ignores deadlines; "cost_slo" reads each request's deadline.
-    return ReplicaRouter(replicas, policy="cost_slo", prices=PRICES, clock=clock)
+    # "cheapest" ignores deadlines; "cost_slo*" read each request's deadline.
+    return ReplicaRouter(
+        replicas, policy="cost_slo", prices=PRICES, clock=clock,
+        protect_inflight=policy != "cost_slo" and policy != "cheapest",
+        delay_price=DELAY_PRICE if policy == "cost_slo+delay" else 0.0,
+    )
 
 
 async def run(policy: str, rate: float) -> dict:
@@ -134,7 +144,7 @@ async def run(policy: str, rate: float) -> dict:
         body = {"messages": [{"role": "user", "content": f"q{i} " * 40}], "max_tokens": size}
         budget = SLO_PER_TOKEN * size
         t0 = loop.time()
-        if policy == "cost_slo":
+        if policy.startswith("cost_slo"):
             current_deadline.set(t0 + budget)
         await router.complete(body)
         dt = loop.time() - t0
@@ -165,7 +175,7 @@ async def main() -> None:
         print("| --- | --- | --- | --- | --- | --- | --- |")
         for rate in RATES:
             base = None
-            for policy in ("fast_only", "least_loaded", "cheapest", "cost_slo"):
+            for policy in POLICIES:
                 r = await run(policy, rate)
                 base = base or r["cost"]
                 print(
