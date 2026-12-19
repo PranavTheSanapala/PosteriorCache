@@ -182,6 +182,13 @@ def build_parser() -> argparse.ArgumentParser:
         help="shared: tenants reuse each other's cached answers; tenant: isolate caches per tenant",
     )
     p.add_argument(
+        "--batch-concurrency",
+        type=int,
+        default=16,
+        help="OpenAI Batch API (/v1/files, /v1/batches): lines of one batch in flight; "
+        "0 turns the Batch API off",
+    )
+    p.add_argument(
         "--served-models",
         help="comma-separated model ids for GET /v1/models (default: ask the upstream)",
     )
@@ -397,6 +404,8 @@ def build_app(args: argparse.Namespace):
         tenants=tenants,
         cache_scope=args.cache_scope,
         models=_model_ids(args.served_models),
+        batch_api=args.batch_concurrency > 0,
+        batch_concurrency=max(1, args.batch_concurrency),
         snapshot=(
             CacheSnapshotter(cache, args.cache_snapshot, args.snapshot_interval or None)
             if args.cache_snapshot

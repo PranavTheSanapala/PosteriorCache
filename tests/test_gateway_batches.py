@@ -1,0 +1,176 @@
+import asyncio
+import json
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+
+from posteriorcache.gateway.app import create_app
+from posteriorcache.gateway.backends import MockBackend
+from posteriorcache.gateway.batches import BatchStore, parse_batch_file
+from posteriorcache.gateway.scheduler import DeadlineScheduler
+from posteriorcache.gateway.tenants import TenantLimiter
+
+URL = "/v1/chat/completions"
+
+
+def line(cid, text, url=URL, **extra):
+    body = {"model": "m", "messages": [{"role": "user", "content": text}], "temperature": 0}
+    return json.dumps({"custom_id": cid, "method": "POST", "url": url, "body": body, **extra})
+
+
+def jsonl(*lines):
+    return ("\n".join(lines) + "\n").encode()
+
+
+async def run_batch(app, content, headers=None, spec=None):
+    """Upload, start, wait for the batch; return (batch, output, errors)."""
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://gw", headers=headers) as c:
+        up = await c.post("/v1/files", files={"file": ("in.jsonl", content)}, data={"purpose": "batch"})
+        assert up.status_code == 200, up.text
+        assert up.json()["object"] == "file" and up.json()["bytes"] == len(content)
+        spec = {"input_file_id": up.json()["id"], "endpoint": URL, "completion_window": "24h", **(spec or {})}
+        batch = (await c.post("/v1/batches", json=spec)).json()
+        for _ in range(500):
+            if batch["status"] in ("completed", "failed", "cancelled"):
+                break
+            await asyncio.sleep(0.01)
+            batch = (await c.get(f"/v1/batches/{batch['id']}")).json()
+
+        async def read(file_id):
+            if file_id is None:
+                return []
+            text = (await c.get(f"/v1/files/{file_id}/content")).text
+            return [json.loads(x) for x in text.splitlines()]
+
+        return batch, await read(batch["output_file_id"]), await read(batch["error_file_id"])
+
+
+def test_batch_runs_every_line_through_the_cache():
+    backend = MockBackend(time_scale=0)
+    app = create_app(backend)
+    content = jsonl(line("a", "hello"), line("b", "world"), line("c", "hello"))
+    batch, out, errors = asyncio.run(run_batch(app, content, spec={"metadata": {"job": "x"}}))
+    assert batch["status"] == "completed" and batch["metadata"] == {"job": "x"}
+    assert batch["request_counts"] == {"total": 3, "completed": 3, "failed": 0}
+    assert [r["custom_id"] for r in out] == ["a", "b", "c"]
+    assert all(r["response"]["status_code"] == 200 and r["error"] is None for r in out)
+    assert out[0]["response"]["body"]["choices"] == out[2]["response"]["body"]["choices"]
+    assert errors == [] and backend.calls == 2  # the repeated prompt was a cache hit
+    assert app.state.metrics.by_priority["batch"] == 3
+
+
+def test_invalid_file_fails_the_batch_with_line_errors():
+    bad = jsonl(line("a", "x"), "{not json", line("a", "y"), line("b", "z", url="/v1/embeddings"))
+    batch, out, _ = asyncio.run(run_batch(create_app(MockBackend(time_scale=0)), bad))
+    assert batch["status"] == "failed" and out == []
+    codes = [(e["code"], e["line"]) for e in batch["errors"]["data"]]
+    assert codes == [("invalid_json_line", 2), ("duplicate_custom_id", 3), ("mismatched_url", 4)]
+
+
+def test_parse_rejects_empty_file():
+    _, errors = parse_batch_file(b"\n\n", URL)
+    assert errors[0]["code"] == "empty_file"
+
+
+def test_non_2xx_lines_go_to_the_error_file():
+    app = create_app(MockBackend(time_scale=0))
+    content = jsonl(line("ok", "fine"), line("bad", "x", body="oops"))
+    # body must be an object: the file itself is rejected
+    batch, _, _ = asyncio.run(run_batch(app, content))
+    assert batch["status"] == "failed"
+
+    class Flaky(MockBackend):
+        async def complete(self, body):
+            if "boom" in body["messages"][0]["content"]:
+                raise httpx.ConnectError("upstream down")
+            return await super().complete(body)
+
+    app = create_app(Flaky(time_scale=0))
+    batch, out, errors = asyncio.run(run_batch(app, jsonl(line("ok", "fine"), line("bad", "boom"))))
+    assert batch["status"] == "completed"
+    assert batch["request_counts"] == {"total": 2, "completed": 1, "failed": 1}
+    assert [r["custom_id"] for r in out] == ["ok"]
+    assert errors[0]["custom_id"] == "bad" and errors[0]["response"]["status_code"] == 502
+
+
+def test_shed_batch_lines_are_retried_until_served():
+    sched = DeadlineScheduler(max_concurrency=2, batch_reserve=1, max_batch_queue=1)
+    backend = MockBackend(time_scale=0.001)
+    app = create_app(backend, scheduler=sched, batch_concurrency=8)
+    app.state.batches.max_retry_after = 0.01  # don't sleep the full Retry-After: 1
+    content = jsonl(*(line(str(i), f"prompt {i}") for i in range(12)))
+    batch, _, _ = asyncio.run(run_batch(app, content))
+    assert batch["request_counts"]["completed"] == 12
+    assert app.state.batches.retries > 0  # max_batch_queue=1 shed some lines with 429
+    assert backend.calls == 12
+
+
+def test_cancel_stops_pending_lines():
+    async def scenario():
+        started = asyncio.Event()
+
+        async def slow_send(url, body, headers):
+            started.set()
+            await asyncio.sleep(0.05)
+            return 200, {"ok": True}, {}
+
+        store = BatchStore(slow_send, concurrency=1)
+        f = store.add_file(jsonl(*(line(str(i), "x") for i in range(20))), "batch", "in", None)
+        b = store.create_batch({"input_file_id": f["id"], "endpoint": URL}, None, {})
+        await started.wait()
+        assert store.cancel(b["id"], None)["status"] == "cancelling"
+        await store.tasks[b["id"]]
+        return store.get_batch(b["id"], None)
+
+    batch = asyncio.run(scenario())
+    assert batch["status"] == "cancelled"
+    assert batch["request_counts"]["completed"] < 20
+
+
+def test_files_and_batches_are_private_to_their_tenant():
+    tenants = TenantLimiter(api_keys={"k1": "alice", "k2": "bob"})
+    app = create_app(MockBackend(time_scale=0), tenants=tenants)
+    alice = {"Authorization": "Bearer k1"}
+    batch, out, _ = asyncio.run(run_batch(app, jsonl(line("a", "hi")), headers=alice))
+    assert batch["status"] == "completed" and len(out) == 1
+    client = TestClient(app)
+    bob = {"Authorization": "Bearer k2"}
+    assert client.get(f"/v1/batches/{batch['id']}", headers=bob).status_code == 404
+    assert client.get(f"/v1/files/{batch['output_file_id']}", headers=bob).status_code == 404
+    assert client.get("/v1/batches", headers=alice).json()["data"][0]["id"] == batch["id"]
+    assert client.get("/v1/batches", headers=bob).json()["data"] == []
+    assert client.get("/v1/batches", headers={"Authorization": "Bearer nope"}).status_code == 401
+
+
+def test_bad_specs_are_400_or_404():
+    client = TestClient(create_app(MockBackend(time_scale=0)))
+    r = client.post("/v1/files", files={"file": ("x", b"{}")}, data={"purpose": "fine-tune"})
+    assert r.status_code == 400
+    fid = client.post("/v1/files", files={"file": ("x", jsonl(line("a", "b")))}, data={"purpose": "batch"}).json()["id"]
+    assert client.post("/v1/batches", json={"input_file_id": fid, "endpoint": "/v1/embeddings"}).status_code == 400
+    assert client.post("/v1/batches", json={"input_file_id": fid, "endpoint": URL, "completion_window": "1h"}).status_code == 400
+    missing = client.post("/v1/batches", json={"input_file_id": "file-x", "endpoint": URL})
+    assert missing.status_code == 404 and missing.json()["error"]["code"] == "file_not_found"
+    assert client.delete(f"/v1/files/{fid}").json()["deleted"] is True
+    assert client.get(f"/v1/files/{fid}").status_code == 404
+
+
+def test_batch_api_can_be_turned_off():
+    client = TestClient(create_app(MockBackend(time_scale=0), batch_api=False))
+    assert client.get("/v1/batches").status_code == 404
+    assert "batches" not in client.get("/stats").json()
+
+
+@pytest.mark.parametrize("concurrency", [0])
+def test_store_rejects_bad_concurrency(concurrency):
+    with pytest.raises(ValueError):
+        BatchStore(lambda *a: None, concurrency=concurrency)
+
+
+def test_cli_batch_concurrency_flag():
+    from posteriorcache.gateway.__main__ import build_app, parse_args
+
+    assert build_app(parse_args(["--batch-concurrency", "4"])).state.batches.concurrency == 4
+    assert build_app(parse_args(["--batch-concurrency", "0"])).state.batches is None

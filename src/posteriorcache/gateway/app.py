@@ -50,10 +50,10 @@ import math
 import time
 from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
-from typing import Any
+from typing import Annotated, Any
 
 import httpx
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, File, Form, Request, UploadFile
 from fastapi.responses import (
     JSONResponse,
     PlainTextResponse,
@@ -62,6 +62,7 @@ from fastapi.responses import (
 )
 
 from .backends import Backend, ChatResponse, list_models
+from .batches import BatchError, BatchStore
 from .cache_control import CacheDirectives, parse_cache_control
 from .cascade import current_category
 from .costroute import current_deadline
@@ -181,6 +182,8 @@ def create_app(
     cache_scope: str = "shared",
     snapshot: CacheSnapshotter | None = None,
     models: Sequence[str] | None = None,
+    batch_api: bool = True,
+    batch_concurrency: int = 16,
 ) -> FastAPI:
     """Build the gateway. ``dollars_per_mtok`` prices backend tokens so the
     gateway can report the dollars its caches saved. ``scheduler`` bounds
@@ -199,7 +202,11 @@ def create_app(
     periodically, and saved again on shutdown (warm restarts).
 
     ``models`` pins the ids ``GET /v1/models`` lists; by default the gateway
-    asks the backend (replicas' and cascade models merged)."""
+    asks the backend (replicas' and cascade models merged).
+
+    ``batch_api`` serves OpenAI's Files + Batch API (``/v1/files``,
+    ``/v1/batches``): each batch line is replayed through this gateway as a
+    ``batch``-priority request, at most ``batch_concurrency`` at a time."""
     if cache_scope not in ("shared", "tenant"):
         raise ValueError(f"cache_scope must be 'shared' or 'tenant', not {cache_scope!r}")
     cache = cache if cache is not None else ResponseCache()
@@ -213,6 +220,8 @@ def create_app(
         try:
             yield
         finally:
+            if batches is not None:
+                await batches.aclose()
             if snapshot is not None:
                 await snapshot.stop()
 
@@ -223,6 +232,22 @@ def create_app(
     app.state.cache, app.state.metrics, app.state.backend = cache, metrics, backend
     app.state.semantic, app.state.scheduler = semantic, scheduler
     app.state.tenants = tenants
+    batches: BatchStore | None = None
+    if batch_api:
+
+        async def send_line(url: str, body: dict, headers: dict[str, str]):
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app), base_url="http://gateway"
+            ) as client:
+                r = await client.post(url, json=body, headers=headers)
+            try:
+                payload = r.json()
+            except ValueError:
+                payload = {"error": {"message": r.text, "type": "server_error"}}
+            return r.status_code, payload, dict(r.headers)
+
+        batches = BatchStore(send_line, concurrency=batch_concurrency)
+    app.state.batches = batches
 
     def owner_of(request: Request) -> str:
         return getattr(request.state, "tenant", "default")
@@ -578,6 +603,9 @@ def create_app(
             return JSONResponse({"error": error}, status_code=404)
         return model_card(model_id)
 
+    if batches is not None:
+        register_batch_routes(app, batches, tenants)
+
     @app.get("/healthz")
     async def healthz() -> dict[str, str]:
         return {"status": "ok"}
@@ -595,6 +623,8 @@ def create_app(
             out["tenants"] = tenants.stats()
         if snapshot is not None:
             out["snapshot"] = snapshot.stats()
+        if batches is not None:
+            out["batches"] = batches.stats()
         return out
 
     return app
@@ -822,3 +852,56 @@ def _histogram(name: str, help_text: str, by_outcome: dict[str, LatencyHistogram
             f'{name}_count{{outcome="{outcome}"}} {h.total}',
         ]
     return lines
+
+
+def register_batch_routes(app: FastAPI, store: BatchStore, tenants: TenantLimiter | None) -> None:
+    """OpenAI Files + Batch API routes. With tenants, every file and batch
+    belongs to the API key that created it and is invisible to others."""
+    forwarded = ("authorization", CATEGORY_HEADER)
+
+    def owner(request: Request) -> str | None:
+        return tenants.identify(request.headers) if tenants is not None else None
+
+    @app.exception_handler(BatchError)
+    async def batch_error(request: Request, exc: BatchError) -> JSONResponse:
+        error = {"message": str(exc), "type": "invalid_request_error", "code": exc.code}
+        return JSONResponse({"error": error}, status_code=exc.status)
+
+    @app.post("/v1/files")
+    async def upload_file(
+        request: Request, file: Annotated[UploadFile, File()], purpose: Annotated[str, Form()]
+    ) -> dict[str, Any]:
+        content = await file.read()
+        return store.add_file(content, purpose, file.filename or "upload.jsonl", owner(request))
+
+    @app.get("/v1/files/{file_id}")
+    async def retrieve_file(request: Request, file_id: str) -> dict[str, Any]:
+        return store.get_file(file_id, owner(request)).as_dict()
+
+    @app.get("/v1/files/{file_id}/content")
+    async def file_content(request: Request, file_id: str) -> Response:
+        f = store.get_file(file_id, owner(request))
+        return Response(f.content, media_type="application/jsonl")
+
+    @app.delete("/v1/files/{file_id}")
+    async def delete_file(request: Request, file_id: str) -> dict[str, Any]:
+        return store.delete_file(file_id, owner(request))
+
+    @app.post("/v1/batches")
+    async def create_batch(request: Request) -> dict[str, Any]:
+        spec = await request.json()
+        headers = {h: request.headers[h] for h in forwarded if h in request.headers}
+        headers[PRIORITY_HEADER] = "batch"
+        return store.create_batch(spec, owner(request), headers)
+
+    @app.get("/v1/batches")
+    async def list_batches(request: Request, limit: int = 20) -> dict[str, Any]:
+        return store.list_batches(owner(request), limit)
+
+    @app.get("/v1/batches/{batch_id}")
+    async def retrieve_batch(request: Request, batch_id: str) -> dict[str, Any]:
+        return store.public(store.get_batch(batch_id, owner(request)))
+
+    @app.post("/v1/batches/{batch_id}/cancel")
+    async def cancel_batch(request: Request, batch_id: str) -> dict[str, Any]:
+        return store.cancel(batch_id, owner(request))

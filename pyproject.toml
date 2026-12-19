@@ -12,12 +12,13 @@ license = { text = "MIT" }
 dependencies = []
 
 [project.optional-dependencies]
-gateway = ["fastapi>=0.110", "uvicorn>=0.29", "httpx>=0.27", "tomli>=2; python_version < '3.11'"]
+gateway = ["fastapi>=0.110", "uvicorn>=0.29", "httpx>=0.27", "python-multipart>=0.0.9", "tomli>=2; python_version < '3.11'"]
 dev = [
     "pytest>=7",
     "fastapi>=0.110",
     "uvicorn>=0.29",
     "httpx>=0.27",
+    "python-multipart>=0.0.9",
     "pyyaml>=6",
     "tomli>=2; python_version < '3.11'",
 ]
