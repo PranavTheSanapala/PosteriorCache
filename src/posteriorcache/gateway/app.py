@@ -48,24 +48,30 @@ from __future__ import annotations
 import asyncio
 import math
 import time
+from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
-from typing import Any, AsyncIterator
+from typing import Any
 
 import httpx
 from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse, PlainTextResponse, Response, StreamingResponse
+from fastapi.responses import (
+    JSONResponse,
+    PlainTextResponse,
+    Response,
+    StreamingResponse,
+)
 
-from .backends import Backend, ChatResponse
+from .backends import Backend, ChatResponse, list_models
+from .cache_control import CacheDirectives, parse_cache_control
 from .cascade import current_category
 from .costroute import current_deadline
-from .cache_control import CacheDirectives, parse_cache_control
-from .response_cache import ResponseCache, is_cacheable, request_key
 from .lint import lint_request
+from .response_cache import ResponseCache, is_cacheable, request_key
 from .scheduler import PRIORITIES, DeadlineScheduler, Overloaded
 from .semantic import SemanticCache
 from .snapshot import CacheSnapshotter
-from .tenants import RateLimited, TenantLimiter, UnknownKey
 from .streaming import DONE, StreamAccumulator, StreamFanout, response_to_chunks, sse
+from .tenants import RateLimited, TenantLimiter, UnknownKey
 
 CATEGORY_HEADER = "x-posteriorcache-category"
 DEADLINE_HEADER = "x-posteriorcache-deadline-ms"
@@ -174,6 +180,7 @@ def create_app(
     tenants: TenantLimiter | None = None,
     cache_scope: str = "shared",
     snapshot: CacheSnapshotter | None = None,
+    models: Sequence[str] | None = None,
 ) -> FastAPI:
     """Build the gateway. ``dollars_per_mtok`` prices backend tokens so the
     gateway can report the dollars its caches saved. ``scheduler`` bounds
@@ -189,7 +196,10 @@ def create_app(
     it, which the cache's fair-share eviction uses.
 
     ``snapshot`` persists ``cache``: it is restored when the app starts, saved
-    periodically, and saved again on shutdown (warm restarts)."""
+    periodically, and saved again on shutdown (warm restarts).
+
+    ``models`` pins the ids ``GET /v1/models`` lists; by default the gateway
+    asks the backend (replicas' and cascade models merged)."""
     if cache_scope not in ("shared", "tenant"):
         raise ValueError(f"cache_scope must be 'shared' or 'tenant', not {cache_scope!r}")
     cache = cache if cache is not None else ResponseCache()
@@ -535,6 +545,38 @@ def create_app(
             cascade=getattr(backend, "cascade_stats", None),
             snapshot=snapshot,
         )
+
+    async def served_models() -> list[str]:
+        if models is not None:
+            return list(dict.fromkeys(models))
+        return await list_models(backend)
+
+    def model_card(model_id: str) -> dict[str, Any]:
+        return {"id": model_id, "object": "model", "created": 0, "owned_by": "posteriorcache"}
+
+    @app.get("/v1/models", response_model=None)
+    async def list_served_models() -> dict[str, Any] | JSONResponse:
+        """OpenAI ``models.list``: what clients may put in ``model``."""
+        try:
+            ids = await served_models()
+        except UPSTREAM_ERRORS as exc:
+            return upstream_failed(exc)
+        return {"object": "list", "data": [model_card(m) for m in ids]}
+
+    @app.get("/v1/models/{model_id:path}", response_model=None)
+    async def retrieve_model(model_id: str) -> dict[str, Any] | JSONResponse:
+        try:
+            ids = await served_models()
+        except UPSTREAM_ERRORS as exc:
+            return upstream_failed(exc)
+        if model_id not in ids:
+            error = {
+                "message": f"The model '{model_id}' does not exist",
+                "type": "invalid_request_error",
+                "code": "model_not_found",
+            }
+            return JSONResponse({"error": error}, status_code=404)
+        return model_card(model_id)
 
     @app.get("/healthz")
     async def healthz() -> dict[str, str]:

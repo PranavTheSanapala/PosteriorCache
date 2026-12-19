@@ -22,6 +22,15 @@ class Backend(Protocol):
         ...
 
 
+async def list_models(backend: Backend) -> list[str]:
+    """Model ids a backend serves (``backend.models()``), deduplicated in
+    order; ``[]`` for a backend that cannot list its models."""
+    fn = getattr(backend, "models", None)
+    if fn is None:
+        return []
+    return list(dict.fromkeys(await fn()))
+
+
 def approx_tokens(text: str) -> int:
     """Rough token count (about 4 characters per token for English)."""
     return max(1, len(text) // 4)
@@ -75,8 +84,10 @@ class MockBackend:
         time_scale: float = 1.0,
         prefix_cache_blocks: int = 0,
         quality: Callable[[str], float] | None = None,
+        model_id: str = "mock",
     ):
         self.cost = cost or CostModel()
+        self.model_id = model_id
         self.quality = quality
         self.time_scale = time_scale
         self.prefix_cache_blocks = prefix_cache_blocks
@@ -116,6 +127,9 @@ class MockBackend:
     async def _sleep(self, seconds: float) -> None:
         if self.time_scale > 0:
             await asyncio.sleep(seconds * self.time_scale)
+
+    async def models(self) -> list[str]:
+        return [self.model_id]
 
     async def complete(self, body: ChatRequest) -> ChatResponse:
         prompt, n_prompt, n_out, n_prefill = self._account(body)
@@ -195,6 +209,12 @@ class OpenAICompatibleBackend:
                 chunk = parse_sse_line(line)
                 if chunk is not None:
                     yield chunk
+
+    async def models(self) -> list[str]:
+        """Ids from the upstream's ``GET /models``."""
+        resp = await self.client.get("/models")
+        resp.raise_for_status()
+        return [m["id"] for m in resp.json().get("data", [])]
 
     async def aclose(self) -> None:
         await self.client.aclose()

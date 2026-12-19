@@ -30,6 +30,14 @@ def load_config(path: str) -> dict:
     return data.get("gateway", data)
 
 
+def _model_ids(value: str | list[str] | None) -> list[str] | None:
+    """``--served-models a,b`` or a TOML list ``served_models = ["a", "b"]``."""
+    if value is None:
+        return None
+    items = value.split(",") if isinstance(value, str) else value
+    return [m.strip() for m in items if m.strip()]
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description="OpenAI-compatible caching gateway")
     p.add_argument("--config", help="TOML file with gateway settings; flags override it")
@@ -172,6 +180,10 @@ def build_parser() -> argparse.ArgumentParser:
         choices=("shared", "tenant"),
         default="shared",
         help="shared: tenants reuse each other's cached answers; tenant: isolate caches per tenant",
+    )
+    p.add_argument(
+        "--served-models",
+        help="comma-separated model ids for GET /v1/models (default: ask the upstream)",
     )
     p.add_argument(
         "--cache-fair-share",
@@ -384,6 +396,7 @@ def build_app(args: argparse.Namespace):
         default_slo_s=args.slo_ms / 1000 if args.slo_ms is not None else None,
         tenants=tenants,
         cache_scope=args.cache_scope,
+        models=_model_ids(args.served_models),
         snapshot=(
             CacheSnapshotter(cache, args.cache_snapshot, args.snapshot_interval or None)
             if args.cache_snapshot

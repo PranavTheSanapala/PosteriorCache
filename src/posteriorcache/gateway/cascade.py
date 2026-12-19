@@ -36,7 +36,14 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any, AsyncIterator, Callable
 
-from .backends import Backend, ChatRequest, ChatResponse, approx_tokens, prompt_text
+from .backends import (
+    Backend,
+    ChatRequest,
+    ChatResponse,
+    approx_tokens,
+    list_models,
+    prompt_text,
+)
 
 current_category: ContextVar[str] = ContextVar("posteriorcache_category", default="default")
 
@@ -158,6 +165,14 @@ class CascadeBackend:
         post.b = pb + self.decay * (post.b - pb) + (not accepted)
 
     # -- routing --------------------------------------------------------
+    async def models(self) -> list[str]:
+        """The cascade alias, then the small and large models (their own
+        listings when no model name is pinned)."""
+        ids = [self.alias] if self.alias is not None else []
+        for name, backend in ((self.small_model, self.small), (self.large_model, self.large)):
+            ids += [name] if name is not None else await list_models(backend)
+        return list(dict.fromkeys(ids))
+
     def _with_model(self, body: ChatRequest, model: str | None, logprobs: bool = False) -> dict:
         out = dict(body)
         if model is not None:

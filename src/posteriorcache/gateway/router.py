@@ -54,7 +54,14 @@ from collections import OrderedDict
 from collections.abc import AsyncIterator, Sequence
 from typing import Any
 
-from .backends import Backend, ChatRequest, ChatResponse, prefix_blocks, prompt_text
+from .backends import (
+    Backend,
+    ChatRequest,
+    ChatResponse,
+    list_models,
+    prefix_blocks,
+    prompt_text,
+)
 from .costroute import LatencyModel, current_deadline
 from .hedging import HedgePolicy
 
@@ -519,6 +526,18 @@ class ReplicaRouter:
             self.record_success(i)
             self._observe(i, t0, load, body, None)
             return
+
+    async def models(self) -> list[str]:
+        """Union of the healthy replicas' model ids (unreachable ones skipped)."""
+        ids: list[str] = []
+        for i, backend in enumerate(self.backends):
+            if not self.healthy(i):
+                continue
+            try:
+                ids += await list_models(backend)
+            except Exception:  # noqa: BLE001, S112 - a down replica must not hide the others
+                continue
+        return list(dict.fromkeys(ids))
 
     def stats(self) -> dict[str, Any]:
         return {
