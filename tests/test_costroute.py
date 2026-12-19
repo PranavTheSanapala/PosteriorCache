@@ -265,3 +265,23 @@ def test_protect_inflight_skips_replica_that_would_make_a_call_late():
     assert router.choose(req(10))[0] == 0
     with pytest.raises(ValueError):
         ReplicaRouter([MockBackend(time_scale=0)] * 2, policy="cost_slo", delay_price=-1)
+
+
+def test_gateway_cli_externality_flags_and_metrics():
+    from fastapi.testclient import TestClient
+
+    from posteriorcache.gateway.__main__ import build_app, build_parser
+
+    args = build_parser().parse_args([
+        "--mock-replicas", "2", "--route", "cost_slo", "--replica-prices", "2,1",
+        "--slo-ms", "500", "--delay-price", "40", "--protect-inflight",
+    ])
+    app = build_app(args)
+    router = app.state.backend
+    assert router.delay_price == 40.0 and router.protect_inflight
+    with TestClient(app) as client:
+        client.post("/v1/chat/completions", json=req(8))
+        text = client.get("/metrics").text
+    assert 'posteriorcache_routed_total{route="protected"} 0' in text
+    assert "posteriorcache_router_delay_inflicted_seconds_total" in text
+    assert "delay_inflicted_s" in client.get("/stats").json()["router"]

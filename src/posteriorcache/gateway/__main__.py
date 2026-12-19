@@ -83,6 +83,19 @@ def build_parser() -> argparse.ArgumentParser:
         "replica predicted to meet its deadline (header or --slo-ms)",
     )
     p.add_argument(
+        "--delay-price",
+        type=float,
+        default=0.0,
+        help="with --route cost_slo: price charged per second of slowdown a call would "
+        "add to the calls already in a replica's batch (0 = ignore that externality)",
+    )
+    p.add_argument(
+        "--protect-inflight",
+        action="store_true",
+        help="with --route cost_slo: skip a replica when the new call would push one of "
+        "its on-time in-flight calls past its deadline",
+    )
+    p.add_argument(
         "--mock-replica-scales",
         help="with --mock-replicas: comma-separated slowdown factor per mock replica "
         "(e.g. 1,3,3), to model a mixed fleet",
@@ -271,6 +284,8 @@ def build_app(args: argparse.Namespace):
             ),
             prices=_floats(args.replica_prices, len(backends), "--replica-prices"),
             slo_s=args.slo_ms / 1000 if args.slo_ms is not None else None,
+            delay_price=args.delay_price,
+            protect_inflight=args.protect_inflight,
         )
     )
     if args.cascade_small:

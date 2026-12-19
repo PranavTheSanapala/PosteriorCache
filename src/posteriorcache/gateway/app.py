@@ -610,9 +610,15 @@ def render_prometheus(
             f'posteriorcache_routed_total{{route="balanced"}} {rs["balanced_routes"]}',
             f'posteriorcache_routed_total{{route="in_slo"}} {rs.get("slo_routes", 0)}',
             f'posteriorcache_routed_total{{route="slo_fallback"}} {rs.get("fallback_routes", 0)}',
+            f'posteriorcache_routed_total{{route="protected"}} {rs.get("protected_routes", 0)}',
             "# HELP posteriorcache_router_cost_total Price x completion tokens of answered calls.",
             "# TYPE posteriorcache_router_cost_total counter",
             f"posteriorcache_router_cost_total {rs.get('cost', 0.0)}",
+            "# HELP posteriorcache_router_delay_inflicted_seconds_total Predicted delay "
+            "routed calls added to calls already in flight.",
+            "# TYPE posteriorcache_router_delay_inflicted_seconds_total counter",
+            "posteriorcache_router_delay_inflicted_seconds_total "
+            f"{rs.get('delay_inflicted_s', 0.0)}",
             "# HELP posteriorcache_replica_requests_total Backend calls sent to each replica.",
             "# TYPE posteriorcache_replica_requests_total counter",
         ] + [
