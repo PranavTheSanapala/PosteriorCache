@@ -9,25 +9,33 @@ and tenant budgets like any request, and the deadline scheduler only serves it
 from spare capacity, so interactive traffic keeps its SLO. A line shed with
 429 is retried after its ``Retry-After``; the batch is the queue.
 
-State lives in memory (files and batches are lost on restart), which is fine
-for a 24 h completion window in front of one gateway replica.
+By default state lives in memory. With ``state_dir`` files, batches and a
+per-batch journal of finished lines are written to disk, so a restarted gateway
+resumes unfinished batches where they stopped: only lines without a journaled
+result are sent again, and a batch past its 24 h window ends ``expired`` with
+the results it has (as OpenAI does). The state files hold the forwarded
+``Authorization`` header so resumed lines bill the same tenant; they are
+created with mode 0600.
 """
 
 from __future__ import annotations
 
 import asyncio
 import json
+import os
 import secrets
 import time
 from collections import Counter
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 BATCH_ENDPOINTS = ("/v1/chat/completions",)
 COMPLETION_WINDOWS = ("24h",)
 MAX_LINES = 50_000
 TERMINAL = ("completed", "failed", "cancelled", "expired")
+ACTIVE = ("validating", "in_progress", "finalizing", "cancelling")
 
 # (url, body, headers) -> (status, json body, response headers)
 Sender = Callable[[str, dict, dict[str, str]], Awaitable[tuple[int, Any, dict[str, str]]]]
@@ -104,13 +112,21 @@ def parse_batch_file(content: bytes, endpoint: str) -> tuple[list[dict], list[di
     return requests, errors
 
 
+def _failed(result: dict) -> bool:
+    return result["error"] is not None or not 200 <= result["response"]["status_code"] < 300
+
+
 class BatchStore:
     """Files and batches, and the tasks that run them through ``send``.
 
     ``concurrency`` caps a batch's lines in flight (the scheduler's
     ``batch_reserve`` is the real limit upstream); a 429 line waits for its
     ``Retry-After`` (capped at ``max_retry_after``) and retries, up to
-    ``max_retries`` times."""
+    ``max_retries`` times.
+
+    ``state_dir`` makes files and batches durable (see the module docstring):
+    the constructor loads what is there, and :meth:`resume` (which needs a
+    running event loop) restarts the batches a previous process left active."""
 
     def __init__(
         self,
@@ -119,6 +135,7 @@ class BatchStore:
         max_retries: int = 50,
         max_retry_after: float = 5.0,
         clock: Callable[[], float] = time.time,
+        state_dir: str | os.PathLike[str] | None = None,
     ):
         if concurrency < 1:
             raise ValueError("concurrency must be >= 1")
@@ -132,6 +149,123 @@ class BatchStore:
         self.tasks: dict[str, asyncio.Task] = {}
         self.retries = 0
         self.lines_by_status: Counter[str] = Counter()
+        self.state_dir = Path(state_dir) if state_dir is not None else None
+        self.resumed_batches = 0
+        self.resumed_lines = 0
+        self.skipped_lines = 0
+        if self.state_dir is not None:
+            (self.state_dir / "files").mkdir(parents=True, exist_ok=True)
+            (self.state_dir / "batches").mkdir(parents=True, exist_ok=True)
+            self._load()
+
+    # -- persistence ------------------------------------------------------
+    def _write(self, path: Path, data: bytes) -> None:
+        tmp = path.with_name(path.name + ".tmp")
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, path)
+
+    def _save_file(self, f: StoredFile) -> None:
+        if self.state_dir is None:
+            return
+        d = self.state_dir / "files"
+        self._write(d / f"{f.id}.bin", f.content)
+        meta = {"id": f.id, "purpose": f.purpose, "filename": f.filename,
+                "owner": f.owner, "created_at": f.created_at}
+        self._write(d / f"{f.id}.json", json.dumps(meta).encode())
+
+    def _save_batch(self, batch: dict[str, Any]) -> None:
+        if self.state_dir is not None:
+            path = self.state_dir / "batches" / f"{batch['id']}.json"
+            self._write(path, json.dumps(batch).encode())
+
+    def _journal_path(self, batch_id: str) -> Path:
+        assert self.state_dir is not None
+        return self.state_dir / "batches" / f"{batch_id}.done.jsonl"
+
+    def _journal(self, batch_id: str, i: int, result: dict) -> None:
+        if self.state_dir is None:
+            return
+        path = self._journal_path(batch_id)
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+        with os.fdopen(fd, "a") as fh:
+            fh.write(json.dumps({"i": i, "result": result}) + "\n")
+
+    def _read_journal(self, batch_id: str, n: int) -> list[dict | None]:
+        results: list[dict | None] = [None] * n
+        path = self._journal_path(batch_id)
+        if path.exists():
+            for raw in path.read_text().splitlines():
+                try:  # a crash can leave a torn last line; that line is re-sent
+                    rec = json.loads(raw)
+                    if 0 <= rec["i"] < n:
+                        results[rec["i"]] = rec["result"]
+                except (ValueError, KeyError, TypeError):
+                    continue
+        return results
+
+    def _load(self) -> None:
+        assert self.state_dir is not None
+        for meta_path in sorted((self.state_dir / "files").glob("*.json")):
+            try:
+                meta = json.loads(meta_path.read_text())
+                content = (meta_path.with_suffix(".bin")).read_bytes()
+            except (OSError, ValueError):
+                continue
+            self.files[meta["id"]] = StoredFile(
+                meta["id"], meta["purpose"], meta["filename"], content,
+                meta["owner"], meta["created_at"],
+            )
+        loaded = []
+        for path in (self.state_dir / "batches").glob("batch_*.json"):
+            try:
+                loaded.append(json.loads(path.read_text()))
+            except (OSError, ValueError):
+                continue
+        for batch in sorted(loaded, key=lambda b: (b["created_at"], b["id"])):
+            self.batches[batch["id"]] = batch
+
+    async def resume(self) -> list[str]:
+        """Restart batches a previous process left unfinished. Returns their ids.
+
+        Lines with a journaled result are kept, the rest are sent again; a
+        batch that was cancelling is finished as cancelled, and one past its
+        ``expires_at`` ends ``expired`` with the results it has."""
+        resumed = []
+        for batch in list(self.batches.values()):
+            if batch["status"] not in ACTIVE or batch["id"] in self.tasks:
+                continue
+            source = self.files.get(batch["input_file_id"])
+            requests = parse_batch_file(source.content, batch["endpoint"])[0] if source else []
+            results = self._read_journal(batch["id"], len(requests))
+            counts = batch["request_counts"]
+            counts["completed"] = counts["failed"] = 0
+            for r in results:
+                if r is not None:
+                    counts["failed" if _failed(r) else "completed"] += 1
+            done = sum(r is not None for r in results)
+            self.resumed_batches += 1
+            self.skipped_lines += done
+            resumed.append(batch["id"])
+            if source is None:
+                now = int(self.clock())
+                errors = [{"code": "input_file_missing", "message": "input file was lost"}]
+                batch.update(status="failed", failed_at=now, errors={"object": "list", "data": errors})
+                self._save_batch(batch)
+            elif batch["status"] == "cancelling" or self.clock() >= batch["expires_at"]:
+                if batch["status"] != "cancelling":
+                    batch["_expired"] = True
+                self._finish(batch, results)
+            else:
+                self.resumed_lines += len(requests) - done
+                headers = batch.get("_headers", {})
+                self.tasks[batch["id"]] = asyncio.create_task(
+                    self._run(batch, requests, headers, results)
+                )
+        return resumed
 
     # -- files ------------------------------------------------------------
     def add_file(self, content: bytes, purpose: str, filename: str, owner: str | None) -> dict:
@@ -139,6 +273,7 @@ class BatchStore:
             raise BatchError(400, f"purpose {purpose!r} is not supported; use 'batch'")
         f = StoredFile(_id("file-"), purpose, filename, content, owner)
         self.files[f.id] = f
+        self._save_file(f)
         return f.as_dict()
 
     def get_file(self, file_id: str, owner: str | None) -> StoredFile:
@@ -150,6 +285,9 @@ class BatchStore:
     def delete_file(self, file_id: str, owner: str | None) -> dict:
         self.get_file(file_id, owner)
         del self.files[file_id]
+        if self.state_dir is not None:
+            for suffix in (".bin", ".json"):
+                (self.state_dir / "files" / f"{file_id}{suffix}").unlink(missing_ok=True)
         return {"id": file_id, "object": "file", "deleted": True}
 
     # -- batches ----------------------------------------------------------
@@ -205,9 +343,11 @@ class BatchStore:
             "failed_at": None,
             "cancelling_at": None,
             "cancelled_at": None,
+            "expired_at": None,
             "request_counts": {"total": 0, "completed": 0, "failed": 0},
             "metadata": spec.get("metadata"),
             "_owner": owner,
+            "_headers": headers,
         }
         requests, errors = parse_batch_file(source.content, endpoint)
         if errors:
@@ -217,12 +357,14 @@ class BatchStore:
             batch.update(status="in_progress", in_progress_at=now)
             self.tasks[batch["id"]] = asyncio.create_task(self._run(batch, requests, headers))
         self.batches[batch["id"]] = batch
+        self._save_batch(batch)
         return self.public(batch)
 
     def cancel(self, batch_id: str, owner: str | None) -> dict[str, Any]:
         batch = self.get_batch(batch_id, owner)
         if batch["status"] in ("validating", "in_progress", "finalizing"):
             batch.update(status="cancelling", cancelling_at=int(self.clock()))
+            self._save_batch(batch)
         return self.public(batch)
 
     async def _call(self, item: dict, headers: dict[str, str]) -> tuple[int, Any, dict]:
@@ -235,8 +377,14 @@ class BatchStore:
             await asyncio.sleep(min(max(wait, 0.0), self.max_retry_after))
         return status, body, reply_headers
 
-    async def _run(self, batch: dict, requests: list[dict], headers: dict[str, str]) -> None:
-        results: list[dict | None] = [None] * len(requests)
+    async def _run(
+        self,
+        batch: dict,
+        requests: list[dict],
+        headers: dict[str, str],
+        results: list[dict | None] | None = None,
+    ) -> None:
+        results = results if results is not None else [None] * len(requests)
         counts = batch["request_counts"]
         sem = asyncio.Semaphore(self.concurrency)
 
@@ -251,29 +399,38 @@ class BatchStore:
                     results[i] = {"custom_id": item["custom_id"], "response": None, "error": error}
                     counts["failed"] += 1
                     self.lines_by_status["error"] += 1
+                    self._journal(batch["id"], i, results[i])
                     return
             counts["completed" if 200 <= status < 300 else "failed"] += 1
             self.lines_by_status[str(status)] += 1
             request_id = reply_headers.get("x-request-id") or _id("req_")
             response = {"status_code": status, "request_id": request_id, "body": body}
             results[i] = {"custom_id": item["custom_id"], "response": response, "error": None}
+            self._journal(batch["id"], i, results[i])
 
+        todo = [(i, item) for i, item in enumerate(requests) if results[i] is None]
         try:
-            await asyncio.gather(*(one(i, item) for i, item in enumerate(requests)))
-        finally:
-            self._finish(batch, results)
+            await asyncio.gather(*(one(i, item) for i, item in todo))
+        except asyncio.CancelledError:
+            # Shutting down: a durable batch stays active for resume().
+            if self.state_dir is None:
+                self._finish(batch, results)
+            else:
+                self.tasks.pop(batch["id"], None)
+            raise
+        self._finish(batch, results)
 
     def _finish(self, batch: dict, results: list[dict | None]) -> None:
         cancelled = batch["status"] == "cancelling"
-        if not cancelled:
+        expired = batch.pop("_expired", False)
+        if not cancelled and not expired:
             batch.update(status="finalizing", finalizing_at=int(self.clock()))
         ok, bad = [], []
         for r in results:
             if r is None:
                 continue
             r = {"id": _id("batch_req_"), **r}
-            failed = r["error"] is not None or not 200 <= r["response"]["status_code"] < 300
-            (bad if failed else ok).append(json.dumps(r))
+            (bad if _failed(r) else ok).append(json.dumps(r))
         owner = batch["_owner"]
         for lines, key in ((ok, "output_file_id"), (bad, "error_file_id")):
             if lines:
@@ -283,8 +440,13 @@ class BatchStore:
         now = int(self.clock())
         if cancelled:
             batch.update(status="cancelled", cancelled_at=now)
+        elif expired:
+            batch.update(status="expired", expired_at=now)
         else:
             batch.update(status="completed", completed_at=now)
+        self._save_batch(batch)
+        if self.state_dir is not None:
+            self._journal_path(batch["id"]).unlink(missing_ok=True)
         self.tasks.pop(batch["id"], None)
 
     async def aclose(self) -> None:
@@ -299,4 +461,8 @@ class BatchStore:
             "batches": dict(by_status),
             "lines": dict(self.lines_by_status),
             "retries": self.retries,
+            "persistent": self.state_dir is not None,
+            "resumed_batches": self.resumed_batches,
+            "resumed_lines": self.resumed_lines,
+            "skipped_lines": self.skipped_lines,
         }
