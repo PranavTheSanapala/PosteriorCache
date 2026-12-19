@@ -36,7 +36,7 @@ likely each one is to be reused, learned online per traffic category.
 | Cache-aware routing over 4 replicas vs. round robin | prefill tokens halved, p50 TTFT 36% lower, 35% more req/s ([results](docs/results/gateway-routing.md)) |
 | Failover when 1 of 4 replicas hangs (retry + ejection vs. none) | 87.5% to 100% success, 8x fewer calls to the dead replica than retries alone ([results](docs/results/gateway-failover.md)) |
 | Hedged requests with 3% straggling calls (p95, per-token delay) | p99 slowdown 10x to 2.6x for 3.4% extra backend calls ([results](docs/results/gateway-hedging.md)) |
-| Cost-aware SLO routing, 1 fast + 2 spot replicas, 3 ms/token deadline | 25-50% cheaper than least-loaded at 98%+ in SLO ([results](docs/results/cost-routing.md)) |
+| Cost-aware SLO routing, 1 fast + 2 spot replicas | 26-50% cheaper than least-loaded at 98.8%+ in SLO (3 ms/token); 19% cheaper at 99.3% (2 ms/token) ([results](docs/results/cost-routing.md)) |
 | Per-tenant rate limits with a noisy neighbour at 150% of capacity | quiet tenant p50 2.2 s to 41 ms; cache hits free against token budgets (4.4x more answers at 70% repeats) ([results](docs/results/gateway-tenants.md)) |
 | Posterior model cascade (small model first, escalate when unsure) | 42% of large-model cost at full quality, median latency 3.4x lower; at a 2x price gap 30% fewer wasted small calls than an always-try cascade ([results](docs/results/model-cascade.md)) |
 | Early-commit streaming through the cascade | streamed TTFT p50 251 ms to 23 ms vs judging the whole small reply, same cost, 99.9% quality ([results](docs/results/cascade-streaming.md)) |

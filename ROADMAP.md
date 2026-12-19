@@ -75,6 +75,7 @@ See [docs/research-notes.md](docs/research-notes.md) for the ideas behind these.
 - [x] Hedged requests: copy a slow call to a second replica after a per-token latency quantile, first answer wins, with a hedge budget ([results](docs/results/gateway-hedging.md))
 - [x] Cost-aware SLO routing over a mixed fleet: cheapest replica whose learned latency bound meets the deadline (`--route cost_slo`) ([results](docs/results/cost-routing.md))
 - [x] Charge the batch slowdown a new call imposes on in-flight calls (`--delay-price`, `--protect-inflight`; negative result) ([results](docs/results/cost-routing.md#charging-the-batch-externality-negative-result))
+- [x] Fix the tight-deadline gap: fit latency on the mean concurrency each call ran under, not the send-time count (`--latency-feature`, `--explore-s` probes) ([results](docs/results/cost-routing.md#why-the-tight-deadline-used-to-fail-a-biased-fit-not-the-margin))
 - [x] Quickstart: `posteriorcache-demo` guided workload and a docker-compose stack with Prometheus ([guide](docs/quickstart.md))
 
 ## Phase 5 (week 4): Real-world grounding and release
