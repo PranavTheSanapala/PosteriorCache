@@ -275,14 +275,17 @@ def test_gateway_cli_externality_flags_and_metrics():
     args = build_parser().parse_args([
         "--mock-replicas", "2", "--route", "cost_slo", "--replica-prices", "2,1",
         "--slo-ms", "500", "--delay-price", "40", "--protect-inflight",
+        "--latency-feature", "send", "--explore-s", "3",
     ])
     app = build_app(args)
     router = app.state.backend
     assert router.delay_price == 40.0 and router.protect_inflight
+    assert router.latency_feature == "send" and router.explore_s == 3.0
     with TestClient(app) as client:
         client.post("/v1/chat/completions", json=req(8))
         text = client.get("/metrics").text
     assert 'posteriorcache_routed_total{route="protected"} 0' in text
+    assert 'posteriorcache_routed_total{route="explore"} 0' in text
     assert "posteriorcache_router_delay_inflicted_seconds_total" in text
     assert "delay_inflicted_s" in client.get("/stats").json()["router"]
 

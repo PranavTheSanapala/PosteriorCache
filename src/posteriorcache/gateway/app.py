@@ -611,6 +611,7 @@ def render_prometheus(
             f'posteriorcache_routed_total{{route="in_slo"}} {rs.get("slo_routes", 0)}',
             f'posteriorcache_routed_total{{route="slo_fallback"}} {rs.get("fallback_routes", 0)}',
             f'posteriorcache_routed_total{{route="protected"}} {rs.get("protected_routes", 0)}',
+            f'posteriorcache_routed_total{{route="explore"}} {rs.get("explore_routes", 0)}',
             "# HELP posteriorcache_router_cost_total Price x completion tokens of answered calls.",
             "# TYPE posteriorcache_router_cost_total counter",
             f"posteriorcache_router_cost_total {rs.get('cost', 0.0)}",

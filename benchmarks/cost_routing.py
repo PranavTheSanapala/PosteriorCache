@@ -14,7 +14,10 @@ Policies compared:
 * ``fast_only``: everything on the fast replica (what you get if you only buy H100s).
 * ``least_loaded``: price-blind balancing over all three.
 * ``cheapest``: ``cost_slo`` with no deadline, i.e. cheap replicas first.
-* ``cost_slo``: cheapest replica predicted to meet each request's deadline.
+* ``cost_slo(send)``: the same, fitting latency on the in-flight count when
+  each call was sent (the original model, ``latency_feature="send"``).
+* ``cost_slo``: cheapest replica predicted to meet each request's deadline,
+  fitting latency on the mean concurrency each call actually ran under.
 * ``cost_slo+protect``: also skips a replica where the new call would push
   an on-time in-flight call past its deadline (``protect_inflight``).
 * ``cost_slo+delay``: also charges ``DELAY_PRICE`` per second of slowdown
@@ -25,7 +28,7 @@ to ``fast_only``, and p50 / p99 latency, at three arrival rates.
 
 Runs on a virtual-time event loop, so results are deterministic.
 
-Usage: python benchmarks/cost_routing.py   (~10 s)
+Usage: python benchmarks/cost_routing.py   (~15 s)
 """
 
 from __future__ import annotations
@@ -48,7 +51,10 @@ SLO_PER_TOKEN = SLOS[0]
 N_REQUESTS = 2000
 RATES = (100, 200, 250)
 DELAY_PRICE = 200.0  # price units per second of delay inflicted on in-flight calls
-POLICIES = ("fast_only", "least_loaded", "cheapest", "cost_slo", "cost_slo+protect", "cost_slo+delay")  # requests per second; the fleet saturates near 300
+POLICIES = (
+    "fast_only", "least_loaded", "cheapest", "cost_slo(send)", "cost_slo",
+    "cost_slo+protect", "cost_slo+delay",
+)  # requests per second; the fleet saturates near 300
 
 
 class BatchingReplica:
@@ -126,8 +132,9 @@ def make_router(policy: str) -> ReplicaRouter:
     # "cheapest" ignores deadlines; "cost_slo*" read each request's deadline.
     return ReplicaRouter(
         replicas, policy="cost_slo", prices=PRICES, clock=clock,
-        protect_inflight=policy != "cost_slo" and policy != "cheapest",
+        protect_inflight="+" in policy,
         delay_price=DELAY_PRICE if policy == "cost_slo+delay" else 0.0,
+        latency_feature="send" if policy == "cost_slo(send)" else "lifetime",
     )
 
 

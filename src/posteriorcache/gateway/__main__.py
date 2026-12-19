@@ -96,6 +96,20 @@ def build_parser() -> argparse.ArgumentParser:
         "its on-time in-flight calls past its deadline",
     )
     p.add_argument(
+        "--latency-feature",
+        choices=("lifetime", "send"),
+        default="lifetime",
+        help="with --route cost_slo: fit each replica's latency on the mean concurrency a "
+        "call ran under (lifetime, default) or on the count when it was sent (send)",
+    )
+    p.add_argument(
+        "--explore-s",
+        type=float,
+        default=None,
+        help="with --route cost_slo: send one probe to a replica predicted too slow whose "
+        "latency model has not been updated for this many seconds",
+    )
+    p.add_argument(
         "--mock-replica-scales",
         help="with --mock-replicas: comma-separated slowdown factor per mock replica "
         "(e.g. 1,3,3), to model a mixed fleet",
@@ -286,6 +300,8 @@ def build_app(args: argparse.Namespace):
             slo_s=args.slo_ms / 1000 if args.slo_ms is not None else None,
             delay_price=args.delay_price,
             protect_inflight=args.protect_inflight,
+            latency_feature=args.latency_feature,
+            explore_s=args.explore_s,
         )
     )
     if args.cascade_small:
