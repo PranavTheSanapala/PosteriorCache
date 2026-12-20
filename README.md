@@ -186,6 +186,11 @@ so streamed requests relay the small model live once its first 16 tokens look
 confident instead of waiting for the whole reply
 ([results](docs/results/cascade-streaming.md)).
 
+**Anthropic clients too**: `POST /v1/messages` serves the Anthropic Messages API
+(tools, images, streaming events) by translating to chat completions, so both
+SDKs share one cache, one scheduler and one set of tenant keys
+([docs/anthropic-api.md](docs/anthropic-api.md)).
+
 Docker: `docker build -t posteriorcache . && docker run -p 8080:8080 -e POSTERIORCACHE_UPSTREAM=http://host:8000/v1 posteriorcache`
 
 **Try it in 30 seconds**, no GPU or server needed: `posteriorcache-demo` sends a

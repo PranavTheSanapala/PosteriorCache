@@ -83,6 +83,7 @@ See [docs/research-notes.md](docs/research-notes.md) for the ideas behind these.
 - [x] Embedding cache in warm-restart snapshots (18.5x less compute on the first re-index after a deploy) and `/v1/embeddings` through the model cascade ([results](docs/results/embedding-cache.md#surviving-a-restart))
 - [x] Verified semantic cache: learn per-category similarity thresholds from an error budget (`--semantic-max-error`) ([results](docs/results/verified-semantic-cache.md))
 - [x] Semantic cache and verifier labels in warm-restart snapshots (`--semantic-restore-weight`): 2x fewer backend calls after a deploy than a cold semantic cache ([results](docs/results/verified-semantic-cache.md#surviving-a-restart))
+- [x] Anthropic Messages API (`/v1/messages`) translated onto the chat path: one cache for OpenAI and Anthropic SDK clients, streaming events, tool use ([docs](docs/anthropic-api.md))
 - [x] Quickstart: `posteriorcache-demo` guided workload and a docker-compose stack with Prometheus ([guide](docs/quickstart.md))
 
 ## Phase 5 (week 4): Real-world grounding and release
