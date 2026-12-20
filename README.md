@@ -191,6 +191,10 @@ confident instead of waiting for the whole reply
 SDKs share one cache, one scheduler and one set of tenant keys
 ([docs/anthropic-api.md](docs/anthropic-api.md)).
 
+**Honest usage**: replies served from cache report their prompt as
+`cached_tokens` plus billed vs saved tokens (and dollars), so client-side cost
+dashboards see the savings ([docs/usage-accounting.md](docs/usage-accounting.md)).
+
 Docker: `docker build -t posteriorcache . && docker run -p 8080:8080 -e POSTERIORCACHE_UPSTREAM=http://host:8000/v1 posteriorcache`
 
 **Try it in 30 seconds**, no GPU or server needed: `posteriorcache-demo` sends a
