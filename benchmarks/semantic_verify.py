@@ -19,13 +19,19 @@ Policies: fixed cosine thresholds, and ``VerifiedThreshold`` with error
 budgets of 1%, 2% and 5% (labels come only from backend answers the gateway
 gets anyway, plus a 2% audit of confident hits). Runs in a few seconds.
 
-Usage: python benchmarks/semantic_verify.py [--seed 0] [--requests 8000]
+``--restart`` adds a second table: the gateway restarts halfway through and
+the semantic cache comes back cold, with entries only (verifier labels at
+weight 0) or with entries and labels (``<snapshot>.semantic``).
+
+Usage: python benchmarks/semantic_verify.py [--seed 0] [--requests 8000] [--restart]
 """
 
 from __future__ import annotations
 
 import argparse
+import os
 import random
+import tempfile
 
 from posteriorcache.gateway.semantic import SemanticCache
 from posteriorcache.gateway.verified import VerifiedThreshold
@@ -95,18 +101,31 @@ def zipf_sampler(items, s: float, rng: random.Random):
     return lambda: rng.choices(order, weights)[0]
 
 
-def run(policy: str, value: float, n: int, seed: int) -> dict:
-    rng = random.Random(seed)
+def make_cache(policy: str, value: float, seed: int) -> SemanticCache:
     if policy == "fixed":
-        cache = SemanticCache(threshold=value)
-    else:
-        cache = SemanticCache(verifier=VerifiedThreshold(
-            max_error=value, min_sim=0.6, audit_rate=0.02, rng=random.Random(seed + 1)))
+        return SemanticCache(threshold=value)
+    return SemanticCache(verifier=VerifiedThreshold(
+        max_error=value, min_sim=0.6, audit_rate=0.02, rng=random.Random(seed + 1)))
+
+
+def run(policy: str, value: float, n: int, seed: int, restart: str | None = None) -> dict:
+    """``restart``: None, "cold", "entries" or "labels" (restart at n // 2)."""
+    rng = random.Random(seed)
+    cache = make_cache(policy, value, seed)
     draw = {"faq": zipf_sampler(faq_intents(), 1.1, rng), "units": zipf_sampler(unit_intents(), 1.1, rng)}
     exact: dict[str, str] = {}
     out = {c: {"requests": 0, "exact": 0, "semantic": 0, "wrong": 0, "backend": 0, "late": 0}
            for c in draw}
+    late_semantic = 0
     for step in range(n):
+        if restart is not None and step == n // 2:
+            fresh = make_cache(policy, value, seed + 7)
+            if restart != "cold":
+                with tempfile.TemporaryDirectory() as tmp:
+                    path = os.path.join(tmp, "snapshot.semantic")
+                    cache.save(path)
+                    fresh.load(path, verifier_weight=1.0 if restart == "labels" else 0.0)
+            cache = fresh
         cat = "faq" if rng.random() < 0.5 else "units"
         intent = draw[cat]()
         text, truth = wording(intent, rng), answer_text(intent)
@@ -118,6 +137,7 @@ def run(policy: str, value: float, n: int, seed: int) -> dict:
         hit = cache.get(chat(text), category=cat)
         if hit is not None:
             row["semantic"] += 1
+            late_semantic += step >= n // 2
             served = hit[0]["choices"][0]["message"]["content"]
             row["wrong"] += served != truth
             continue
@@ -125,6 +145,7 @@ def run(policy: str, value: float, n: int, seed: int) -> dict:
         row["late"] += step >= n // 2
         exact[text] = truth
         cache.put(chat(text), reply(truth))
+    out["late_semantic"] = late_semantic
     if cache.verifier is not None:
         out["thresholds"] = cache.verifier.thresholds()
     return out
@@ -134,6 +155,7 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--requests", type=int, default=8000)
+    ap.add_argument("--restart", action="store_true", help="also compare restarts at the halfway point")
     args = ap.parse_args()
     policies = [("fixed", t) for t in (0.75, 0.8, 0.85, 0.9, 0.95)] + [
         ("verified", e) for e in (0.01, 0.02, 0.05)]
@@ -155,6 +177,28 @@ def main() -> None:
         print(f"| {name} | {backend} ({backend / total:.1%}) | {late} | {sem / total:.1%} |"
               f" {wrong / total:.2%} | {faq['wrong'] / max(1, faq['requests']):.2%} |"
               f" {units['wrong'] / max(1, units['requests']):.2%} | {th_s} |")
+    if args.restart:
+        print_restart(args)
+
+
+def print_restart(args) -> None:
+    print(f"\nRestart at request {args.requests // 2} (verified, max error 2%; exact cache kept warm)\n")
+    print("| semantic cache after restart | 2nd-half backend calls | 2nd-half semantic hits | wrong hits (whole run) |"
+          " thresholds at end (faq / units) |")
+    print("|---|---|---|---|---|")
+    base = run("verified", 0.02, args.requests, args.seed)
+    rows = [("no restart", base)] + [
+        (label, run("verified", 0.02, args.requests, args.seed, restart=mode))
+        for label, mode in (("cold (lost)", "cold"), ("entries, labels relearned (weight 0)", "entries"),
+                            ("entries + verifier labels", "labels"))
+    ]
+    for label, r in rows:
+        late = r["faq"]["late"] + r["units"]["late"]
+        sem = r["faq"]["semantic"] + r["units"]["semantic"]
+        wrong = r["faq"]["wrong"] + r["units"]["wrong"]
+        th = r["thresholds"]
+        th_s = " / ".join(str(th.get(c) or "none") for c in ("faq", "units"))
+        print(f"| {label} | {late} | {r['late_semantic']} | {wrong} | {th_s} |")
 
 
 if __name__ == "__main__":

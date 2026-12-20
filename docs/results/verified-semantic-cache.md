@@ -53,6 +53,33 @@ answer differs from the true one is a wrong hit.
   the first half of the trace looks like a strict threshold. Pooling labels
   from higher bins cut that from ~26 labels per bin to 5.
 
+## Surviving a restart
+
+The verifier's cold start is paid again on every deploy unless its labels
+survive. With `--cache-snapshot`, the gateway now also writes
+`<snapshot>.semantic`: the semantic entries (vectors are recomputed on load,
+so a new embedder applies to old entries) and the verifier's labels per
+(category, similarity bin). `--semantic-restore-weight W` counts restored
+labels W times (below 1 after a model upgrade; 0 relearns every bin).
+
+`python benchmarks/semantic_verify.py --restart` (~30 s) restarts the gateway
+at request 4,000 of 8,000 with the exact-match cache kept warm:
+
+| semantic cache after restart | 2nd-half backend calls | 2nd-half semantic hits | wrong hits (whole run) | thresholds at end (faq / units) |
+|---|---|---|---|---|
+| no restart | 231 | 293 | 0 | 0.9 / none |
+| cold (lost) | 498 | 0 | 0 | none / none |
+| entries, labels relearned (weight 0) | 366 | 137 | 0 | 0.9 / none |
+| entries + verifier labels | 230 | 295 | 0 | 0.9 / none |
+
+- Losing the semantic cache on a deploy **doubles backend calls** for the rest
+  of the trace (498 vs 231): with only 4,000 requests left, no bin collects
+  enough labels to serve again.
+- Restoring entries alone recovers half of that; the labels recover the rest,
+  so a restart is indistinguishable from no restart (230 vs 231 calls).
+- No configuration produces a wrong hit: restored labels are the same evidence
+  the live verifier would have had.
+
 **Caveats.** The n-gram embedder and Jaccard judge are crude; with a real
 embedding model the bins shift but the mechanism is unchanged, and prose
 answers need an embedding or LLM judge. Labels come only from candidates the

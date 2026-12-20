@@ -166,7 +166,9 @@ Warm restarts: `--cache-snapshot /data/cache.jsonl` restores the response
 cache (and the admission policy's learned priors) at startup, saves it every
 `--snapshot-interval` seconds and on shutdown, so a deploy does not send every
 hot prompt back to the GPUs (2.6x fewer backend calls and 6x lower p99 right
-after a restart; [results](docs/results/gateway-restart.md)).
+after a restart; [results](docs/results/gateway-restart.md)). The semantic
+cache and its verifier's learned thresholds are saved alongside, so a deploy
+does not restart the verifier's learning ([results](docs/results/verified-semantic-cache.md#surviving-a-restart)).
 
 Per-request freshness: clients send `Cache-Control: no-cache`, `no-store` or
 `max-age=N` (and `X-PosteriorCache-TTL: N` to shorten an answer's life), and
