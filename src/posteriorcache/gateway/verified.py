@@ -14,9 +14,13 @@ similarity bin, from labels the gateway gets for free:
 * A small ``audit_rate`` of confident candidates is also sent upstream and
   labelled the same way, so a bin that turns bad is noticed.
 
-Each (category, bin) keeps a Beta posterior over P(correct). A candidate is
-served only when the posterior's lower credible bound clears
-``1 - max_error``: the user picks an error budget, not a threshold.
+Correctness grows with similarity, so the decision for a candidate in bin b
+pools the labels of every bin at or above b: that is the error rate a
+threshold at b would actually have. A Beta posterior over those pooled
+labels must have its lower credible bound above ``1 - max_error``, and bin b
+itself must have at least ``min_bin_labels`` labels with an empirical error
+no worse than ``bin_slack * max_error`` (so a bad bin is never carried by
+good bins above it). The user picks an error budget, not a threshold.
 """
 
 from __future__ import annotations
@@ -85,6 +89,8 @@ class VerifiedThreshold:
         z: float = 1.645,
         audit_rate: float = 0.02,
         prior: tuple[float, float] = (1.0, 1.0),
+        min_bin_labels: int = 5,
+        bin_slack: float = 4.0,
         judge: Judge | None = None,
         rng: random.Random | None = None,
     ):
@@ -98,6 +104,8 @@ class VerifiedThreshold:
         self.z = z
         self.audit_rate = audit_rate
         self.prior = prior
+        self.min_bin_labels = min_bin_labels
+        self.bin_slack = bin_slack
         self.judge = judge or text_equivalent()
         self.rng = rng or random.Random(0)
         self.bins: dict[tuple[str, int], BinStats] = {}
@@ -109,8 +117,20 @@ class VerifiedThreshold:
         return min(top, max(0, int((sim - self.min_sim) / self.bin_width)))
 
     def confident(self, category: str, sim: float) -> bool:
-        stats = self.bins.get((category, self.bin_of(sim)), BinStats())
-        return stats.lower_bound(self.z, self.prior) >= 1.0 - self.max_error
+        return self._bin_ok(category, self.bin_of(sim))
+
+    def _bin_ok(self, category: str, b: int) -> bool:
+        own = self.bins.get((category, b))
+        if own is None or own.correct + own.wrong < self.min_bin_labels:
+            return False
+        if own.wrong > self.bin_slack * self.max_error * (own.correct + own.wrong):
+            return False
+        pooled = BinStats()
+        for (c, j), s in self.bins.items():
+            if c == category and j >= b:
+                pooled.correct += s.correct
+                pooled.wrong += s.wrong
+        return pooled.lower_bound(self.z, self.prior) >= 1.0 - self.max_error
 
     def decide(self, category: str, sim: float) -> str:
         """"serve" (answer from cache), "verify" (not sure yet: go upstream
@@ -137,10 +157,7 @@ class VerifiedThreshold:
         """Lowest similarity each category currently serves (None: none)."""
         out: dict[str, float | None] = {}
         for cat in sorted({c for c, _ in self.bins}):
-            served = [
-                b for (c, b), s in self.bins.items()
-                if c == cat and s.lower_bound(self.z, self.prior) >= 1.0 - self.max_error
-            ]
+            served = [b for (c, b) in self.bins if c == cat and self._bin_ok(cat, b)]
             out[cat] = round(self.min_sim + min(served) * self.bin_width, 4) if served else None
         return out
 

@@ -132,3 +132,25 @@ def test_gateway_cli_verified_flags():
     sem = build_app(build_parser().parse_args(args)).state.semantic
     assert sem.verifier.max_error == 0.03 and sem.verifier.min_sim == 0.8
     assert sem.verifier.audit_rate == 0.1
+
+
+def test_lower_bin_borrows_labels_from_bins_above():
+    v = VerifiedThreshold(max_error=0.05, audit_rate=0.0, min_bin_labels=5)
+    a = answer("same")
+    for _ in range(100):
+        v.observe("faq", 0.97, a, a)
+    assert not v.confident("faq", 0.85)  # no labels of its own yet
+    for _ in range(5):
+        v.observe("faq", 0.85, a, a)
+    assert v.confident("faq", 0.85)  # 5 own labels + 100 pooled from above
+    assert not v.confident("faq", 0.97 - 0.5)  # below min_sim bins stay closed
+
+
+def test_bad_bin_is_not_carried_by_good_bins_above():
+    v = VerifiedThreshold(max_error=0.05, audit_rate=0.0)
+    for _ in range(200):
+        v.observe("units", 0.97, answer("a"), answer("a"))
+    for i in range(10):
+        v.observe("units", 0.85, answer("a"), answer("b" if i < 3 else "a"))
+    assert v.confident("units", 0.97)
+    assert not v.confident("units", 0.85)  # 30% wrong in its own bin
