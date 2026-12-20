@@ -146,3 +146,86 @@ def test_errors_reshaped():
     assert body == {"type": "error", "error": {"type": "overloaded_error", "message": "busy"}}
     assert chat_error_to_message(401, {"error": {"message": "no"}})["error"]["type"] == "authentication_error"
     assert chat_error_to_message(502, {"error": {"message": "x"}})["error"]["type"] == "api_error"
+
+
+# --- the /v1/messages route -------------------------------------------------
+
+from fastapi.testclient import TestClient  # noqa: E402
+
+from posteriorcache.gateway.app import create_app  # noqa: E402
+from posteriorcache.gateway.backends import MockBackend  # noqa: E402
+from posteriorcache.gateway.scheduler import DeadlineScheduler  # noqa: E402
+from posteriorcache.gateway.tenants import TenantLimiter  # noqa: E402
+
+
+def message_body(text="hi", **extra):
+    return {"model": "m", "max_tokens": 16, "temperature": 0,
+            "messages": [{"role": "user", "content": text}], **extra}
+
+
+def test_messages_route_shares_cache_with_chat():
+    backend = MockBackend(time_scale=0)
+    client = TestClient(create_app(backend))
+    r1 = client.post("/v1/messages", json=message_body())
+    assert r1.status_code == 200 and r1.headers["x-posteriorcache"] == "miss"
+    msg = r1.json()
+    assert msg["type"] == "message" and msg["role"] == "assistant"
+    assert msg["content"][0]["type"] == "text" and msg["id"].startswith("msg_")
+    assert msg["usage"]["output_tokens"] > 0
+    assert r1.headers["anthropic-version"]
+    # The same prompt through the OpenAI API is a hit: one shared cache.
+    chat = {"model": "m", "max_tokens": 16, "temperature": 0,
+            "messages": [{"role": "user", "content": "hi"}]}
+    r2 = client.post("/v1/chat/completions", json=chat)
+    assert r2.headers["x-posteriorcache"] == "hit"
+    assert r2.json()["choices"][0]["message"]["content"] == msg["content"][0]["text"]
+    assert backend.calls == 1
+    stats = client.get("/stats").json()
+    assert stats["gateway"]["requests_by_api"] == {"openai": 1, "anthropic": 1}
+    assert 'posteriorcache_api_requests_total{api="anthropic"} 1' in client.get("/metrics").text
+
+
+def test_messages_stream_replays_hit_as_events():
+    client = TestClient(create_app(MockBackend(time_scale=0)))
+    plain = client.post("/v1/messages", json=message_body("tell me")).json()
+    with client.stream("POST", "/v1/messages", json=message_body("tell me", stream=True)) as r:
+        assert r.headers["x-posteriorcache"] == "hit"
+        assert r.headers["content-type"].startswith("text/event-stream")
+        raw = r.read().decode()
+    parsed = [(b.split("\n")[0][7:], json.loads(b.split("\n")[1][6:]))
+              for b in raw.strip().split("\n\n")]
+    names = [n for n, _ in parsed]
+    assert names[0] == "message_start" and names[-1] == "message_stop"
+    text = "".join(d["delta"]["text"] for n, d in parsed if n == "content_block_delta")
+    assert text == plain["content"][0]["text"]
+
+
+def test_messages_errors_use_anthropic_shape():
+    client = TestClient(create_app(MockBackend(time_scale=0)))
+    r = client.post("/v1/messages", json={"model": "m", "messages": []})
+    assert r.status_code == 400
+    assert r.json()["type"] == "error"
+    assert r.json()["error"]["type"] == "invalid_request_error"
+
+
+def test_messages_x_api_key_maps_to_tenant_key():
+    tenants = TenantLimiter(api_keys={"sk-a": "team-a"})
+    client = TestClient(create_app(MockBackend(time_scale=0), tenants=tenants))
+    bad = client.post("/v1/messages", json=message_body(), headers={"x-api-key": "nope"})
+    assert bad.status_code == 401
+    assert bad.json()["error"]["type"] == "authentication_error"
+    ok = client.post("/v1/messages", json=message_body(), headers={"x-api-key": "sk-a"})
+    assert ok.status_code == 200
+
+
+def test_official_anthropic_sdk_talks_to_gateway():
+    anthropic = pytest.importorskip("anthropic")
+    backend = MockBackend(time_scale=0)
+    sdk = anthropic.Anthropic(api_key="x", base_url="http://testserver",
+                              http_client=TestClient(create_app(backend)))
+    request = {"model": "m", "max_tokens": 16, "messages": [{"role": "user", "content": "hi"}]}
+    message = sdk.messages.create(**request)
+    assert message.content[0].text and message.stop_reason == "end_turn"
+    with sdk.messages.stream(**request) as stream:
+        assert stream.get_final_text()
+        assert stream.get_final_message().usage.output_tokens > 0

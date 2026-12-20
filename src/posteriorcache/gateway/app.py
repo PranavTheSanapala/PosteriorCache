@@ -46,6 +46,7 @@ Clients can steer the cache per request with ``Cache-Control`` (``no-cache``,
 from __future__ import annotations
 
 import asyncio
+import json
 import math
 import time
 from collections.abc import AsyncIterator, Sequence
@@ -61,6 +62,15 @@ from fastapi.responses import (
     StreamingResponse,
 )
 
+from .anthropic import (
+    ANTHROPIC_VERSION,
+    BadMessagesRequest,
+    MessageStream,
+    chat_error_to_message,
+    chat_to_message,
+    error_body,
+    messages_to_chat,
+)
 from .backends import Backend, ChatResponse, list_models
 from .batches import BatchError, BatchStore
 from .cache_control import CacheDirectives, parse_cache_control
@@ -72,7 +82,14 @@ from .response_cache import ResponseCache, is_cacheable, request_key
 from .scheduler import PRIORITIES, DeadlineScheduler, Overloaded
 from .semantic import SemanticCache
 from .snapshot import CacheSnapshotter
-from .streaming import DONE, StreamAccumulator, StreamFanout, response_to_chunks, sse
+from .streaming import (
+    DONE,
+    StreamAccumulator,
+    StreamFanout,
+    parse_sse_line,
+    response_to_chunks,
+    sse,
+)
 from .tenants import RateLimited, TenantLimiter, UnknownKey
 
 CATEGORY_HEADER = "x-posteriorcache-category"
@@ -122,6 +139,8 @@ class GatewayMetrics:
         # Requests that carried each cache directive.
         self.cache_control = dict.fromkeys(("no_cache", "no_store", "max_age", "ttl"), 0)
         self.by_priority = {"interactive": 0, "batch": 0}
+        # Requests by client wire format (Messages calls also count as chat).
+        self.by_api = {"openai": 0, "anthropic": 0}
 
     def observe_directives(self, d: CacheDirectives) -> None:
         if not d.any:
@@ -143,6 +162,7 @@ class GatewayMetrics:
             "lint_findings": self.lint_findings,
             "cache_control": dict(self.cache_control),
             "requests_by_priority": dict(self.by_priority),
+            "requests_by_api": dict(self.by_api),
             "streams": self.streams,
             "streams_aborted": self.streams_aborted,
             "mean_ttft_s": {k: round(h.sum / h.total, 6) for k, h in self.ttft.items() if h.total},
@@ -509,6 +529,8 @@ cache is persisted with it unless the snapshotter already names one.
 
     @app.post("/v1/chat/completions")
     async def chat_completions(request: Request) -> Response:
+        if request.url.path == "/v1/chat/completions":
+            metrics.by_api["openai"] += 1
         try:
             return await _chat_completions(request)
         except UPSTREAM_ERRORS as exc:  # a stream's errors surface later, mid-body
@@ -571,6 +593,85 @@ cache is persisted with it unless the snapshotter already names one.
         future.set_result(response)
         store(key, body, response, category, owner, namespace, cc)
         return reply(response, "miss", request)
+
+    def as_chat_request(request: Request, chat_body: dict) -> Request:
+        """The same HTTP request re-addressed to the chat route with a chat
+        body. Anthropic's ``x-api-key`` becomes a bearer token so tenant keys
+        work unchanged; every gateway header passes through."""
+        raw = json.dumps(chat_body).encode()
+        drop = {b"content-length", b"x-api-key"}
+        headers = [(k, v) for k, v in request.scope["headers"] if k not in drop]
+        key = request.headers.get("x-api-key")
+        if key and "authorization" not in request.headers:
+            headers.append((b"authorization", f"Bearer {key}".encode()))
+        headers.append((b"content-length", str(len(raw)).encode()))
+        sent = False
+
+        async def receive():
+            nonlocal sent
+            if sent:
+                return await request.receive()
+            sent = True
+            return {"type": "http.request", "body": raw, "more_body": False}
+
+        return Request({**request.scope, "headers": headers}, receive)
+
+    async def handled(inner: Request) -> Response:
+        """Run the chat route, turning its exceptions into the responses the
+        registered handlers would have sent (429 shed, 401, ...)."""
+        try:
+            return await chat_completions(inner)
+        except Exception as exc:
+            for cls in type(exc).__mro__:
+                handler = app.exception_handlers.get(cls)
+                if handler is not None and cls is not Exception:
+                    return await handler(inner, exc)
+            raise
+
+    def passthrough_headers(response: Response) -> dict[str, str]:
+        skip = {"content-length", "content-type"}
+        out = {k: v for k, v in response.headers.items() if k not in skip}
+        out["anthropic-version"] = ANTHROPIC_VERSION
+        return out
+
+    async def message_events(body_iterator, model: str) -> AsyncIterator[bytes]:
+        stream = MessageStream(model)
+        buffer = ""
+        async for piece in body_iterator:
+            buffer += piece.decode() if isinstance(piece, bytes) else piece
+            *lines, buffer = buffer.split("\n")
+            for line in lines:
+                chunk = parse_sse_line(line)
+                if chunk is not None:
+                    for item in stream.feed(chunk):
+                        yield item
+        for item in stream.finish():
+            yield item
+
+    @app.post("/v1/messages", response_model=None)
+    async def create_message(request: Request) -> Response:
+        """Anthropic Messages API: translated to a chat completion, served
+        through the same caches, scheduler and router, translated back."""
+        metrics.by_api["anthropic"] += 1
+        try:
+            body = await request.json()
+            chat_body = messages_to_chat(body)
+        except (ValueError, BadMessagesRequest) as exc:
+            return JSONResponse(error_body(400, str(exc)), status_code=400)
+        model = body["model"]
+        response = await handled(as_chat_request(request, chat_body))
+        headers = passthrough_headers(response)
+        if isinstance(response, StreamingResponse):
+            return StreamingResponse(
+                message_events(response.body_iterator, model),
+                media_type="text/event-stream", headers=headers,
+            )
+        data = json.loads(response.body)
+        if response.status_code >= 400:
+            out = chat_error_to_message(response.status_code, data)
+        else:
+            out = chat_to_message(data, model)
+        return JSONResponse(out, status_code=response.status_code, headers=headers)
 
     @app.exception_handler(BadEmbeddingRequest)
     async def bad_embedding(request: Request, exc: BadEmbeddingRequest) -> JSONResponse:
@@ -735,6 +836,11 @@ def render_prometheus(
     ]
     for priority, n in metrics.by_priority.items():
         lines.append(f'posteriorcache_priority_requests_total{{priority="{priority}"}} {n}')
+    lines += [
+        "# HELP posteriorcache_api_requests_total Requests by client API (openai chat, anthropic messages).",
+        "# TYPE posteriorcache_api_requests_total counter",
+        *(f'posteriorcache_api_requests_total{{api="{api}"}} {n}' for api, n in metrics.by_api.items()),
+    ]
     c = cache.stats()
     lines += [
         "# HELP posteriorcache_backend_calls_total Requests forwarded to the backend.",
