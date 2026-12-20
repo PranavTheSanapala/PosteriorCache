@@ -15,6 +15,7 @@ from .hedging import HedgePolicy
 from .router import POLICIES, ReplicaRouter
 from .scheduler import DeadlineScheduler
 from .semantic import SemanticCache
+from .verified import VerifiedThreshold
 from .snapshot import CacheSnapshotter
 from .tenants import TenantLimiter
 
@@ -230,6 +231,27 @@ def build_parser() -> argparse.ArgumentParser:
         help="enable the semantic cache: min cosine similarity for a near-duplicate hit",
     )
     p.add_argument(
+        "--semantic-max-error",
+        type=float,
+        default=None,
+        metavar="RATE",
+        help="enable the verified semantic cache: learn per-category thresholds that keep "
+        "wrong near-duplicate answers under RATE (e.g. 0.02); replaces --semantic-threshold",
+    )
+    p.add_argument(
+        "--semantic-min-sim",
+        type=float,
+        default=0.7,
+        help="verified semantic cache: lowest similarity ever considered (default 0.7)",
+    )
+    p.add_argument(
+        "--semantic-audit",
+        type=float,
+        default=0.02,
+        metavar="RATE",
+        help="verified semantic cache: share of confident hits spot-checked upstream",
+    )
+    p.add_argument(
         "--price-per-mtok",
         type=float,
         default=0.0,
@@ -379,11 +401,18 @@ def build_app(args: argparse.Namespace):
         horizon=args.reuse_horizon,
         fair_share=args.cache_fair_share,
     )
-    semantic = (
-        SemanticCache(threshold=args.semantic_threshold)
-        if args.semantic_threshold is not None
-        else None
-    )
+    if args.semantic_max_error is not None:
+        semantic = SemanticCache(
+            verifier=VerifiedThreshold(
+                max_error=args.semantic_max_error,
+                min_sim=args.semantic_min_sim,
+                audit_rate=args.semantic_audit,
+            )
+        )
+    elif args.semantic_threshold is not None:
+        semantic = SemanticCache(threshold=args.semantic_threshold)
+    else:
+        semantic = None
     scheduler = (
         DeadlineScheduler(
             args.max_concurrency,

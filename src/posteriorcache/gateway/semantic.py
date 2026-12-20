@@ -143,6 +143,15 @@ class SemanticCache:
         self.hits += 1
         return cached, best_sim
 
+    def stats(self) -> dict:
+        out = {"entries": len(self._entries), "hits": self.hits, "misses": self.misses}
+        if self.verifier is not None:
+            out["verifier"] = self.verifier.stats()
+            out["pending"] = len(self._pending)
+        else:
+            out["threshold"] = self.threshold
+        return out
+
     def put(self, body: ChatRequest, response: ChatResponse, namespace: str = "") -> None:
         parts = _scoped(split_request(body), namespace)
         if parts is None:

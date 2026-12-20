@@ -92,3 +92,43 @@ def test_pending_is_bounded():
     for i in range(10):
         cache.get(body(f"hello world {i}"))
     assert len(cache._pending) == 3
+
+
+def test_gateway_learns_to_serve_safe_paraphrases():
+    from fastapi.testclient import TestClient
+
+    from posteriorcache.gateway.app import create_app
+    from posteriorcache.gateway.backends import MockBackend
+
+    class IntentBackend(MockBackend):
+        def _response(self, body, prompt, n_prompt, n_out):
+            r = super()._response(body, prompt, n_prompt, n_out)
+            text = "Use the reset link." if "password" in prompt else "Unknown."
+            r["choices"][0]["message"]["content"] = text
+            return r
+
+    backend = IntentBackend(time_scale=0)
+    v = VerifiedThreshold(max_error=0.2, min_sim=0.6, bin_width=0.1, audit_rate=0.0)
+    client = TestClient(create_app(backend, semantic=SemanticCache(verifier=v)))
+    headers = {"x-posteriorcache-category": "faq"}
+    outcomes = []
+    for i in range(60):
+        msg = {"model": "m", "temperature": 0, "messages": [{"role": "user", "content": f"reset my password now {i % 12}"}]}
+        msg["messages"][0]["content"] += " please" * (i // 12)  # new wording each lap
+        r = client.post("/v1/chat/completions", json=msg, headers=headers)
+        outcomes.append(r.headers["x-posteriorcache"])
+    assert outcomes[0] == "miss" and "semantic" in outcomes[30:]
+    stats = client.get("/stats").json()["semantic"]["verifier"]
+    assert stats["labels"]["wrong"] == 0 and stats["decisions"]["serve"] == outcomes.count("semantic")
+    text = client.get("/metrics").text
+    assert 'posteriorcache_semantic_decisions_total{decision="serve"}' in text
+    assert 'posteriorcache_semantic_threshold{category="faq"}' in text
+
+
+def test_gateway_cli_verified_flags():
+    from posteriorcache.gateway.__main__ import build_app, build_parser
+
+    args = ["--semantic-max-error", "0.03", "--semantic-min-sim", "0.8", "--semantic-audit", "0.1"]
+    sem = build_app(build_parser().parse_args(args)).state.semantic
+    assert sem.verifier.max_error == 0.03 and sem.verifier.min_sim == 0.8
+    assert sem.verifier.audit_rate == 0.1

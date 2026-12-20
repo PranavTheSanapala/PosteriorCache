@@ -405,7 +405,7 @@ cache is persisted with it unless the snapshotter already names one.
         if found is not None:
             return stream_reply(response_to_chunks(found[0]), "hit", request=request, age=found[1])
         if semantic is not None and cc.semantic_lookup:
-            near = semantic.get(body, namespace)
+            near = semantic.get(body, namespace, category)
             if near is not None:
                 return stream_reply(response_to_chunks(near[0]), "semantic", request=request)
 
@@ -544,7 +544,7 @@ cache is persisted with it unless the snapshotter already names one.
         if found is not None:
             return reply(found[0], "hit", request, age=found[1])
         if semantic is not None and cc.semantic_lookup:
-            near = semantic.get(body, namespace)
+            near = semantic.get(body, namespace, category)
             if near is not None:
                 return reply(near[0], "semantic", request)
 
@@ -642,6 +642,7 @@ cache is persisted with it unless the snapshotter already names one.
             snapshot=snapshot,
             batches=batches,
             embeddings=embeddings,
+            semantic=semantic,
         )
 
     async def served_models() -> list[str]:
@@ -700,6 +701,8 @@ cache is persisted with it unless the snapshotter already names one.
             out["batches"] = batches.stats()
         if embeddings is not None:
             out["embeddings"] = embeddings.stats()
+        if semantic is not None:
+            out["semantic"] = semantic.stats()
         return out
 
     return app
@@ -715,6 +718,7 @@ def render_prometheus(
     cascade: Any = None,
     batches: BatchStore | None = None,
     embeddings: EmbeddingService | None = None,
+    semantic: SemanticCache | None = None,
 ) -> str:
     """Metrics in the Prometheus text exposition format."""
     lines = [
@@ -918,6 +922,29 @@ def render_prometheus(
             "# HELP posteriorcache_embedding_cache_entries Cached embedding vectors.",
             "# TYPE posteriorcache_embedding_cache_entries gauge",
             f"posteriorcache_embedding_cache_entries {es['entries']}",
+        ]
+    if semantic is not None and semantic.verifier is not None:
+        vs = semantic.verifier.stats()
+        lines += [
+            "# HELP posteriorcache_semantic_decisions_total Verified semantic candidates by decision.",
+            "# TYPE posteriorcache_semantic_decisions_total counter",
+        ]
+        lines += [
+            f'posteriorcache_semantic_decisions_total{{decision="{d}"}} {n}'
+            for d, n in vs["decisions"].items()
+        ]
+        lines += [
+            "# HELP posteriorcache_semantic_labels_total Candidates labelled by a backend answer.",
+            "# TYPE posteriorcache_semantic_labels_total counter",
+        ]
+        lines += [f'posteriorcache_semantic_labels_total{{label="{k}"}} {n}' for k, n in vs["labels"].items()]
+        lines += [
+            "# HELP posteriorcache_semantic_threshold Lowest similarity served per category.",
+            "# TYPE posteriorcache_semantic_threshold gauge",
+        ]
+        lines += [
+            f'posteriorcache_semantic_threshold{{category="{c}"}} {t}'
+            for c, t in vs["thresholds"].items() if t is not None
         ]
     if cascade is not None:  # a CascadeBackend's cascade_stats() method
         cs = cascade()
