@@ -235,3 +235,9 @@ def test_semantic_snapshot_trims_to_capacity(tmp_path):
     assert small.load(tmp_path / "s") == 3
     assert small.get(body("question number 4")) is not None
     assert small.get(body("question number 0")) is None
+
+
+def test_bin_of_is_stable_a_few_ulps_below_an_edge():
+    v = VerifiedThreshold(max_error=0.05, audit_rate=0.0)
+    assert v.bin_of(0.9999999999999996) == v.bin_of(1.0)
+    assert v.bin_of(0.7 + 0.02 * 3 - 1e-15) == v.bin_of(0.7 + 0.02 * 3) == 3

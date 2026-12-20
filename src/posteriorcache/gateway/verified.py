@@ -113,8 +113,12 @@ class VerifiedThreshold:
         self.labels = {"correct": 0, "wrong": 0}
 
     def bin_of(self, sim: float) -> int:
-        top = int((1.0 - self.min_sim) / self.bin_width)
-        return min(top, max(0, int((sim - self.min_sim) / self.bin_width)))
+        # The epsilon keeps a similarity a few ulps below a bin edge (e.g. a
+        # cosine of 0.9999999999999996 for identical texts) in that edge's bin,
+        # so binning does not depend on float summation order.
+        eps = 1e-9
+        top = int((1.0 - self.min_sim) / self.bin_width + eps)
+        return min(top, max(0, int((sim - self.min_sim) / self.bin_width + eps)))
 
     def confident(self, category: str, sim: float) -> bool:
         return self._bin_ok(category, self.bin_of(sim))

@@ -57,7 +57,9 @@ class NgramEmbedder:
 def cosine(a: Vector, b: Vector) -> float:
     if len(a) > len(b):
         a, b = b, a
-    return sum(v * b.get(k, 0.0) for k, v in a.items())
+    # fsum is exactly rounded, so the result does not change with Python's
+    # sum() implementation (3.12+ compensates, 3.10/3.11 do not).
+    return math.fsum(v * b.get(k, 0.0) for k, v in a.items())
 
 
 def _scoped(parts: tuple[str, str] | None, namespace: str) -> tuple[str, str] | None:
