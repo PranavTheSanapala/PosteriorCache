@@ -229,3 +229,52 @@ def test_official_anthropic_sdk_talks_to_gateway():
     with sdk.messages.stream(**request) as stream:
         assert stream.get_final_text()
         assert stream.get_final_message().usage.output_tokens > 0
+
+
+def test_count_tokens_counts_and_previews_cache():
+    backend = MockBackend(time_scale=0)
+    client = TestClient(create_app(backend))
+    tools = [{"name": "get_weather", "description": "w", "input_schema": {"type": "object"}}]
+    bare = {k: v for k, v in message_body("hello " * 40).items() if k != "max_tokens"}
+    r = client.post("/v1/messages/count_tokens", json=bare)
+    assert r.status_code == 200 and r.json()["input_tokens"] > 50
+    assert client.post("/v1/messages/count_tokens", json={**bare, "tools": tools}).json()[
+        "input_tokens"] > r.json()["input_tokens"]
+    full = message_body("hello " * 40)
+    assert client.post("/v1/messages/count_tokens", json=full).headers[
+        "x-posteriorcache-preview"] == "miss"
+    sent = client.post("/v1/messages", json=full).json()
+    assert sent["usage"]["input_tokens"] == r.json()["input_tokens"]
+    hit = client.post("/v1/messages/count_tokens", json=full)
+    assert hit.headers["x-posteriorcache-preview"] == "hit" and "age" in hit.headers
+    no_cache = client.post("/v1/messages/count_tokens", json=full, headers={"cache-control": "no-cache"})
+    assert no_cache.headers["x-posteriorcache-preview"] == "bypass"
+    hot = client.post("/v1/messages/count_tokens", json={**full, "temperature": 0.7})
+    assert hot.headers["x-posteriorcache-preview"] == "bypass"
+    assert backend.calls == 1  # counting never reaches the backend
+    stats = client.get("/stats").json()["gateway"]
+    assert stats["count_tokens_previews"] == {"hit": 1, "miss": 3, "bypass": 2}
+    assert stats["requests_by_api"]["anthropic"] == 1
+    assert 'posteriorcache_count_tokens_total{preview="hit"} 1' in client.get("/metrics").text
+    assert client.get("/stats").json()["cache"]["hits"] == 0  # previews are read-only
+
+
+def test_count_tokens_auth_and_errors():
+    tenants = TenantLimiter(api_keys={"sk-a": "team-a"})
+    client = TestClient(create_app(MockBackend(time_scale=0), tenants=tenants))
+    body = message_body()
+    bad = client.post("/v1/messages/count_tokens", json=body, headers={"x-api-key": "nope"})
+    assert bad.status_code == 401 and bad.json()["error"]["type"] == "authentication_error"
+    ok = client.post("/v1/messages/count_tokens", json=body, headers={"x-api-key": "sk-a"})
+    assert ok.status_code == 200
+    missing = client.post("/v1/messages/count_tokens", json={"model": "m"},
+                          headers={"x-api-key": "sk-a"})
+    assert missing.status_code == 400 and missing.json()["type"] == "error"
+
+
+def test_anthropic_sdk_count_tokens():
+    anthropic = pytest.importorskip("anthropic")
+    sdk = anthropic.Anthropic(api_key="x", base_url="http://testserver",
+                              http_client=TestClient(create_app(MockBackend(time_scale=0))))
+    counted = sdk.messages.count_tokens(model="m", messages=[{"role": "user", "content": "hi " * 20}])
+    assert counted.input_tokens > 10

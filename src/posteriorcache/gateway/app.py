@@ -71,7 +71,7 @@ from .anthropic import (
     error_body,
     messages_to_chat,
 )
-from .backends import Backend, ChatResponse, list_models
+from .backends import Backend, ChatResponse, list_models, prompt_tokens
 from .batches import BatchError, BatchStore
 from .cache_control import CacheDirectives, parse_cache_control
 from .cascade import current_category
@@ -141,6 +141,8 @@ class GatewayMetrics:
         self.by_priority = {"interactive": 0, "batch": 0}
         # Requests by client wire format (Messages calls also count as chat).
         self.by_api = {"openai": 0, "anthropic": 0}
+        # Token-count calls and their cache previews (hit = would cost nothing).
+        self.count_preview = {"hit": 0, "miss": 0, "bypass": 0}
 
     def observe_directives(self, d: CacheDirectives) -> None:
         if not d.any:
@@ -163,6 +165,7 @@ class GatewayMetrics:
             "cache_control": dict(self.cache_control),
             "requests_by_priority": dict(self.by_priority),
             "requests_by_api": dict(self.by_api),
+            "count_tokens_previews": dict(self.count_preview),
             "streams": self.streams,
             "streams_aborted": self.streams_aborted,
             "mean_ttft_s": {k: round(h.sum / h.total, 6) for k, h in self.ttft.items() if h.total},
@@ -673,6 +676,43 @@ cache is persisted with it unless the snapshotter already names one.
             out = chat_to_message(data, model)
         return JSONResponse(out, status_code=response.status_code, headers=headers)
 
+    @app.post("/v1/messages/count_tokens")
+    async def count_message_tokens(request: Request) -> JSONResponse:
+        """Anthropic ``messages.count_tokens``: ``{"input_tokens": n}`` for a
+        Messages request, tools included, without calling the backend.
+
+        ``X-PosteriorCache-Preview: hit|miss|bypass`` says whether the same
+        request sent to ``/v1/messages`` now would be served from the exact
+        cache (``Age`` on a hit), i.e. cost no backend tokens. The preview is
+        read-only, so it never counts as reuse evidence."""
+        try:
+            body = await request.json()
+            if not isinstance(body, dict):
+                raise BadMessagesRequest("body must be a JSON object")
+            # max_tokens is optional here; it still shapes the cache key.
+            chat_body = messages_to_chat({"max_tokens": 1, **body})
+        except (ValueError, BadMessagesRequest) as exc:
+            return JSONResponse(error_body(400, str(exc)), status_code=400)
+        inner = as_chat_request(request, chat_body)
+        if tenants is not None:
+            try:
+                inner.state.tenant = tenants.identify(inner.headers)
+            except UnknownKey as exc:
+                status = 401
+                return JSONResponse(error_body(status, str(exc)), status_code=status)
+        cc = parse_cache_control(request.headers)
+        age = None
+        if not (cc.lookup and is_cacheable(chat_body)):
+            preview = "bypass"
+        else:
+            age = cache.peek(cache_key(chat_body, inner)[0], max_age=cc.max_age)
+            preview = "miss" if age is None else "hit"
+        metrics.count_preview[preview] += 1
+        headers = {"X-PosteriorCache-Preview": preview}
+        if age is not None:
+            headers["Age"] = str(int(age))
+        return JSONResponse({"input_tokens": prompt_tokens(chat_body)}, headers=headers)
+
     @app.exception_handler(BadEmbeddingRequest)
     async def bad_embedding(request: Request, exc: BadEmbeddingRequest) -> JSONResponse:
         error = {"message": str(exc), "type": "invalid_request_error", "code": "invalid_input"}
@@ -840,6 +880,9 @@ def render_prometheus(
         "# HELP posteriorcache_api_requests_total Requests by client API (openai chat, anthropic messages).",
         "# TYPE posteriorcache_api_requests_total counter",
         *(f'posteriorcache_api_requests_total{{api="{api}"}} {n}' for api, n in metrics.by_api.items()),
+        "# HELP posteriorcache_count_tokens_total Token-count calls by cache preview.",
+        "# TYPE posteriorcache_count_tokens_total counter",
+        *(f'posteriorcache_count_tokens_total{{preview="{k}"}} {n}' for k, n in metrics.count_preview.items()),
     ]
     c = cache.stats()
     lines += [
