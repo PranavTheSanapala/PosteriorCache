@@ -23,6 +23,7 @@ from typing import Protocol, Sequence
 
 from .backends import ChatRequest, ChatResponse
 from .response_cache import KEY_FIELDS
+from .verified import VerifiedThreshold
 
 Vector = dict[int, float]
 
@@ -85,8 +86,18 @@ class SemanticCache:
         threshold: float = 0.9,
         max_entries: int = 5_000,
         embedder: Embedder | None = None,
+        verifier: VerifiedThreshold | None = None,
+        max_pending: int = 4_096,
     ):
+        """With a ``verifier``, ``threshold`` is ignored: candidates down to
+        ``verifier.min_sim`` are considered and the verifier decides which
+        are served (see verified.py)."""
         self.threshold = threshold
+        self.verifier = verifier
+        self.max_pending = max_pending
+        # request (scoped context, message) -> (category, sim, cached answer)
+        # waiting for the backend's answer to label the candidate
+        self._pending: OrderedDict[tuple[str, str], tuple[str, float, ChatResponse]] = OrderedDict()
         self.max_entries = max_entries
         self.embed = embedder or NgramEmbedder()
         # (context key, message) -> (vector, response), in LRU order
@@ -98,15 +109,19 @@ class SemanticCache:
     def __len__(self) -> int:
         return len(self._entries)
 
-    def get(self, body: ChatRequest, namespace: str = "") -> tuple[ChatResponse, float] | None:
+    def get(
+        self, body: ChatRequest, namespace: str = "", category: str = "default"
+    ) -> tuple[ChatResponse, float] | None:
         """``namespace`` (for example a tenant id) partitions the cache: a
-        lookup only matches entries stored under the same namespace."""
+        lookup only matches entries stored under the same namespace.
+        ``category`` selects the verifier's posterior."""
         parts = _scoped(split_request(body), namespace)
         if parts is None:
             return None
         context, message = parts
         query = self.embed(message)
-        best, best_sim = None, self.threshold
+        floor = self.verifier.min_sim if self.verifier is not None else self.threshold
+        best, best_sim = None, floor
         for entry_key in self._by_context.get(context, ()):
             vec, _ = self._entries[entry_key]
             sim = cosine(query, vec)
@@ -116,13 +131,26 @@ class SemanticCache:
             self.misses += 1
             return None
         self._entries.move_to_end(best)
+        cached = self._entries[best][1]
+        if self.verifier is not None and self.verifier.decide(category, best_sim) != "serve":
+            # treat as a miss; put() labels the candidate with the fresh answer
+            self._pending[parts] = (category, best_sim, cached)
+            self._pending.move_to_end(parts)
+            while len(self._pending) > self.max_pending:
+                self._pending.popitem(last=False)
+            self.misses += 1
+            return None
         self.hits += 1
-        return self._entries[best][1], best_sim
+        return cached, best_sim
 
     def put(self, body: ChatRequest, response: ChatResponse, namespace: str = "") -> None:
         parts = _scoped(split_request(body), namespace)
         if parts is None:
             return
+        waiting = self._pending.pop(parts, None)
+        if waiting is not None and self.verifier is not None:
+            category, sim, cached = waiting
+            self.verifier.observe(category, sim, cached, response)
         self._entries[parts] = (self.embed(parts[1]), response)
         self._entries.move_to_end(parts)
         self._by_context.setdefault(parts[0], set()).add(parts)
