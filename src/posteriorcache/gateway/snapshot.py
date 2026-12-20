@@ -24,6 +24,7 @@ import time
 from typing import Any
 
 from .embeddings import EmbeddingCache
+from .semantic import SemanticCache
 from .response_cache import ResponseCache
 
 log = logging.getLogger(__name__)
@@ -52,6 +53,11 @@ class CacheSnapshotter:
         self.embeddings_path: str | os.PathLike[str] | None = None
         self.embeddings_restored = 0
         self.last_saved_embeddings = 0
+        self.semantic: SemanticCache | None = None
+        self.semantic_path: str | os.PathLike[str] | None = None
+        self.semantic_weight = 1.0
+        self.semantic_restored = 0
+        self.last_saved_semantic = 0
         self._task: asyncio.Task[None] | None = None
         if embeddings is not None:
             self.attach_embeddings(embeddings, embeddings_path)
@@ -62,6 +68,19 @@ class CacheSnapshotter:
         """Persist ``cache`` too, at ``path`` (default ``<path>.embeddings``)."""
         self.embeddings = cache
         self.embeddings_path = path if path is not None else f"{os.fspath(self.path)}.embeddings"
+
+    def attach_semantic(
+        self,
+        cache: SemanticCache,
+        path: str | os.PathLike[str] | None = None,
+        verifier_weight: float = 1.0,
+    ) -> None:
+        """Persist the semantic cache and its verifier's labels too, at
+        ``path`` (default ``<path>.semantic``). ``verifier_weight`` < 1
+        discounts restored labels (for example after a model upgrade)."""
+        self.semantic = cache
+        self.semantic_path = path if path is not None else f"{os.fspath(self.path)}.semantic"
+        self.semantic_weight = verifier_weight
 
     def restore(self) -> int:
         """Load the snapshot if there is one; a corrupt one is logged and skipped."""
@@ -78,6 +97,13 @@ class CacheSnapshotter:
                 log.warning("ignoring unreadable embedding snapshot %s: %s", self.embeddings_path, exc)
                 self.failures += 1
                 self.embeddings_restored = 0
+        if self.semantic is not None:
+            try:
+                self.semantic_restored = self.semantic.load(self.semantic_path, self.semantic_weight)
+            except (ValueError, KeyError, TypeError, OSError) as exc:
+                log.warning("ignoring unreadable semantic snapshot %s: %s", self.semantic_path, exc)
+                self.failures += 1
+                self.semantic_restored = 0
         return self.restored
 
     def save(self) -> int:
@@ -86,6 +112,8 @@ class CacheSnapshotter:
             self.last_saved_entries = self.cache.save(self.path)
             if self.embeddings is not None:
                 self.last_saved_embeddings = self.embeddings.save(self.embeddings_path)
+            if self.semantic is not None:
+                self.last_saved_semantic = self.semantic.save(self.semantic_path)
         except OSError as exc:
             log.warning("cache snapshot to %s failed: %s", self.path, exc)
             self.failures += 1
@@ -131,6 +159,16 @@ class CacheSnapshotter:
                     "last_saved_embeddings": self.last_saved_embeddings,
                 }
                 if self.embeddings is not None and self.embeddings_path is not None
+                else {}
+            ),
+            **(
+                {
+                    "semantic_path": os.fspath(self.semantic_path),
+                    "semantic_restored": self.semantic_restored,
+                    "semantic_verifier_bins_restored": self.semantic.verifier_bins_restored,
+                    "last_saved_semantic": self.last_saved_semantic,
+                }
+                if self.semantic is not None and self.semantic_path is not None
                 else {}
             ),
         }

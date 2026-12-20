@@ -252,6 +252,14 @@ def build_parser() -> argparse.ArgumentParser:
         help="verified semantic cache: share of confident hits spot-checked upstream",
     )
     p.add_argument(
+        "--semantic-restore-weight",
+        type=float,
+        default=1.0,
+        metavar="W",
+        help="with --cache-snapshot: weight of verifier labels restored at startup "
+        "(1 keeps them all, <1 discounts them, e.g. after a model upgrade; 0 relearns)",
+    )
+    p.add_argument(
         "--price-per-mtok",
         type=float,
         default=0.0,
@@ -435,6 +443,13 @@ def build_app(args: argparse.Namespace):
         if any(f is not None for f in tenant_flags)
         else None
     )
+    snapshot = (
+        CacheSnapshotter(cache, args.cache_snapshot, args.snapshot_interval or None)
+        if args.cache_snapshot
+        else None
+    )
+    if snapshot is not None and semantic is not None:
+        snapshot.attach_semantic(semantic, verifier_weight=args.semantic_restore_weight)
     return create_app(
         backend,
         cache,
@@ -453,11 +468,7 @@ def build_app(args: argparse.Namespace):
             if hasattr(backend, "embed")
             else None
         ),
-        snapshot=(
-            CacheSnapshotter(cache, args.cache_snapshot, args.snapshot_interval or None)
-            if args.cache_snapshot
-            else None
-        ),
+        snapshot=snapshot,
     )
 
 

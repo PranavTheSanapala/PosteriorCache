@@ -112,3 +112,33 @@ def test_corrupt_embedding_snapshot_is_skipped(tmp_path):
         r = client.post("/v1/embeddings", json={"model": "e", "input": "x"})
         stats = client.get("/stats").json()
     assert r.status_code == 200 and stats["snapshot"]["failures"] == 1
+
+
+def test_restart_restores_semantic_cache_and_verifier(tmp_path):
+    from posteriorcache.gateway.__main__ import build_app, build_parser
+
+    path = tmp_path / "c.jsonl"
+    argv = ["--cache-snapshot", str(path), "--semantic-max-error", "0.05", "--semantic-audit", "0"]
+    app = build_app(build_parser().parse_args(argv))
+    with TestClient(app) as client:
+        assert client.post("/v1/chat/completions", json=body("How do I reset my password?")).status_code == 200
+        verifier = app.state.semantic.verifier
+        same = {"choices": [{"message": {"role": "assistant", "content": "x"}}]}
+        for _ in range(60):  # as if 60 near-duplicates had been checked upstream
+            verifier.observe("default", 1.0, same, same)
+    assert (tmp_path / "c.jsonl.semantic").exists()
+
+    app2 = build_app(build_parser().parse_args(argv))
+    with TestClient(app2) as client:
+        stats = client.get("/stats").json()
+        metrics = client.get("/metrics").text
+        near = client.post("/v1/chat/completions", json=body("how do I reset my password"))
+    assert stats["snapshot"]["semantic_restored"] == 1
+    assert stats["snapshot"]["semantic_verifier_bins_restored"] == 1
+    assert 'posteriorcache_snapshot_restored_semantic{kind="entries"} 1' in metrics
+    assert near.headers["x-posteriorcache"] == "semantic"
+
+    relearn = build_app(build_parser().parse_args(argv + ["--semantic-restore-weight", "0"]))
+    with TestClient(relearn) as client:
+        near = client.post("/v1/chat/completions", json=body("how do I reset my password"))
+    assert near.headers["x-posteriorcache"] == "miss"  # entry back, but its bin must be relearned

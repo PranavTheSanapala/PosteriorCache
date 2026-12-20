@@ -265,6 +265,8 @@ cache is persisted with it unless the snapshotter already names one.
     app.state.embeddings = embeddings
     if snapshot is not None and embeddings is not None and snapshot.embeddings is None:
         snapshot.attach_embeddings(embeddings.cache)
+    if snapshot is not None and semantic is not None and snapshot.semantic is None:
+        snapshot.attach_semantic(semantic)
 
     def owner_of(request: Request) -> str:
         return getattr(request.state, "tenant", "default")
@@ -888,6 +890,11 @@ def render_prometheus(
             "# HELP posteriorcache_snapshot_restored_embeddings Embedding vectors restored at startup.",
             "# TYPE posteriorcache_snapshot_restored_embeddings gauge",
             f"posteriorcache_snapshot_restored_embeddings {snapshot.embeddings_restored}",
+            "# HELP posteriorcache_snapshot_restored_semantic Semantic cache entries and verifier bins restored at startup.",
+            "# TYPE posteriorcache_snapshot_restored_semantic gauge",
+            f'posteriorcache_snapshot_restored_semantic{{kind="entries"}} {snapshot.semantic_restored}',
+            "posteriorcache_snapshot_restored_semantic{kind=\"verifier_bins\"} "
+            f"{snapshot.semantic.verifier_bins_restored if snapshot.semantic is not None else 0}",
         ]
     if batches is not None:
         bs = batches.stats()

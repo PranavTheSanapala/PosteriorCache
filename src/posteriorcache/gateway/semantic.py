@@ -17,6 +17,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import os
 import re
 from collections import OrderedDict
 from typing import Protocol, Sequence
@@ -26,6 +27,7 @@ from .response_cache import KEY_FIELDS
 from .verified import VerifiedThreshold
 
 Vector = dict[int, float]
+SEMANTIC_SNAPSHOT_VERSION = 1
 
 
 class Embedder(Protocol):
@@ -105,6 +107,7 @@ class SemanticCache:
         self._by_context: dict[str, set[tuple[str, str]]] = {}
         self.hits = 0
         self.misses = 0
+        self.verifier_bins_restored = 0
 
     def __len__(self) -> int:
         return len(self._entries)
@@ -169,3 +172,61 @@ class SemanticCache:
             bucket.discard(old)
             if not bucket:
                 del self._by_context[old[0]]
+
+    def save(self, path: str | os.PathLike[str]) -> int:
+        """Write entries (LRU first) and the verifier's labels to ``path`` as
+        JSON lines, atomically. Vectors are not stored: they are recomputed
+        on load, so a new embedder applies to old entries. Pending (not yet
+        labelled) candidates are dropped. Returns the number of entries."""
+        tmp = f"{os.fspath(path)}.tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            header = {
+                "version": SEMANTIC_SNAPSHOT_VERSION,
+                "kind": "semantic",
+                "verifier": self.verifier.state_dict() if self.verifier is not None else None,
+            }
+            f.write(json.dumps(header) + "\n")
+            for (context, message), (_, response) in self._entries.items():
+                line = {"ctx": context, "msg": message, "resp": response}
+                f.write(json.dumps(line, separators=(",", ":")) + "\n")
+        os.replace(tmp, path)
+        return len(self._entries)
+
+    def load(self, path: str | os.PathLike[str], verifier_weight: float = 1.0) -> int:
+        """Restore what :meth:`save` wrote; entries already cached win. The
+        verifier's labels are added at ``verifier_weight`` (see
+        ``VerifiedThreshold.load_state``); labels saved on another bin grid
+        are skipped. A missing file loads nothing. Returns entries restored."""
+        try:
+            f = open(path, encoding="utf-8")
+        except FileNotFoundError:
+            return 0
+        with f:
+            header = json.loads(f.readline() or "{}")
+            if header.get("version") != SEMANTIC_SNAPSHOT_VERSION or header.get("kind") != "semantic":
+                raise ValueError(f"not a semantic cache snapshot (version {header.get('version')!r})")
+            loaded: OrderedDict[tuple[str, str], tuple[Vector, ChatResponse]] = OrderedDict()
+            for line in f:
+                if not line.strip():
+                    continue
+                entry = json.loads(line)
+                parts = (str(entry["ctx"]), str(entry["msg"]))
+                if parts not in self._entries:
+                    loaded[parts] = (self.embed(parts[1]), entry["resp"])
+            state = header.get("verifier")
+            if self.verifier is not None and state:
+                try:
+                    self.verifier_bins_restored = self.verifier.load_state(state, verifier_weight)
+                except ValueError:
+                    self.verifier_bins_restored = 0
+        live = list(self._entries.items())
+        restored = len(loaded)
+        self._entries = loaded
+        self._entries.update(live)  # live entries are the most recent
+        self._by_context = {}
+        while len(self._entries) > self.max_entries:
+            self._entries.popitem(last=False)  # oldest first: restored before live
+            restored = max(0, restored - 1)
+        for parts in self._entries:
+            self._by_context.setdefault(parts[0], set()).add(parts)
+        return restored

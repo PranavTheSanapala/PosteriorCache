@@ -193,3 +193,45 @@ def json_round_trip(obj):
     import json
 
     return json.loads(json.dumps(obj))
+
+
+def test_semantic_cache_snapshot_round_trip(tmp_path):
+    a = answer("Open Settings, then reset.")
+    v = VerifiedThreshold(max_error=0.05, audit_rate=0.0)
+    cache = SemanticCache(verifier=v)
+    cache.put(body("How do I reset my password?"), a)
+    for _ in range(60):
+        v.observe("faq", 1.0, a, a)  # rewordings that differ only in case/punctuation
+    path = tmp_path / "sem.jsonl"
+    assert cache.save(path) == 1
+
+    restored = SemanticCache(verifier=VerifiedThreshold(max_error=0.05, audit_rate=0.0))
+    restored.put(body("convert 5 km to miles"), answer("3.11 miles"))  # live entry kept
+    assert restored.load(path) == 1
+    assert restored.verifier_bins_restored == 1 and len(restored) == 2
+    hit = restored.get(body("how do i reset my password"), category="faq")
+    assert hit is not None and hit[0] == a
+
+
+def test_semantic_snapshot_skips_labels_from_another_grid_but_keeps_entries(tmp_path):
+    cache = SemanticCache(verifier=VerifiedThreshold(min_sim=0.6))
+    cache.put(body("hello there"), answer("hi"))
+    cache.verifier.observe("faq", 0.9, answer("hi"), answer("hi"))
+    cache.save(tmp_path / "s")
+    other = SemanticCache(verifier=VerifiedThreshold(min_sim=0.7))
+    assert other.load(tmp_path / "s") == 1 and other.verifier_bins_restored == 0
+    assert SemanticCache().load(tmp_path / "missing") == 0
+    (tmp_path / "bad").write_text('{"version": 9}\n')
+    with pytest.raises(ValueError):
+        SemanticCache().load(tmp_path / "bad")
+
+
+def test_semantic_snapshot_trims_to_capacity(tmp_path):
+    cache = SemanticCache(threshold=0.9)
+    for i in range(5):
+        cache.put(body(f"question number {i}"), answer(str(i)))
+    cache.save(tmp_path / "s")
+    small = SemanticCache(threshold=0.9, max_entries=3)
+    assert small.load(tmp_path / "s") == 3
+    assert small.get(body("question number 4")) is not None
+    assert small.get(body("question number 0")) is None
