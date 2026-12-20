@@ -23,6 +23,7 @@ import asyncio
 import base64
 import hashlib
 import json
+import os
 import struct
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable
@@ -32,6 +33,7 @@ from typing import Any, Union
 from .backends import approx_tokens
 
 EmbedInput = Union[str, list[int]]
+EMBEDDING_SNAPSHOT_VERSION = 1
 EmbedFn = Callable[[dict[str, Any]], Awaitable[dict[str, Any]]]
 
 
@@ -112,6 +114,49 @@ class EmbeddingCache:
         while len(self._entries) > self.capacity:
             self._entries.popitem(last=False)
             self.evictions += 1
+
+    def save(self, path: str | os.PathLike[str]) -> int:
+        """Write every entry to ``path`` (JSON lines, LRU first, written
+        atomically). Vectors are stored as base64 float32, about a third of
+        the size of JSON floats. Returns the number of entries written."""
+        tmp = f"{os.fspath(path)}.tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            header = {"version": EMBEDDING_SNAPSHOT_VERSION, "kind": "embeddings"}
+            f.write(json.dumps(header) + "\n")
+            for key, (vector, tokens) in self._entries.items():
+                line = {"key": key, "tokens": tokens, "vec": encode_base64(vector)}
+                f.write(json.dumps(line, separators=(",", ":")) + "\n")
+        os.replace(tmp, path)
+        return len(self._entries)
+
+    def load(self, path: str | os.PathLike[str]) -> int:
+        """Restore entries written by :meth:`save`, keeping LRU order; entries
+        already in the cache win. A missing file loads nothing. Returns the
+        number of entries restored (after trimming to capacity)."""
+        try:
+            f = open(path, encoding="utf-8")
+        except FileNotFoundError:
+            return 0
+        restored = 0
+        with f:
+            header = json.loads(f.readline() or "{}")
+            if header.get("version") != EMBEDDING_SNAPSHOT_VERSION or header.get("kind") != "embeddings":
+                raise ValueError(f"not an embedding snapshot (version {header.get('version')!r})")
+            fresh = OrderedDict(self._entries)
+            self._entries.clear()
+            for line in f:
+                if not line.strip():
+                    continue
+                entry = json.loads(line)
+                if entry["key"] in fresh:
+                    continue
+                self._entries[entry["key"]] = (decode_base64(entry["vec"]), int(entry["tokens"]))
+                restored += 1
+            self._entries.update(fresh)  # live entries are the most recent
+        while len(self._entries) > self.capacity:
+            self._entries.popitem(last=False)
+            restored -= 1
+        return max(0, restored)
 
 
 @dataclass

@@ -144,6 +144,42 @@ def test_cache_lru_eviction():
     assert cache.get("b") is None and cache.evictions == 1 and len(cache) == 2
 
 
+def test_cache_snapshot_roundtrip_keeps_lru_order(tmp_path):
+    cache = EmbeddingCache(capacity=10)
+    cache.put("a", [0.5, -1.25], 3)
+    cache.put("b", [2.0, 0.0], 4)
+    cache.get("a")  # a is now most recent
+    path = tmp_path / "emb.jsonl"
+    assert cache.save(path) == 2
+    fresh = EmbeddingCache(capacity=10)
+    assert fresh.load(path) == 2
+    assert fresh.get("a") == ([0.5, -1.25], 3) and fresh.get("b") == ([2.0, 0.0], 4)
+    assert list(fresh._entries) == ["a", "b"]  # LRU first: b was touched last above
+
+
+def test_cache_load_live_entries_win_and_trim(tmp_path):
+    old = EmbeddingCache()
+    for k in "abc":
+        old.put(k, [1.0], 1)
+    path = tmp_path / "emb.jsonl"
+    old.save(path)
+    cache = EmbeddingCache(capacity=3)
+    cache.put("c", [9.0], 2)
+    cache.put("d", [8.0], 2)
+    assert cache.load(path) == 1  # a trimmed, b restored, c kept live
+    assert cache.get("a") is None and cache.get("c") == ([9.0], 2)
+    assert cache.get("b") == ([1.0], 1) and len(cache) == 3
+
+
+def test_cache_load_missing_and_bad_files(tmp_path):
+    cache = EmbeddingCache()
+    assert cache.load(tmp_path / "nope") == 0
+    bad = tmp_path / "bad"
+    bad.write_text('{"version": 1}\n')
+    with pytest.raises(ValueError):
+        cache.load(bad)
+
+
 def test_router_embed_fails_over():
     class Down:
         async def embed(self, body):
