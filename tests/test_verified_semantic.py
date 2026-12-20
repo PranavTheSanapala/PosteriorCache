@@ -154,3 +154,42 @@ def test_bad_bin_is_not_carried_by_good_bins_above():
         v.observe("units", 0.85, answer("a"), answer("b" if i < 3 else "a"))
     assert v.confident("units", 0.97)
     assert not v.confident("units", 0.85)  # 30% wrong in its own bin
+
+
+def test_verifier_state_round_trips_and_serves_after_restore():
+    a = answer("yes")
+    v = VerifiedThreshold(max_error=0.05, audit_rate=0.0)
+    for _ in range(60):
+        v.observe("faq", 0.93, a, a)
+    v.observe("units", 0.95, a, answer("no"))
+    state = v.state_dict()
+    fresh = VerifiedThreshold(max_error=0.05, audit_rate=0.0)
+    assert fresh.load_state(json_round_trip(state)) == 2
+    assert fresh.decide("faq", 0.93) == "serve"
+    assert fresh.decide("units", 0.95) == "verify"
+    assert fresh.thresholds() == v.thresholds()
+
+
+def test_verifier_restore_weight_discounts_old_labels():
+    a = answer("yes")
+    v = VerifiedThreshold(max_error=0.05, audit_rate=0.0)
+    for _ in range(60):
+        v.observe("faq", 0.93, a, a)
+    half = VerifiedThreshold(max_error=0.05, audit_rate=0.0)
+    half.load_state(v.state_dict(), weight=0.05)  # 3 labels' worth: below min_bin_labels
+    assert half.bins[("faq", v.bin_of(0.93))].correct == pytest.approx(3.0)
+    assert half.decide("faq", 0.93) == "verify"
+    with pytest.raises(ValueError):
+        half.load_state(v.state_dict(), weight=1.5)
+
+
+def test_verifier_rejects_a_different_bin_grid():
+    v = VerifiedThreshold(min_sim=0.6)
+    with pytest.raises(ValueError, match="bins"):
+        VerifiedThreshold(min_sim=0.7).load_state(v.state_dict())
+
+
+def json_round_trip(obj):
+    import json
+
+    return json.loads(json.dumps(obj))

@@ -161,6 +161,44 @@ class VerifiedThreshold:
             out[cat] = round(self.min_sim + min(served) * self.bin_width, 4) if served else None
         return out
 
+    def state_dict(self) -> dict:
+        """Learned evidence as plain JSON: the bin grid and per-bin labels.
+
+        Settings (error budget, z, audit rate) are not included: they come
+        from the gateway's configuration at startup, so a restart can tighten
+        the budget and still reuse every label."""
+        return {
+            "min_sim": self.min_sim,
+            "bin_width": self.bin_width,
+            "bins": [[c, b, s.correct, s.wrong] for (c, b), s in sorted(self.bins.items())],
+        }
+
+    def load_state(self, state: dict, weight: float = 1.0) -> int:
+        """Add labels saved by :meth:`state_dict`, each counted ``weight``
+        times (below 1 discounts old evidence, for example after a model
+        upgrade). Labels already learned are kept. A different bin grid is
+        rejected: its bins would mean other similarities. Returns the number
+        of bins restored."""
+        if not 0 <= weight <= 1:
+            raise ValueError("weight must be in [0, 1]")
+        if (
+            not math.isclose(float(state["min_sim"]), self.min_sim)
+            or not math.isclose(float(state["bin_width"]), self.bin_width)
+        ):
+            raise ValueError(
+                f"verifier state uses bins from {state['min_sim']} by {state['bin_width']},"
+                f" not {self.min_sim} by {self.bin_width}"
+            )
+        restored = 0
+        for category, b, correct, wrong in state["bins"]:
+            if weight == 0:
+                break
+            stats = self.bins.setdefault((str(category), int(b)), BinStats())
+            stats.correct += weight * float(correct)
+            stats.wrong += weight * float(wrong)
+            restored += 1
+        return restored
+
     def stats(self) -> dict:
         return {
             "max_error": self.max_error,
