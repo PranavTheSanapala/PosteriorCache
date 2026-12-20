@@ -13,7 +13,13 @@ Three gateways serve it: no cache, a *whole-request* cache (the key is the full
 request body, like the chat response cache), and the per-input cache of
 ``posteriorcache.gateway.embeddings``. Each upstream call is priced by the
 calibrated cost model as one batched prefill, so "GPU s" is the modelled
-backend time. Runs in a few seconds.
+backend time.
+
+A second table measures a restart between two index passes: the gateway's
+warm-restart snapshot now carries the embedding cache, so the second pass
+(5% of chunks edited) is compared on a cold cache and on the restored one,
+with 1,024-dim vectors so the snapshot's size and save/load times are
+realistic. Runs in a few seconds.
 
 Usage: python benchmarks/embedding_cache.py [--seed 0]
 """
@@ -23,11 +29,14 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import os
 import random
+import tempfile
+import time
 
 from posteriorcache.costmodel import CostModel
 from posteriorcache.gateway.backends import MockBackend
-from posteriorcache.gateway.embeddings import EmbeddingService
+from posteriorcache.gateway.embeddings import EmbeddingCache, EmbeddingService
 
 CHUNKS = 4000
 CHUNK_CHARS = 800  # ~200 tokens
@@ -99,6 +108,57 @@ async def serve(policy: str, reqs: list[dict], cost: CostModel) -> Meter:
     return meter
 
 
+RESTART_DIM = 1024
+
+
+def index_pass(corpus: list[str]) -> list[dict]:
+    return [{"model": "embed", "input": corpus[j : j + BATCH]} for j in range(0, CHUNKS, BATCH)]
+
+
+async def run_pass(svc: EmbeddingService, reqs: list[dict]) -> None:
+    for body in reqs:
+        await svc.embed(body)
+
+
+def restart(seed: int, cost: CostModel) -> None:
+    rng = random.Random(seed)
+    corpus = [f"chunk {i} v0 " + "x" * CHUNK_CHARS for i in range(CHUNKS)]
+    first = index_pass(corpus)
+    for i in rng.sample(range(CHUNKS), int(CHUNKS * EDIT_FRACTION)):
+        corpus[i] = f"chunk {i} v1 " + "x" * CHUNK_CHARS
+    rng.shuffle(corpus)
+    second = index_pass(corpus)
+
+    before = Meter(MockBackend(time_scale=0, embedding_dim=RESTART_DIM), cost)
+    svc = EmbeddingService(before.embed)
+    asyncio.run(run_pass(svc, first))
+    with tempfile.TemporaryDirectory() as tmp:
+        path = os.path.join(tmp, "cache.jsonl.embeddings")
+        t0 = time.perf_counter()
+        saved = svc.cache.save(path)
+        save_s = time.perf_counter() - t0
+        size_mb = os.path.getsize(path) / 1e6
+        rows = []
+        for label in ("cold restart", "warm restart (snapshot)"):
+            meter = Meter(MockBackend(time_scale=0, embedding_dim=RESTART_DIM), cost)
+            cache = EmbeddingCache()
+            load_s = 0.0
+            if label.startswith("warm"):
+                t0 = time.perf_counter()
+                cache.load(path)
+                load_s = time.perf_counter() - t0
+            asyncio.run(run_pass(EmbeddingService(meter.embed, cache), second))
+            rows.append((label, meter, load_s))
+    print(
+        f"\nRestart between index passes: {saved:,} vectors x {RESTART_DIM} dims, "
+        f"snapshot {size_mb:.1f} MB, saved in {save_s:.2f} s\n"
+    )
+    print("| after restart | upstream inputs | upstream tokens | GPU s | snapshot load s |")
+    print("|---|---:|---:|---:|---:|")
+    for label, m, load_s in rows:
+        print(f"| {label} | {m.inputs:,} | {m.tokens:,} | {m.gpu_s:.1f} | {load_s:.2f} |")
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--seed", type=int, default=0)
@@ -117,6 +177,7 @@ def main() -> None:
             f"| {policy} | {m.calls:,} | {m.inputs:,} | {m.tokens:,} | {m.gpu_s:.1f} "
             f"| {m.tokens / base:.1%} |"
         )
+    restart(args.seed, cost)
 
 
 if __name__ == "__main__":

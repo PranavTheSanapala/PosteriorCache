@@ -4,7 +4,7 @@
 few documents change sends the whole corpus again, and popular queries repeat.
 Does a cache help, and what should it key on?
 
-**Setup.** `python benchmarks/embedding_cache.py` (~1 s). A 4,000-chunk corpus
+**Setup.** `python benchmarks/embedding_cache.py` (~4 s). A 4,000-chunk corpus
 (~200 tokens per chunk) is embedded in batches of 64, then re-indexed 6 more
 times; before each pass 5% of chunks are edited and the batches reshuffled.
 Mixed in: 6,000 single-input queries, Zipf(1.1) over 1,500 distinct queries.
@@ -45,6 +45,34 @@ curl localhost:8080/v1/embeddings -d '{"model": "bge-m3", "input": ["a", "b"]}' 
 `embeddings` section; `/metrics` exports `posteriorcache_embedding_inputs_total`
 by outcome, upstream calls and cache entries.
 
+## Surviving a restart
+
+**Question.** A deploy empties the in-memory cache, so the first re-index after
+it sends the whole corpus upstream again. Is persisting vectors worth the disk?
+
+**Setup.** Same script, second table: index the 4,000 chunks with 1,024-dim
+vectors, snapshot, restart, then re-index with 5% of chunks edited.
+
+| after restart | upstream inputs | upstream tokens | GPU s | snapshot load s |
+|---|---:|---:|---:|---:|
+| cold restart | 4,000 | 811,990 | 81.5 | 0.00 |
+| warm restart (snapshot) | 200 | 40,599 | 4.4 | 0.16 |
+
+**Findings.** The restored cache sends only the 200 edited chunks upstream:
+**18.5x less backend compute** on the first pass after a deploy. The snapshot is
+22 MB for 4,000 x 1,024 floats (base64 float32, ~5.5 KB per vector), written in
+0.12 s and loaded in 0.16 s, so a 5-minute snapshot interval costs nothing
+noticeable; 200K vectors would be ~1.1 GB, so size `--embedding-cache-size` to
+your disk.
+
+**Using it.** `--cache-snapshot /data/cache.jsonl` now also writes
+`/data/cache.jsonl.embeddings` and restores it at startup; `/stats` reports
+`snapshot.embeddings_restored` and `/metrics` exports
+`posteriorcache_snapshot_restored_embeddings`.
+
+**Cascade.** Behind `--cascade-small`, `/v1/embeddings` is no longer a 404:
+requests naming the small model go to the small tier and everything else to the
+large tier (embeddings are not cascaded; there is no answer quality to check).
+
 **Limits.** Entries never expire (embeddings of a fixed model are a pure
-function of the input); bump the model id when the model changes. The cache is
-in memory and not part of `--cache-snapshot` yet.
+function of the input); bump the model id when the model changes.
