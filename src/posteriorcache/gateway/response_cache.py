@@ -114,6 +114,18 @@ class ResponseCache:
         self.hits += 1
         return entry[1], age
 
+    def peek(self, key: str, max_age: float | None = None) -> float | None:
+        """Age in seconds of the live entry ``lookup`` would serve for
+        ``key``, else None. Read-only: no counters, no recency update and no
+        reuse evidence, so previews never inflate hit rates or admission."""
+        entry = self._entries.get(key)
+        if entry is None:
+            return None
+        age = self.clock() - entry[0]
+        if age > entry[3] or (max_age is not None and age > max_age):
+            return None
+        return age
+
     def put(
         self,
         key: str,

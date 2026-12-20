@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import json
 import time
 from collections import OrderedDict
 from typing import Any, AsyncIterator, Callable, Protocol
@@ -44,6 +45,16 @@ def prompt_text(body: ChatRequest) -> str:
             content = " ".join(p.get("text", "") for p in content if isinstance(p, dict))
         parts.append(f"{m.get('role', '')}: {content}")
     return "\n".join(parts)
+
+
+def prompt_tokens(body: ChatRequest) -> int:
+    """Approximate input tokens of a chat request: the conversation plus any
+    tool definitions (sent to the model as part of the prompt)."""
+    n = approx_tokens(prompt_text(body))
+    tools = body.get("tools")
+    if tools:
+        n += approx_tokens(json.dumps(tools, separators=(",", ":"), sort_keys=True))
+    return n
 
 
 BLOCK_CHARS = 64  # about 16 tokens, the usual paged-KV block size
@@ -122,7 +133,7 @@ class MockBackend:
         prompt tokens still need prefill after the replica's prefix cache."""
         self.calls += 1
         prompt = prompt_text(body)
-        n_prompt = approx_tokens(prompt)
+        n_prompt = prompt_tokens(body)
         cached = max(0, min(n_prompt - 1, self._prefix_hit_chars(prompt) // 4))
         self.prefix_tokens_reused += cached
         self.prompt_tokens_processed += n_prompt - cached

@@ -7,6 +7,7 @@ from posteriorcache.gateway.backends import (
     OpenAICompatibleBackend,
     approx_tokens,
     prompt_text,
+    prompt_tokens,
 )
 
 BODY = {"model": "m", "messages": [{"role": "user", "content": "hello world"}], "max_tokens": 4}
@@ -16,6 +17,16 @@ def test_prompt_text_handles_content_parts():
     body = {"messages": [{"role": "user", "content": [{"type": "text", "text": "hi"}]}]}
     assert prompt_text(body) == "user: hi"
     assert approx_tokens("x" * 40) == 10
+
+
+def test_prompt_tokens_counts_tool_definitions():
+    plain = {"messages": [{"role": "user", "content": "x" * 400}]}
+    assert prompt_tokens(plain) == approx_tokens(prompt_text(plain)) == 101
+    tool = {"type": "function", "function": {"name": "f", "parameters": {"type": "object"}}}
+    with_tools = {**plain, "tools": [tool] * 4}
+    assert prompt_tokens(with_tools) > prompt_tokens(plain) + 4 * 10
+    reordered = {**plain, "tools": [{"function": tool["function"], "type": "function"}] * 4}
+    assert prompt_tokens(reordered) == prompt_tokens(with_tools)
 
 
 def test_mock_backend_is_deterministic():

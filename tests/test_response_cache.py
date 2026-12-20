@@ -54,3 +54,19 @@ def test_admission_learns_to_skip_one_off_category():
                 c.put(key, {"k": key}, cat)
     assert c.get("faq", "chat") is not None
     assert c.rejected > 10
+
+
+def test_peek_is_read_only():
+    clock = FakeClock()
+    cache = ResponseCache(max_entries=2, ttl_s=10, clock=clock)
+    assert cache.peek("a") is None
+    cache.put("a", {"id": "1"})
+    cache.put("b", {"id": "2"})
+    clock.t = 3
+    assert cache.peek("a") == 3
+    assert cache.peek("a", max_age=2) is None
+    assert (cache.hits, cache.misses, cache.stale) == (0, 0, 0)
+    cache.put("c", {"id": "3"})  # peek did not refresh "a": it is still LRU
+    assert cache.peek("a") is None and cache.peek("b") == 3
+    clock.t = 11
+    assert cache.peek("b") is None and len(cache) == 2  # expired, not removed
