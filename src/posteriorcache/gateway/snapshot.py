@@ -7,6 +7,10 @@ one every ``interval_s`` seconds while it runs, and writes a final one on a
 clean shutdown. Snapshots carry the learned per-category reuse priors too, so
 the posterior admission policy does not have to relearn its traffic.
 
+When the gateway serves ``/v1/embeddings``, the per-input embedding cache is
+saved alongside (``<path>.embeddings`` by default): a re-index right after a
+deploy then sends only the changed chunks upstream instead of the corpus.
+
 Saving runs on the event loop (the cache is not thread-safe); serialising
 10,000 entries takes a few tens of milliseconds.
 """
@@ -19,6 +23,7 @@ import os
 import time
 from typing import Any
 
+from .embeddings import EmbeddingCache
 from .response_cache import ResponseCache
 
 log = logging.getLogger(__name__)
@@ -30,6 +35,8 @@ class CacheSnapshotter:
         cache: ResponseCache,
         path: str | os.PathLike[str],
         interval_s: float | None = 300.0,
+        embeddings: EmbeddingCache | None = None,
+        embeddings_path: str | os.PathLike[str] | None = None,
     ):
         if interval_s is not None and interval_s <= 0:
             raise ValueError("interval_s must be positive (or None for shutdown-only saves)")
@@ -41,7 +48,20 @@ class CacheSnapshotter:
         self.failures = 0
         self.last_saved_entries = 0
         self.last_save_seconds = 0.0
+        self.embeddings: EmbeddingCache | None = None
+        self.embeddings_path: str | os.PathLike[str] | None = None
+        self.embeddings_restored = 0
+        self.last_saved_embeddings = 0
         self._task: asyncio.Task[None] | None = None
+        if embeddings is not None:
+            self.attach_embeddings(embeddings, embeddings_path)
+
+    def attach_embeddings(
+        self, cache: EmbeddingCache, path: str | os.PathLike[str] | None = None
+    ) -> None:
+        """Persist ``cache`` too, at ``path`` (default ``<path>.embeddings``)."""
+        self.embeddings = cache
+        self.embeddings_path = path if path is not None else f"{os.fspath(self.path)}.embeddings"
 
     def restore(self) -> int:
         """Load the snapshot if there is one; a corrupt one is logged and skipped."""
@@ -51,12 +71,21 @@ class CacheSnapshotter:
             log.warning("ignoring unreadable cache snapshot %s: %s", self.path, exc)
             self.failures += 1
             self.restored = 0
+        if self.embeddings is not None:
+            try:
+                self.embeddings_restored = self.embeddings.load(self.embeddings_path)
+            except (ValueError, KeyError, OSError) as exc:
+                log.warning("ignoring unreadable embedding snapshot %s: %s", self.embeddings_path, exc)
+                self.failures += 1
+                self.embeddings_restored = 0
         return self.restored
 
     def save(self) -> int:
         start = time.perf_counter()
         try:
             self.last_saved_entries = self.cache.save(self.path)
+            if self.embeddings is not None:
+                self.last_saved_embeddings = self.embeddings.save(self.embeddings_path)
         except OSError as exc:
             log.warning("cache snapshot to %s failed: %s", self.path, exc)
             self.failures += 1
@@ -95,4 +124,13 @@ class CacheSnapshotter:
             "failures": self.failures,
             "last_saved_entries": self.last_saved_entries,
             "last_save_seconds": self.last_save_seconds,
+            **(
+                {
+                    "embeddings_path": os.fspath(self.embeddings_path),
+                    "embeddings_restored": self.embeddings_restored,
+                    "last_saved_embeddings": self.last_saved_embeddings,
+                }
+                if self.embeddings is not None and self.embeddings_path is not None
+                else {}
+            ),
         }

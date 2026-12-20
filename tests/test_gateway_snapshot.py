@@ -84,3 +84,31 @@ def test_cli_flags_wire_the_snapshotter(tmp_path):
     assert snap["interval_s"] is None and snap["path"] == str(path)
     assert path.exists()
     assert "snapshot" not in TestClient(build_app(build_parser().parse_args([]))).get("/stats").json()
+
+
+def test_restart_restores_embedding_cache_too(tmp_path):
+    path = tmp_path / "cache.jsonl"
+    emb = {"model": "e", "input": ["doc one", "doc two", "doc three"]}
+    app, _ = gateway(path)
+    with TestClient(app) as client:
+        assert client.post("/v1/embeddings", json=emb).headers["x-posteriorcache"] == "miss"
+    assert (tmp_path / "cache.jsonl.embeddings").exists()
+
+    app2, backend2 = gateway(path)
+    with TestClient(app2) as client:
+        first = client.post("/v1/embeddings", json=emb)
+        stats = client.get("/stats").json()
+        metrics = client.get("/metrics").text
+    assert first.headers["x-posteriorcache"] == "hit" and backend2.embed_calls == 0
+    assert stats["snapshot"]["embeddings_restored"] == 3
+    assert "posteriorcache_snapshot_restored_embeddings 3" in metrics
+
+
+def test_corrupt_embedding_snapshot_is_skipped(tmp_path):
+    path = tmp_path / "cache.jsonl"
+    (tmp_path / "cache.jsonl.embeddings").write_text("not json\n")
+    app, _ = gateway(path)
+    with TestClient(app) as client:
+        r = client.post("/v1/embeddings", json={"model": "e", "input": "x"})
+        stats = client.get("/stats").json()
+    assert r.status_code == 200 and stats["snapshot"]["failures"] == 1

@@ -202,7 +202,8 @@ def create_app(
     it, which the cache's fair-share eviction uses.
 
     ``snapshot`` persists ``cache``: it is restored when the app starts, saved
-    periodically, and saved again on shutdown (warm restarts).
+    periodically, and saved again on shutdown (warm restarts). The embedding
+cache is persisted with it unless the snapshotter already names one.
 
     ``models`` pins the ids ``GET /v1/models`` lists; by default the gateway
     asks the backend (replicas' and cascade models merged).
@@ -262,6 +263,8 @@ def create_app(
     if embeddings is None and hasattr(backend, "embed"):
         embeddings = EmbeddingService(backend.embed)
     app.state.embeddings = embeddings
+    if snapshot is not None and embeddings is not None and snapshot.embeddings is None:
+        snapshot.attach_embeddings(embeddings.cache)
 
     def owner_of(request: Request) -> str:
         return getattr(request.state, "tenant", "default")
@@ -878,6 +881,9 @@ def render_prometheus(
             "# TYPE posteriorcache_snapshot_saves_total counter",
             f'posteriorcache_snapshot_saves_total{{result="ok"}} {snapshot.saves}',
             f'posteriorcache_snapshot_saves_total{{result="failed"}} {snapshot.failures}',
+            "# HELP posteriorcache_snapshot_restored_embeddings Embedding vectors restored at startup.",
+            "# TYPE posteriorcache_snapshot_restored_embeddings gauge",
+            f"posteriorcache_snapshot_restored_embeddings {snapshot.embeddings_restored}",
         ]
     if batches is not None:
         bs = batches.stats()

@@ -273,3 +273,28 @@ def test_cli_early_commit_streams_through_gateway():
     st = client.get("/stats").json()["cascade"]
     assert st["stream_commit_tokens"] == 2 and st["stream_committed"] == 1
     assert 'posteriorcache_cascade_stream_total{outcome="committed"} 1' in client.get("/metrics").text
+
+
+def test_cascade_passes_embeddings_to_a_tier_not_through_the_cascade():
+    small, large = pair(0.9)
+    c = CascadeBackend(small, large, small_model="s", large_model="L", alias="auto")
+    asyncio.run(c.embed({"model": "auto", "input": ["a", "b"]}))
+    asyncio.run(c.embed({"model": "s", "input": ["a"]}))
+    asyncio.run(c.embed({"model": "text-embedding-3-small", "input": ["a"]}))
+    assert large.embed_calls == 2 and small.embed_calls == 1
+    stats = c.cascade_stats()
+    assert stats["embed_large"] == 2 and stats["embed_small"] == 1
+    assert stats["requests"] == 0  # embeddings are not cascade decisions
+
+
+def test_cascade_has_no_embed_when_no_tier_serves_it():
+    class ChatOnly:
+        async def complete(self, body):
+            raise AssertionError
+
+    c = CascadeBackend(ChatOnly(), ChatOnly())
+    assert not hasattr(c, "embed")
+    small, large = pair(0.9)
+    only_small = CascadeBackend(small, ChatOnly())
+    asyncio.run(only_small.embed({"model": "x", "input": "a"}))
+    assert small.embed_calls == 1

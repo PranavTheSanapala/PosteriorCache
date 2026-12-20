@@ -124,6 +124,8 @@ class CascadeBackend:
         self.small, self.large = small, large
         self.small_model, self.large_model = small_model, large_model
         self.alias = alias
+        if hasattr(large, "embed") or hasattr(small, "embed"):
+            self.embed = self._embed  # only advertised when a tier serves embeddings
         self.cost_ratio = cost_ratio
         self.policy = policy
         self.accept = accept or (lambda r: default_accept(r, min_logprob))
@@ -140,6 +142,8 @@ class CascadeBackend:
             "direct_large": 0,
             "stream_committed": 0,
             "stream_aborted": 0,
+            "embed_small": 0,
+            "embed_large": 0,
         }
         self.small_tokens = 0
         self.large_tokens = 0
@@ -172,6 +176,19 @@ class CascadeBackend:
         for name, backend in ((self.small_model, self.small), (self.large_model, self.large)):
             ids += [name] if name is not None else await list_models(backend)
         return list(dict.fromkeys(ids))
+
+    async def _embed(self, body: dict) -> dict:
+        """Embeddings are not cascaded: a request naming the small model goes
+        to the small tier, anything else to the large tier (whichever serves
+        embeddings if only one does). The cascade alias is not an embedding
+        model, so it is replaced by the chosen tier's pinned model."""
+        named_small = self.small_model is not None and body.get("model") == self.small_model
+        to_small = (named_small or not hasattr(self.large, "embed")) and hasattr(self.small, "embed")
+        backend, pinned = (self.small, self.small_model) if to_small else (self.large, self.large_model)
+        self.counts["embed_small" if to_small else "embed_large"] += 1
+        if self.alias is not None and body.get("model") == self.alias:
+            body = self._with_model(body, pinned)
+        return await backend.embed(body)  # type: ignore[attr-defined]
 
     def _with_model(self, body: ChatRequest, model: str | None, logprobs: bool = False) -> dict:
         out = dict(body)
