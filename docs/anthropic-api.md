@@ -47,11 +47,37 @@ shedding reported as `overloaded_error`).
 `/stats` reports `gateway.requests_by_api` and `/metrics` exports
 `posteriorcache_api_requests_total{api="openai"|"anthropic"}`.
 
+## Counting tokens, with a cost preview
+
+`POST /v1/messages/count_tokens` (`client.messages.count_tokens(...)` in the
+SDK) returns `{"input_tokens": n}` for a Messages request: system prompt,
+turns and tool schemas, counted with the same estimator the gateway uses for
+usage (`prompt_tokens`, about 4 characters per token), so it matches the
+`usage.input_tokens` the request later reports. It never calls the backend.
+
+The reply also carries `X-PosteriorCache-Preview`:
+
+| value    | meaning                                                            |
+|----------|--------------------------------------------------------------------|
+| `hit`    | the same body sent to `/v1/messages` now is served from cache (free); `Age` is set |
+| `miss`   | it would reach the backend                                         |
+| `bypass` | not cacheable (`temperature` > 0, `Cache-Control: no-cache`, ...)  |
+
+Send the full body, `max_tokens` included, for an exact preview: it is part of
+the cache key. A preview is read-only (`ResponseCache.peek`), so it never
+counts as a hit or as reuse evidence for posterior admission. A client can use
+it to budget a batch before sending, or to route uncached work elsewhere.
+Tenant API keys apply as on `/v1/messages`. `/stats` reports
+`gateway.count_tokens_previews` and `/metrics` exports
+`posteriorcache_count_tokens_total{preview=...}`.
+
 ## Limits
 
 * `top_k` has no chat-completions equivalent and is dropped.
 * A stop caused by one of `stop_sequences` is reported as `end_turn` with
   `stop_sequence: null`: the chat API does not say which sequence fired.
 * Extended-thinking blocks in earlier assistant turns are not replayed.
-* Only Messages is translated; `count_tokens` and the Message Batches API are
-  not (use the OpenAI-style `/v1/batches`).
+* Token counts are estimates (about 4 characters per token), not the target
+  model's tokenizer; images are not counted.
+* The Message Batches API is not translated (use the OpenAI-style
+  `/v1/batches`).
