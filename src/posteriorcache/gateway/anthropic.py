@@ -1,0 +1,354 @@
+"""Anthropic Messages API (``POST /v1/messages``) on top of the chat gateway.
+
+Clients built on the Anthropic SDK speak a different wire format from the
+OpenAI one the gateway caches, schedules and routes. Rather than a second
+pipeline, the gateway translates a Messages request into the equivalent chat
+completion, runs it through the normal path (response cache, semantic cache,
+coalescing, tenants, scheduler, router, cascade) and translates the answer
+back. Both APIs therefore share one cache: a prompt answered for an OpenAI
+client is a hit for an Anthropic client asking the same thing.
+
+Three translations live here:
+
+* ``messages_to_chat``: request body (system, text/image blocks, tool use and
+  tool results, tools, tool_choice, stop_sequences, sampling knobs),
+* ``chat_to_message``: complete response (text and tool_use blocks,
+  stop_reason, usage),
+* ``MessageStream``: OpenAI ``chat.completion.chunk`` objects to the
+  Messages SSE event sequence (message_start, content_block_*, message_delta,
+  message_stop).
+
+Known gaps: ``top_k`` has no OpenAI equivalent and is dropped, and a stop
+caused by one of ``stop_sequences`` is reported as ``end_turn`` because the
+chat API does not say which sequence fired.
+"""
+
+from __future__ import annotations
+
+import json
+from typing import Any
+
+ANTHROPIC_VERSION = "2023-06-01"
+
+STOP_REASONS = {
+    "stop": "end_turn",
+    "length": "max_tokens",
+    "tool_calls": "tool_use",
+    "function_call": "tool_use",
+    "content_filter": "refusal",
+}
+
+ERROR_TYPES = {
+    400: "invalid_request_error",
+    401: "authentication_error",
+    403: "permission_error",
+    404: "not_found_error",
+    413: "request_too_large",
+    429: "rate_limit_error",
+    529: "overloaded_error",
+}
+
+
+class BadMessagesRequest(ValueError):
+    """The body is not a valid Messages request (answered with 400)."""
+
+
+def _text_of(blocks: Any, where: str) -> str:
+    if isinstance(blocks, str):
+        return blocks
+    if not isinstance(blocks, list):
+        raise BadMessagesRequest(f"{where} must be a string or a list of text blocks")
+    parts = []
+    for block in blocks:
+        if not isinstance(block, dict) or block.get("type") != "text":
+            raise BadMessagesRequest(f"{where} may only hold text blocks")
+        parts.append(block.get("text", ""))
+    return "\n".join(parts)
+
+
+def _image_part(block: dict) -> dict:
+    source = block.get("source") or {}
+    if source.get("type") == "base64":
+        url = f"data:{source.get('media_type', 'image/png')};base64,{source.get('data', '')}"
+    elif source.get("type") == "url":
+        url = source.get("url", "")
+    else:
+        raise BadMessagesRequest("image source must be base64 or url")
+    return {"type": "image_url", "image_url": {"url": url}}
+
+
+def _user_messages(content: Any) -> list[dict]:
+    """A user turn becomes tool messages (one per tool_result) followed by
+    the user's own text/images, in the order the chat API expects."""
+    if isinstance(content, str):
+        return [{"role": "user", "content": content}]
+    tools: list[dict] = []
+    parts: list[dict] = []
+    for block in content:
+        kind = block.get("type")
+        if kind == "tool_result":
+            text = _text_of(block.get("content", ""), "tool_result content")
+            if block.get("is_error"):
+                text = f"[tool error] {text}"
+            tools.append({"role": "tool", "tool_call_id": block.get("tool_use_id"), "content": text})
+        elif kind == "text":
+            parts.append({"type": "text", "text": block.get("text", "")})
+        elif kind == "image":
+            parts.append(_image_part(block))
+        else:
+            raise BadMessagesRequest(f"unsupported user content block {kind!r}")
+    out = list(tools)
+    if parts:
+        plain = all(p["type"] == "text" for p in parts)
+        content_out: Any = "\n".join(p["text"] for p in parts) if plain else parts
+        out.append({"role": "user", "content": content_out})
+    return out
+
+
+def _assistant_message(content: Any) -> dict:
+    if isinstance(content, str):
+        return {"role": "assistant", "content": content}
+    text: list[str] = []
+    calls: list[dict] = []
+    for block in content:
+        kind = block.get("type")
+        if kind == "text":
+            text.append(block.get("text", ""))
+        elif kind == "tool_use":
+            calls.append(
+                {
+                    "id": block.get("id"),
+                    "type": "function",
+                    "function": {
+                        "name": block.get("name"),
+                        "arguments": json.dumps(block.get("input", {}), separators=(",", ":")),
+                    },
+                }
+            )
+        elif kind in ("thinking", "redacted_thinking"):
+            continue  # reasoning traces are not replayed to a chat backend
+        else:
+            raise BadMessagesRequest(f"unsupported assistant content block {kind!r}")
+    message: dict[str, Any] = {"role": "assistant", "content": "".join(text) or None}
+    if calls:
+        message["tool_calls"] = calls
+    return message
+
+
+def _tool_choice(choice: dict) -> Any:
+    kind = choice.get("type")
+    if kind == "auto":
+        return "auto"
+    if kind == "any":
+        return "required"
+    if kind == "none":
+        return "none"
+    if kind == "tool":
+        return {"type": "function", "function": {"name": choice.get("name")}}
+    raise BadMessagesRequest(f"unsupported tool_choice type {kind!r}")
+
+
+def messages_to_chat(body: dict) -> dict:
+    """Translate a Messages request body into a chat completion body."""
+    if not isinstance(body, dict):
+        raise BadMessagesRequest("body must be a JSON object")
+    for field in ("model", "messages", "max_tokens"):
+        if field not in body:
+            raise BadMessagesRequest(f"{field}: field required")
+    if not isinstance(body["messages"], list) or not body["messages"]:
+        raise BadMessagesRequest("messages must be a non-empty list")
+
+    messages: list[dict] = []
+    if body.get("system"):
+        messages.append({"role": "system", "content": _text_of(body["system"], "system")})
+    for turn in body["messages"]:
+        role = turn.get("role") if isinstance(turn, dict) else None
+        if role == "user":
+            messages.extend(_user_messages(turn.get("content", "")))
+        elif role == "assistant":
+            messages.append(_assistant_message(turn.get("content", "")))
+        else:
+            raise BadMessagesRequest("each message needs role 'user' or 'assistant'")
+
+    chat: dict[str, Any] = {
+        "model": body["model"],
+        "messages": messages,
+        "max_tokens": body["max_tokens"],
+    }
+    for field in ("temperature", "top_p", "stream"):
+        if field in body:
+            chat[field] = body[field]
+    if body.get("stop_sequences"):
+        chat["stop"] = list(body["stop_sequences"])
+    user = (body.get("metadata") or {}).get("user_id")
+    if user:
+        chat["user"] = user
+    if body.get("tools"):
+        chat["tools"] = [
+            {
+                "type": "function",
+                "function": {
+                    "name": tool["name"],
+                    "description": tool.get("description", ""),
+                    "parameters": tool.get("input_schema", {"type": "object"}),
+                },
+            }
+            for tool in body["tools"]
+        ]
+    if body.get("tool_choice"):
+        chat["tool_choice"] = _tool_choice(body["tool_choice"])
+    return chat
+
+
+def message_id(chat_id: str | None) -> str:
+    chat_id = chat_id or "gateway"
+    return chat_id if chat_id.startswith("msg_") else "msg_" + chat_id.removeprefix("chatcmpl-")
+
+
+def _usage(usage: dict | None) -> dict[str, int]:
+    usage = usage or {}
+    cached = (usage.get("prompt_tokens_details") or {}).get("cached_tokens", 0) or 0
+    return {
+        "input_tokens": int(usage.get("prompt_tokens", 0)) - int(cached),
+        "output_tokens": int(usage.get("completion_tokens", 0)),
+        "cache_read_input_tokens": int(cached),
+        "cache_creation_input_tokens": 0,
+    }
+
+
+def _arguments(raw: str | None) -> Any:
+    try:
+        return json.loads(raw or "{}")
+    except json.JSONDecodeError:
+        return {"_raw": raw}
+
+
+def chat_to_message(response: dict, model: str | None = None) -> dict:
+    """Translate a chat completion into a Messages response."""
+    choice = (response.get("choices") or [{}])[0]
+    msg = choice.get("message") or {}
+    content: list[dict] = []
+    if msg.get("content"):
+        content.append({"type": "text", "text": msg["content"]})
+    for call in msg.get("tool_calls") or []:
+        fn = call.get("function") or {}
+        content.append(
+            {"type": "tool_use", "id": call.get("id"), "name": fn.get("name"),
+             "input": _arguments(fn.get("arguments"))}
+        )
+    return {
+        "id": message_id(response.get("id")),
+        "type": "message",
+        "role": "assistant",
+        "model": response.get("model") or model or "",
+        "content": content,
+        "stop_reason": STOP_REASONS.get(choice.get("finish_reason") or "stop", "end_turn"),
+        "stop_sequence": None,
+        "usage": _usage(response.get("usage")),
+    }
+
+
+def error_body(status: int, message: str, error_type: str | None = None) -> dict:
+    kind = error_type or ERROR_TYPES.get(status) or ("api_error" if status >= 500 else "invalid_request_error")
+    return {"type": "error", "error": {"type": kind, "message": message}}
+
+
+def chat_error_to_message(status: int, body: Any) -> dict:
+    """Re-shape an OpenAI-style gateway error for an Anthropic client."""
+    err = body.get("error") if isinstance(body, dict) else None
+    message = (err or {}).get("message") if isinstance(err, dict) else None
+    kind = "overloaded_error" if isinstance(err, dict) and err.get("type") == "overloaded" else None
+    return error_body(status, message or str(body), kind)
+
+
+def event(name: str, data: dict) -> bytes:
+    return f"event: {name}\ndata: {json.dumps(data, separators=(',', ':'))}\n\n".encode()
+
+
+class MessageStream:
+    """Turns OpenAI chunks into Messages stream events, one chunk at a time.
+
+    ``feed`` returns the events a chunk produces; ``finish`` closes the open
+    block and emits message_delta (stop reason, usage) and message_stop.
+    message_start waits for the first chunk so it can carry its id/model."""
+
+    def __init__(self, model: str = "") -> None:
+        self.model = model
+        self.started = False
+        self.block: int = -1          # index of the open content block
+        self.block_kind: str | None = None
+        self.tool_blocks: dict[int, int] = {}  # OpenAI tool index -> block index
+        self.finish_reason: str | None = None
+        self.usage: dict | None = None
+        self.done = False
+
+    def _start(self, chunk: dict) -> list[bytes]:
+        self.started = True
+        message = {
+            "id": message_id(chunk.get("id")),
+            "type": "message",
+            "role": "assistant",
+            "model": chunk.get("model") or self.model,
+            "content": [],
+            "stop_reason": None,
+            "stop_sequence": None,
+            "usage": {"input_tokens": 0, "output_tokens": 0},
+        }
+        return [event("message_start", {"type": "message_start", "message": message}),
+                event("ping", {"type": "ping"})]
+
+    def _close(self) -> list[bytes]:
+        if self.block_kind is None:
+            return []
+        self.block_kind = None
+        return [event("content_block_stop", {"type": "content_block_stop", "index": self.block})]
+
+    def _open(self, kind: str, block: dict) -> list[bytes]:
+        out = self._close()
+        self.block += 1
+        self.block_kind = kind
+        out.append(event("content_block_start",
+                         {"type": "content_block_start", "index": self.block, "content_block": block}))
+        return out
+
+    def feed(self, chunk: dict) -> list[bytes]:
+        out = [] if self.started else self._start(chunk)
+        if chunk.get("usage"):
+            self.usage = chunk["usage"]
+        for choice in chunk.get("choices") or []:
+            delta = choice.get("delta") or {}
+            text = delta.get("content")
+            if text:
+                if self.block_kind != "text":
+                    out += self._open("text", {"type": "text", "text": ""})
+                out.append(event("content_block_delta", {
+                    "type": "content_block_delta", "index": self.block,
+                    "delta": {"type": "text_delta", "text": text}}))
+            for call in delta.get("tool_calls") or []:
+                idx = call.get("index", 0)
+                fn = call.get("function") or {}
+                if idx not in self.tool_blocks:
+                    out += self._open("tool_use", {"type": "tool_use", "id": call.get("id"),
+                                                   "name": fn.get("name"), "input": {}})
+                    self.tool_blocks[idx] = self.block
+                if fn.get("arguments"):
+                    out.append(event("content_block_delta", {
+                        "type": "content_block_delta", "index": self.tool_blocks[idx],
+                        "delta": {"type": "input_json_delta", "partial_json": fn["arguments"]}}))
+            self.finish_reason = choice.get("finish_reason") or self.finish_reason
+        return out
+
+    def finish(self) -> list[bytes]:
+        if self.done:
+            return []
+        self.done = True
+        out = [] if self.started else self._start({})
+        out += self._close()
+        reason = STOP_REASONS.get(self.finish_reason or "stop", "end_turn")
+        out.append(event("message_delta", {
+            "type": "message_delta",
+            "delta": {"stop_reason": reason, "stop_sequence": None},
+            "usage": _usage(self.usage),
+        }))
+        out.append(event("message_stop", {"type": "message_stop"}))
+        return out
