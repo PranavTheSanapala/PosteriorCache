@@ -91,6 +91,7 @@ from .streaming import (
     sse,
 )
 from .tenants import RateLimited, TenantLimiter, UnknownKey
+from .usage import served_response, served_usage, usage_headers
 
 CATEGORY_HEADER = "x-posteriorcache-category"
 DEADLINE_HEADER = "x-posteriorcache-deadline-ms"
@@ -210,6 +211,7 @@ def create_app(
     batch_concurrency: int = 16,
     batch_state_dir: str | None = None,
     embeddings: EmbeddingService | None = None,
+    honest_usage: bool = True,
 ) -> FastAPI:
     """Build the gateway. ``dollars_per_mtok`` prices backend tokens so the
     gateway can report the dollars its caches saved. ``scheduler`` bounds
@@ -239,7 +241,13 @@ cache is persisted with it unless the snapshotter already names one.
 
     ``/v1/embeddings`` is served when the backend has ``embed()``: each input
     is cached on its own (:mod:`.embeddings`), so only inputs nobody has
-    embedded yet go upstream. Pass ``embeddings`` to size the cache."""
+    embedded yet go upstream. Pass ``embeddings`` to size the cache.
+
+    ``honest_usage`` rewrites the ``usage`` of answers served without a backend
+    call (hit, semantic, coalesced): the prompt is reported as cached tokens and
+    a ``posteriorcache`` extension gives billed vs saved tokens (:mod:`.usage`),
+    with ``X-PosteriorCache-Billed-Tokens``/``-Saved-Tokens`` headers on JSON
+    replies. ``False`` replays the original usage untouched."""
     if cache_scope not in ("shared", "tenant"):
         raise ValueError(f"cache_scope must be 'shared' or 'tenant', not {cache_scope!r}")
     cache = cache if cache is not None else ResponseCache()
@@ -262,6 +270,7 @@ cache is persisted with it unless the snapshotter already names one.
 
     app = FastAPI(title="PosteriorCache gateway", lifespan=lifespan)
     metrics = GatewayMetrics(dollars_per_mtok)
+    rate = dollars_per_mtok
     inflight: dict[str, asyncio.Future[ChatResponse]] = {}
     stream_inflight: dict[str, StreamFanout] = {}
     app.state.cache, app.state.metrics, app.state.backend = cache, metrics, backend
@@ -393,6 +402,8 @@ cache is persisted with it unless the snapshotter already names one.
                             time.perf_counter() - start
                         )
                     acc.add(chunk)
+                    if honest_usage and chunk.get("usage") is not None:
+                        chunk = {**chunk, "usage": served_usage(chunk["usage"], outcome, rate)}
                     yield sse(chunk)
                 yield DONE
             except BaseException:  # client went away or upstream failed
@@ -517,7 +528,11 @@ cache is persisted with it unless the snapshotter already names one.
         charge(request, outcome, response.get("usage"))
         if outcome in ("hit", "semantic", "coalesced"):
             metrics.saved_tokens += response.get("usage", {}).get("total_tokens", 0)
-        return JSONResponse(response, headers=reply_headers(outcome, age))
+        headers = reply_headers(outcome, age)
+        if honest_usage and response.get("usage") is not None:
+            headers |= usage_headers(response["usage"], outcome)
+            response = served_response(response, outcome, rate)
+        return JSONResponse(response, headers=headers)
 
     @app.middleware("http")
     async def time_requests(request: Request, call_next):

@@ -20,7 +20,8 @@ def test_miss_then_hit():
     r2 = client.post("/v1/chat/completions", json=body())
     assert r1.headers["x-posteriorcache"] == "miss"
     assert r2.headers["x-posteriorcache"] == "hit"
-    assert r1.json() == r2.json()
+    assert r1.json()["choices"] == r2.json()["choices"]
+    assert r1.json()["id"] == r2.json()["id"]
     assert backend.calls == 1
 
 
@@ -116,7 +117,7 @@ def test_semantic_cache_serves_rewordings():
     r2 = client.post("/v1/chat/completions", json=body("how do i reset my password"))
     r3 = client.post("/v1/chat/completions", json=body("What is the capital of France?"))
     assert [r.headers["x-posteriorcache"] for r in (r1, r2, r3)] == ["miss", "semantic", "miss"]
-    assert r2.json() == r1.json()
+    assert r2.json()["choices"] == r1.json()["choices"]
     assert backend.calls == 2
 
 

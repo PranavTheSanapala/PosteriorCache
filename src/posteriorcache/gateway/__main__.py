@@ -266,6 +266,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="backend price in $ per 1M tokens, to report dollars saved",
     )
     p.add_argument(
+        "--raw-usage",
+        action="store_true",
+        help="replay cached answers' original usage instead of reporting the prompt "
+        "as cached tokens and billed/saved tokens per request",
+    )
+    p.add_argument(
         "--max-concurrency",
         type=int,
         default=None,
@@ -469,6 +475,7 @@ def build_app(args: argparse.Namespace):
             else None
         ),
         snapshot=snapshot,
+        honest_usage=not args.raw_usage,
     )
 
 
