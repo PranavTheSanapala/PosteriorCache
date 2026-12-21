@@ -75,7 +75,10 @@ def test_streamed_answers_are_booked_with_their_model():
     client = make(ledger)
     with client.stream("POST", "/v1/chat/completions", json={**body(model="big"), "stream": True},
                        headers=auth("sk-a")) as r:
-        assert any(ln.startswith("data: {") for ln in r.iter_lines())
+        # Read to the end: the answer is booked once the stream completes, and
+        # leaving the block early (any() stops at the first line) closes it.
+        lines = list(r.iter_lines())
+    assert any(ln.startswith("data: {") for ln in lines) and "data: [DONE]" in lines
     (row,) = client.get("/v1/usage", headers=auth("sk-a")).json()["data"]
     assert row["model"] == "big" and row["billed_input_tokens"] > 0
 
