@@ -45,18 +45,216 @@ def response_text(response: ChatResponse) -> str:
         return ""
 
 
-def text_equivalent(min_jaccard: float = 0.8) -> Judge:
-    """Default judge: two answers agree when their word sets overlap by at
-    least ``min_jaccard``. Swap in an embedding or LLM judge for prose."""
+_NUMBER = re.compile(r"(?<![\w.])-?\d+(?:[.,]\d+)*(?:\.\d+)?")
+
+
+def numbers_in(text: str) -> set[str]:
+    """Numbers in ``text``, normalised ("1,000.50" and "1000.5" match)."""
+    out = set()
+    for raw in _NUMBER.findall(text):
+        try:
+            value = float(raw.replace(",", ""))
+        except ValueError:
+            continue
+        out.add(f"{value:.6g}")
+    return out
+
+
+def numbers_agree(a: str, b: str) -> bool:
+    """True when the numbers of one answer are a subset of the other's.
+
+    Answers often restate the question's numbers ("5 km is 3.11 miles" vs
+    "That's 3.11 miles"), so a subset is enough; two different results
+    ("3.11 miles" vs "9.32 miles") are not."""
+    na, nb = numbers_in(a), numbers_in(b)
+    return na <= nb or nb <= na
+
+
+def text_equivalent(min_jaccard: float = 0.8, numbers: bool = False) -> Judge:
+    """Word-set judge: two answers agree when their word sets overlap by at
+    least ``min_jaccard`` (and, with ``numbers``, their numbers agree).
+
+    Fine when the backend answers deterministically; with sampling,
+    rewordings of one answer fall under the cut-off, so see
+    :class:`IdfJudge` for prose."""
 
     def judge(a: ChatResponse, b: ChatResponse) -> bool:
-        wa = set(_WORD.findall(response_text(a).lower()))
-        wb = set(_WORD.findall(response_text(b).lower()))
+        ta, tb = response_text(a), response_text(b)
+        if numbers and not numbers_agree(ta, tb):
+            return False
+        wa = set(_WORD.findall(ta.lower()))
+        wb = set(_WORD.findall(tb.lower()))
         if not wa and not wb:
             return True
         return len(wa & wb) / len(wa | wb) >= min_jaccard
 
+    judge.name = "jaccard"  # type: ignore[attr-defined]
     return judge
+
+
+def embedding_equivalent(
+    embed: Callable[[str], dict[int, float]] | None = None,
+    min_cosine: float = 0.8,
+    numbers: bool = True,
+) -> Judge:
+    """Two answers agree when their embeddings have cosine >= ``min_cosine``
+    and their numbers agree. ``embed`` is any text -> sparse unit vector
+    function (the semantic cache's embedder protocol); the default is the
+    dependency-free character n-gram embedder."""
+    from .semantic import NgramEmbedder, cosine
+
+    embed = embed or NgramEmbedder()
+
+    def judge(a: ChatResponse, b: ChatResponse) -> bool:
+        ta, tb = response_text(a), response_text(b)
+        if numbers and not numbers_agree(ta, tb):
+            return False
+        if not ta.strip() and not tb.strip():
+            return True
+        return cosine(embed(ta), embed(tb)) >= min_cosine
+
+    judge.name = "embedding"  # type: ignore[attr-defined]
+    return judge
+
+
+class IdfJudge:
+    """Judge answers by the words that carry their meaning.
+
+    Answers to related prompts share boilerplate ("Open Settings, then ...")
+    and differ in a few words ("password" vs "email"), so plain word or
+    n-gram overlap calls different answers equivalent and rewordings of one
+    answer different. ``IdfJudge`` learns document frequencies online from
+    every distinct answer it sees and compares TF-IDF vectors: boilerplate
+    shared by most answers weighs little, distinctive words weigh a lot.
+    Numbers must also agree (``numbers``). Until ``min_docs`` answers have
+    been seen it falls back to exact text equality, so early labels are
+    conservative rather than wrong. ``max_docs`` bounds the dedup set.
+    """
+
+    name = "idf"
+
+    def __init__(
+        self,
+        min_cosine: float = 0.6,
+        numbers: bool = True,
+        min_docs: int = 20,
+        max_docs: int = 100_000,
+    ):
+        if not 0 < min_cosine <= 1:
+            raise ValueError("min_cosine must be in (0, 1]")
+        self.min_cosine = min_cosine
+        self.numbers = numbers
+        self.min_docs = min_docs
+        self.max_docs = max_docs
+        self.df: dict[str, int] = {}
+        self.docs = 0
+        self._seen: dict[int, None] = {}
+
+    def _words(self, text: str) -> set[str]:
+        return set(_WORD.findall(text.lower()))
+
+    def learn(self, text: str) -> None:
+        key = hash(text)
+        if key in self._seen:
+            return
+        self._seen[key] = None
+        if len(self._seen) > self.max_docs:
+            self._seen.pop(next(iter(self._seen)))
+        self.docs += 1
+        for w in self._words(text):
+            self.df[w] = self.df.get(w, 0) + 1
+
+    def idf(self, word: str) -> float:
+        return math.log((1 + self.docs) / (1 + self.df.get(word, 0))) + 1.0
+
+    def similarity(self, a: str, b: str) -> float:
+        wa, wb = self._words(a), self._words(b)
+        if not wa and not wb:
+            return 1.0
+        weight = {w: self.idf(w) ** 2 for w in wa | wb}
+        dot = math.fsum(weight[w] for w in wa & wb)
+        na = math.sqrt(math.fsum(weight[w] for w in wa))
+        nb = math.sqrt(math.fsum(weight[w] for w in wb))
+        return dot / (na * nb) if na and nb else 0.0
+
+    def __call__(self, a: ChatResponse, b: ChatResponse) -> bool:
+        ta, tb = response_text(a), response_text(b)
+        self.learn(ta)
+        self.learn(tb)
+        if self.numbers and not numbers_agree(ta, tb):
+            return False
+        if self.docs < self.min_docs:
+            return ta.strip() == tb.strip()
+        return self.similarity(ta, tb) >= self.min_cosine
+
+
+_STOPWORD_TEXT = (
+    "a an the i im me my mine you your we our it its this that these those to of in on"
+    " for and or but is are was be been do does did how can could would should what whats"
+    " which way want need please hi hello hey thanks thank with into from by at as"
+    " about many much some any so just get"
+)
+_STOPWORDS = frozenset(_STOPWORD_TEXT.split())
+
+
+class AnchoredJudge:
+    """Judge with the prompts: do the answers treat what differs between
+    the two prompts the same way?
+
+    The words that tell the cached prompt from the new one (their symmetric
+    difference, minus stopwords) are the anchors. "reset my password" vs
+    "change my password" has anchors {reset, change}; a cached answer that
+    says "reset" and a fresh one that says "change" disagree. A rewording
+    ("how can I reset my password please") has no anchor that either answer
+    mentions, so any rewording of the fresh answer agrees: sampling noise is
+    not a wrong hit. Numbers must also agree (see :func:`numbers_agree`).
+
+    The verifier passes the prompts when the judge has ``uses_prompts``.
+    Called without them, it falls back to ``fallback`` (word-set Jaccard by
+    default). This is the verifier's default judge.
+    """
+
+    name = "anchored"
+    uses_prompts = True
+
+    def __init__(self, fallback: Judge | None = None, stopwords: frozenset[str] = _STOPWORDS):
+        self.fallback = fallback or text_equivalent()
+        self.stopwords = stopwords
+
+    def anchors(self, prompt_a: str, prompt_b: str) -> set[str]:
+        wa = set(_WORD.findall(prompt_a.lower()))
+        wb = set(_WORD.findall(prompt_b.lower()))
+        return {w for w in wa ^ wb if w not in self.stopwords}
+
+    def __call__(
+        self, a: ChatResponse, b: ChatResponse, prompts: tuple[str, str] | None = None
+    ) -> bool:
+        if prompts is None:
+            return self.fallback(a, b)
+        ta, tb = response_text(a), response_text(b)
+        if not numbers_agree(ta, tb):
+            return False
+        words_a = set(_WORD.findall(ta.lower()))
+        words_b = set(_WORD.findall(tb.lower()))
+        return all((w in words_a) == (w in words_b) for w in self.anchors(*prompts))
+
+
+JUDGES = ("jaccard", "embedding", "idf", "anchored")
+
+
+def make_judge(name: str, min_sim: float | None = None) -> Judge:
+    """Build a judge by name (see ``JUDGES``); ``min_sim`` overrides its
+    cut-off (Jaccard, cosine or TF-IDF cosine; for "anchored", the cut-off
+    of its Jaccard fallback)."""
+    if name == "jaccard":
+        return text_equivalent(min_sim if min_sim is not None else 0.8)
+    if name == "embedding":
+        return embedding_equivalent(min_cosine=min_sim if min_sim is not None else 0.8)
+    if name == "idf":
+        return IdfJudge(min_cosine=min_sim if min_sim is not None else 0.6)
+    if name == "anchored":
+        return AnchoredJudge(text_equivalent(min_sim if min_sim is not None else 0.8))
+    raise ValueError(f"unknown judge {name!r}; choose from {', '.join(JUDGES)}")
 
 
 @dataclass
@@ -106,7 +304,7 @@ class VerifiedThreshold:
         self.prior = prior
         self.min_bin_labels = min_bin_labels
         self.bin_slack = bin_slack
-        self.judge = judge or text_equivalent()
+        self.judge = judge or AnchoredJudge()
         self.rng = rng or random.Random(0)
         self.bins: dict[tuple[str, int], BinStats] = {}
         self.decisions = {"serve": 0, "verify": 0, "audit": 0}
@@ -146,9 +344,20 @@ class VerifiedThreshold:
         self.decisions[decision] += 1
         return decision
 
-    def observe(self, category: str, sim: float, cached: ChatResponse, fresh: ChatResponse) -> bool:
-        """Label a candidate with the backend's fresh answer."""
-        ok = self.judge(cached, fresh)
+    def observe(
+        self,
+        category: str,
+        sim: float,
+        cached: ChatResponse,
+        fresh: ChatResponse,
+        prompts: tuple[str, str] | None = None,
+    ) -> bool:
+        """Label a candidate with the backend's fresh answer. ``prompts`` is
+        (cached prompt, new prompt), passed to judges with ``uses_prompts``."""
+        if prompts is not None and getattr(self.judge, "uses_prompts", False):
+            ok = self.judge(cached, fresh, prompts)  # type: ignore[call-arg]
+        else:
+            ok = self.judge(cached, fresh)
         stats = self.bins.setdefault((category, self.bin_of(sim)), BinStats())
         if ok:
             stats.correct += 1
@@ -206,6 +415,7 @@ class VerifiedThreshold:
     def stats(self) -> dict:
         return {
             "max_error": self.max_error,
+            "judge": getattr(self.judge, "name", type(self.judge).__name__),
             "decisions": dict(self.decisions),
             "labels": dict(self.labels),
             "thresholds": self.thresholds(),

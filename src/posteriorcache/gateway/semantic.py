@@ -101,7 +101,7 @@ class SemanticCache:
         self.max_pending = max_pending
         # request (scoped context, message) -> (category, sim, cached answer)
         # waiting for the backend's answer to label the candidate
-        self._pending: OrderedDict[tuple[str, str], tuple[str, float, ChatResponse]] = OrderedDict()
+        self._pending: OrderedDict[tuple[str, str], tuple[str, float, ChatResponse, str]] = OrderedDict()
         self.max_entries = max_entries
         self.embed = embedder or NgramEmbedder()
         # (context key, message) -> (vector, response), in LRU order
@@ -139,7 +139,7 @@ class SemanticCache:
         cached = self._entries[best][1]
         if self.verifier is not None and self.verifier.decide(category, best_sim) != "serve":
             # treat as a miss; put() labels the candidate with the fresh answer
-            self._pending[parts] = (category, best_sim, cached)
+            self._pending[parts] = (category, best_sim, cached, best[1])
             self._pending.move_to_end(parts)
             while len(self._pending) > self.max_pending:
                 self._pending.popitem(last=False)
@@ -163,8 +163,8 @@ class SemanticCache:
             return
         waiting = self._pending.pop(parts, None)
         if waiting is not None and self.verifier is not None:
-            category, sim, cached = waiting
-            self.verifier.observe(category, sim, cached, response)
+            category, sim, cached, cached_prompt = waiting
+            self.verifier.observe(category, sim, cached, response, prompts=(cached_prompt, parts[1]))
         self._entries[parts] = (self.embed(parts[1]), response)
         self._entries.move_to_end(parts)
         self._by_context.setdefault(parts[0], set()).add(parts)
