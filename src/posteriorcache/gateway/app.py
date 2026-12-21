@@ -90,6 +90,7 @@ from .streaming import (
     response_to_chunks,
     sse,
 )
+from .ledger import SpendCapExceeded, SpendLedger
 from .tenants import RateLimited, TenantLimiter, UnknownKey
 from .usage import served_response, served_usage, usage_headers
 
@@ -212,6 +213,8 @@ def create_app(
     batch_state_dir: str | None = None,
     embeddings: EmbeddingService | None = None,
     honest_usage: bool = True,
+    ledger: SpendLedger | None = None,
+    ledger_admins: Sequence[str] = (),
 ) -> FastAPI:
     """Build the gateway. ``dollars_per_mtok`` prices backend tokens so the
     gateway can report the dollars its caches saved. ``scheduler`` bounds
@@ -247,7 +250,14 @@ cache is persisted with it unless the snapshotter already names one.
     call (hit, semantic, coalesced): the prompt is reported as cached tokens and
     a ``posteriorcache`` extension gives billed vs saved tokens (:mod:`.usage`),
     with ``X-PosteriorCache-Billed-Tokens``/``-Saved-Tokens`` headers on JSON
-    replies. ``False`` replays the original usage untouched."""
+    replies. ``False`` replays the original usage untouched.
+
+    ``ledger`` books every answer's billed and saved dollars per tenant, model
+    and hour (:mod:`.ledger`), serves them at ``GET /v1/usage`` and enforces
+    the ledger's per-tenant dollar caps on backend-bound requests (429
+    ``spend_cap``). A tenant's key sees only its own spend; tenants named in
+    ``ledger_admins`` may read everyone's. A ledger with a path is loaded at
+    startup and saved on shutdown."""
     if cache_scope not in ("shared", "tenant"):
         raise ValueError(f"cache_scope must be 'shared' or 'tenant', not {cache_scope!r}")
     cache = cache if cache is not None else ResponseCache()
@@ -260,6 +270,8 @@ cache is persisted with it unless the snapshotter already names one.
             await snapshot.start()
         if batches is not None:
             await batches.resume()
+        if ledger is not None and ledger.path:
+            ledger.load()
         try:
             yield
         finally:
@@ -267,6 +279,8 @@ cache is persisted with it unless the snapshotter already names one.
                 await batches.aclose()
             if snapshot is not None:
                 await snapshot.stop()
+            if ledger is not None and ledger.path:
+                ledger.save()
 
     app = FastAPI(title="PosteriorCache gateway", lifespan=lifespan)
     metrics = GatewayMetrics(dollars_per_mtok)
@@ -275,7 +289,7 @@ cache is persisted with it unless the snapshotter already names one.
     stream_inflight: dict[str, StreamFanout] = {}
     app.state.cache, app.state.metrics, app.state.backend = cache, metrics, backend
     app.state.semantic, app.state.scheduler = semantic, scheduler
-    app.state.tenants = tenants
+    app.state.tenants, app.state.ledger = tenants, ledger
     batches: BatchStore | None = None
     if batch_api:
 
@@ -335,14 +349,20 @@ cache is persisted with it unless the snapshotter already names one.
             headers["Age"] = str(int(age))
         return headers
 
-    def charge(request: Request | None, outcome: str, usage: dict | None) -> None:
-        if tenants is not None and request is not None:
+    def charge(request: Request | None, outcome: str, usage: dict | None, model: str | None = None) -> None:
+        if request is None:
+            return
+        if tenants is not None:
             tenants.record(request.state.tenant, outcome, (usage or {}).get("total_tokens", 0))
+        if ledger is not None:
+            ledger.record(owner_of(request), model, outcome, usage)
 
     def check_budget(request: Request) -> None:
         """Backend-bound requests need budget left; cache answers never do."""
         if tenants is not None:
             tenants.check_budget(request.state.tenant)
+        if ledger is not None:
+            ledger.check_cap(owner_of(request))
 
     def priority_of(request: Request) -> str:
         return getattr(request.state, "priority", "interactive")
@@ -395,8 +415,10 @@ cache is persisted with it unless the snapshotter already names one.
 
         async def events():
             acc = StreamAccumulator()
+            model = None
             try:
                 async for chunk in source:
+                    model = chunk.get("model") or model
                     if not acc.chunks:
                         metrics.ttft.setdefault(outcome, LatencyHistogram()).observe(
                             time.perf_counter() - start
@@ -418,7 +440,7 @@ cache is persisted with it unless the snapshotter already names one.
                 on_complete(acc.response())
             if outcome in ("hit", "semantic", "coalesced"):
                 metrics.saved_tokens += (acc.usage or {}).get("total_tokens", 0)
-            charge(request, outcome, acc.usage)
+            charge(request, outcome, acc.usage, model)
 
         return StreamingResponse(
             events(),
@@ -503,6 +525,24 @@ cache is persisted with it unless the snapshotter already names one.
         error = {"message": str(exc), "type": "invalid_request_error", "code": "invalid_priority"}
         return JSONResponse({"error": error}, status_code=400)
 
+    @app.exception_handler(SpendCapExceeded)
+    async def over_cap(request: Request, exc: SpendCapExceeded) -> JSONResponse:
+        metrics.by_outcome["throttled"] += 1
+        error = {
+            "message": f"spend cap reached for tenant {exc.tenant}: "
+            f"${exc.spent:.4f} of ${exc.cap:.4f} this window",
+            "type": "rate_limit_exceeded",
+            "code": "spend_cap",
+        }
+        return JSONResponse(
+            {"error": error},
+            status_code=429,
+            headers={
+                "X-PosteriorCache": "throttled",
+                "Retry-After": str(max(1, math.ceil(exc.retry_after))),
+            },
+        )
+
     @app.exception_handler(UnknownKey)
     async def unauthorized(request: Request, exc: UnknownKey) -> JSONResponse:
         error = {"message": str(exc), "type": "invalid_request_error", "code": "invalid_api_key"}
@@ -525,7 +565,7 @@ cache is persisted with it unless the snapshotter already names one.
         response: ChatResponse, outcome: str, request: Request | None = None, age: float | None = None
     ) -> JSONResponse:
         metrics.by_outcome[outcome] += 1
-        charge(request, outcome, response.get("usage"))
+        charge(request, outcome, response.get("usage"), response.get("model"))
         if outcome in ("hit", "semantic", "coalesced"):
             metrics.saved_tokens += response.get("usage", {}).get("total_tokens", 0)
         headers = reply_headers(outcome, age)
@@ -770,6 +810,9 @@ cache is persisted with it unless the snapshotter already names one.
         label = out.label if use_cache else "bypass"
         if tenants is not None:
             tenants.record(request.state.tenant, label, out.upstream_tokens)
+        if ledger is not None:
+            usage = {"prompt_tokens": out.upstream_tokens, "total_tokens": out.upstream_tokens}
+            ledger.record(owner_of(request), body.get("model"), label, usage)
         headers = reply_headers(label, None)
         headers["X-PosteriorCache-Inputs-Cached"] = f"{out.inputs - out.upstream}/{out.inputs}"
         return JSONResponse(resp, headers=headers)
@@ -801,7 +844,11 @@ cache is persisted with it unless the snapshotter already names one.
             batches=batches,
             embeddings=embeddings,
             semantic=semantic,
+            ledger=ledger,
         )
+
+    if ledger is not None:
+        register_usage_route(app, ledger, tenants, ledger_admins)
 
     async def served_models() -> list[str]:
         if models is not None:
@@ -861,6 +908,11 @@ cache is persisted with it unless the snapshotter already names one.
             out["embeddings"] = embeddings.stats()
         if semantic is not None:
             out["semantic"] = semantic.stats()
+        if ledger is not None:
+            out["ledger"] = {
+                t: {**ledger.query(tenant=t, group_by=())["totals"], "budget": ledger.budget(t)}
+                for t in ledger.tenants()
+            } | {"refused": ledger.refused}
         return out
 
     return app
@@ -877,6 +929,7 @@ def render_prometheus(
     batches: BatchStore | None = None,
     embeddings: EmbeddingService | None = None,
     semantic: SemanticCache | None = None,
+    ledger: SpendLedger | None = None,
 ) -> str:
     """Metrics in the Prometheus text exposition format."""
     lines = [
@@ -1036,6 +1089,22 @@ def render_prometheus(
                 f'posteriorcache_tenant_tokens_total{{tenant="{t}",source="backend"}} {r["backend_tokens"]}',
                 f'posteriorcache_tenant_tokens_total{{tenant="{t}",source="cache"}} {r["saved_tokens"]}',
             ]
+    if ledger is not None:
+        lines += [
+            "# HELP posteriorcache_tenant_dollars_total Dollars per tenant: billed by the backend or saved by caches.",
+            "# TYPE posteriorcache_tenant_dollars_total counter",
+        ]
+        for t in ledger.tenants():
+            tot = ledger.query(tenant=t, group_by=())["totals"]
+            lines += [
+                f'posteriorcache_tenant_dollars_total{{tenant="{t}",kind="billed"}} {tot["billed_dollars"]}',
+                f'posteriorcache_tenant_dollars_total{{tenant="{t}",kind="saved"}} {tot["saved_dollars"]}',
+            ]
+        lines += [
+            "# HELP posteriorcache_spend_cap_refused_total Backend-bound requests refused by a dollar cap.",
+            "# TYPE posteriorcache_spend_cap_refused_total counter",
+            f"posteriorcache_spend_cap_refused_total {ledger.refused}",
+        ]
     lines += [
         "# HELP posteriorcache_streams_total Streaming (SSE) responses, and those cut short.",
         "# TYPE posteriorcache_streams_total counter",
@@ -1164,6 +1233,40 @@ def _histogram(name: str, help_text: str, by_outcome: dict[str, LatencyHistogram
             f'{name}_count{{outcome="{outcome}"}} {h.total}',
         ]
     return lines
+
+
+def register_usage_route(
+    app: FastAPI, ledger: SpendLedger, tenants: TenantLimiter | None, admins: Sequence[str] = ()
+) -> None:
+    """``GET /v1/usage``: the caller's spend from the ledger. Query
+    parameters: ``start``/``end`` (unix seconds), ``group_by`` (comma list of
+    tenant, model, bucket; default ``model``) and, for admins or a gateway
+    without tenants, ``tenant`` (omit it to see every tenant)."""
+
+    def bad(message: str, status: int = 400) -> JSONResponse:
+        error = {"message": message, "type": "invalid_request_error", "code": "invalid_usage_query"}
+        return JSONResponse({"error": error}, status_code=status)
+
+    @app.get("/v1/usage", response_model=None)
+    async def usage(request: Request) -> JSONResponse:
+        q = request.query_params
+        caller = tenants.identify(request.headers) if tenants is not None else None
+        tenant = q.get("tenant")
+        if caller is not None and caller not in admins:
+            if tenant not in (None, caller):
+                return bad("a tenant key may only read its own usage", 403)
+            tenant = caller
+        try:
+            start = float(q["start"]) if "start" in q else None
+            end = float(q["end"]) if "end" in q else None
+            group = [g.strip() for g in q.get("group_by", "model").split(",") if g.strip()]
+            report = ledger.query(tenant=tenant, start=start, end=end, group_by=group)
+        except ValueError as exc:
+            return bad(str(exc))
+        out: dict[str, Any] = {"object": "list", "tenant": tenant, **report}
+        if tenant is not None:
+            out["budget"] = ledger.budget(tenant)
+        return JSONResponse(out)
 
 
 def register_batch_routes(app: FastAPI, store: BatchStore, tenants: TenantLimiter | None) -> None:

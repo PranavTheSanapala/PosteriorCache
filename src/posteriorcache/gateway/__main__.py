@@ -17,6 +17,7 @@ from .scheduler import DeadlineScheduler
 from .semantic import SemanticCache
 from .verified import VerifiedThreshold
 from .snapshot import CacheSnapshotter
+from .ledger import SpendLedger
 from .tenants import TenantLimiter
 
 
@@ -321,6 +322,42 @@ def build_parser() -> argparse.ArgumentParser:
         "(config file: an [gateway.api_keys] table)",
     )
     p.add_argument(
+        "--usage-ledger",
+        nargs="?",
+        const="",
+        default=None,
+        metavar="PATH",
+        help="keep a per-tenant spend ledger served at GET /v1/usage; with PATH it is "
+        "loaded at startup and saved on shutdown (also on with --model-prices or "
+        "--tenant-daily-dollars)",
+    )
+    p.add_argument(
+        "--model-prices",
+        type=_model_prices,
+        default=None,
+        help="per-model $ per 1M tokens as model=input/output, comma list, matched by "
+        "longest prefix (e.g. gpt-4o=2.5/10,gpt-4o-mini=0.15/0.6); other models use "
+        "--price-per-mtok (config file: a [gateway.model_prices] table)",
+    )
+    p.add_argument(
+        "--tenant-daily-dollars",
+        type=float,
+        default=None,
+        help="per-tenant cap on backend spend per UTC day; over it, backend-bound "
+        "requests get 429 spend_cap until midnight (cache answers stay free)",
+    )
+    p.add_argument(
+        "--ledger-admins",
+        default="",
+        help="comma list of tenants whose keys may read every tenant's /v1/usage",
+    )
+    p.add_argument(
+        "--tenant-caps",
+        type=dict,
+        default=None,
+        help=argparse.SUPPRESS,  # config file only: {tenant = daily dollars}
+    )
+    p.add_argument(
         "--tenant-limits",
         type=dict,
         default=None,
@@ -334,6 +371,20 @@ def _api_keys(value: str | dict) -> dict:
         return value
     pairs = (item.split("=", 1) for item in value.split(",") if item.strip())
     return {key.strip(): tenant.strip() for key, tenant in pairs}
+
+
+def _model_prices(value: str | dict) -> dict[str, tuple[float, float]]:
+    """``model=in/out,...`` (or a config table of ``model = [in, out]``)."""
+    if isinstance(value, dict):
+        return {m: (float(p[0]), float(p[1])) for m, p in value.items()}
+    out = {}
+    for item in value.split(","):
+        if not item.strip():
+            continue
+        model, _, price = item.partition("=")
+        pin, _, pout = price.partition("/")
+        out[model.strip()] = (float(pin), float(pout or pin))
+    return out
 
 
 def _floats(value, n: int, flag: str) -> list[float] | None:
@@ -456,6 +507,18 @@ def build_app(args: argparse.Namespace):
     )
     if snapshot is not None and semantic is not None:
         snapshot.attach_semantic(semantic, verifier_weight=args.semantic_restore_weight)
+    ledger_flags = (args.usage_ledger, args.model_prices, args.tenant_daily_dollars, args.tenant_caps)
+    ledger = (
+        SpendLedger(
+            prices=_model_prices(args.model_prices) if args.model_prices else None,
+            default_price=(args.price_per_mtok, args.price_per_mtok),
+            caps=args.tenant_caps,
+            default_cap=args.tenant_daily_dollars,
+            path=args.usage_ledger or None,
+        )
+        if any(f is not None for f in ledger_flags)
+        else None
+    )
     return create_app(
         backend,
         cache,
@@ -476,6 +539,8 @@ def build_app(args: argparse.Namespace):
         ),
         snapshot=snapshot,
         honest_usage=not args.raw_usage,
+        ledger=ledger,
+        ledger_admins=[t.strip() for t in args.ledger_admins.split(",") if t.strip()],
     )
 
 
