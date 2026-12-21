@@ -110,3 +110,44 @@ these streams:
 A stream that ends because the *upstream* failed is not billed to the tenant.
 `/stats` reports `aborted_streams_billed` and `aborted_billed_tokens`, and
 `/metrics` adds `posteriorcache_aborted_stream_billed_tokens_total`.
+
+## Quoting a request before sending it
+
+Anthropic clients get a cache preview from `count_tokens`; OpenAI clients get
+one, with dollars, from `POST /v1/chat/completions/quote`. It takes the same
+body as `/v1/chat/completions` and the same headers (API key, `Cache-Control`,
+category), and it is read-only: nothing is booked, admitted, counted against a
+rate limit or treated as reuse evidence by the cache.
+
+```bash
+curl -s localhost:8000/v1/chat/completions/quote -H "Authorization: Bearer sk-a" \
+  -d '{"model": "gpt-4o", "max_tokens": 256, "temperature": 0,
+       "messages": [{"role": "user", "content": "Summarise our refund policy"}]}'
+```
+
+```json
+{"object": "chat.completion.quote", "model": "gpt-4o", "cache": "miss",
+ "prompt_tokens": 12, "max_completion_tokens": 256,
+ "cost": {"billed_dollars": {"min": 0.00003, "max": 0.00259},
+          "saved_dollars": {"min": 0.0, "max": 0.0},
+          "refused": false, "may_exceed_cap": false,
+          "budget": {"spent_dollars": 1.2, "cap_dollars": 50, "remaining_dollars": 48.8, "...": "..."},
+          "...": "..."}}
+```
+
+- `cache` is `hit` (exact cache, with `Age`), `coalesced` (an identical call is
+  in flight and the request would join it), `miss` or `bypass` (uncacheable,
+  e.g. `temperature > 0`, or `Cache-Control: no-cache`). It is also sent as
+  `X-PosteriorCache-Preview`. Semantic matches are not previewed: deciding one
+  feeds the verifier, so a quote can only under-promise.
+- `cost` needs `--usage-ledger`. Input is priced exactly, output at the
+  `max_completion_tokens`/`max_tokens` bound (`max` is `null` without one).
+  Free answers bill `0` and show the list price as `saved_dollars`.
+- `refused` is what the next call would get: `true` once the tenant's spend
+  has reached its cap and the request needs the backend. Caps are soft, so
+  `may_exceed_cap` warns when the call could finish past the cap.
+
+A budget-aware client can quote first and send only `hit`/`coalesced`
+requests once `remaining_dollars` runs low, or route expensive misses to a
+cheaper model. `/stats` reports `quote_previews` and `/metrics` adds
+`posteriorcache_quotes_total{preview}`.

@@ -89,6 +89,7 @@ See [docs/research-notes.md](docs/research-notes.md) for the ideas behind these.
 - [x] Per-tenant spend ledger (`GET /v1/usage`, per-model prices, billed vs saved dollars) and daily dollar caps (`--tenant-daily-dollars`, 429 `spend_cap`, cache hits stay free) ([docs](docs/usage-accounting.md#spend-ledger-and-daily-dollar-caps))
 - [x] Bill streams the client abandons mid-response (partial usage for uncacheable streams, full usage when a shared cacheable miss finishes), closing a spend-cap loophole ([docs](docs/usage-accounting.md#streams-the-client-abandons))
 - [x] Orphaned streamed misses: `--orphan-policy finish|cancel|posterior` stops decoding for clients that all left (-18% upstream work), and the posterior keeps the abandoned answers likely to repeat ([results](docs/results/orphan-streams.md))
+- [x] OpenAI-side cost preview: `POST /v1/chat/completions/quote` returns prompt tokens, hit/coalesced/miss and the billed dollar range against the tenant's cap, read-only ([docs](docs/usage-accounting.md#quoting-a-request-before-sending-it))
 - [x] Quickstart: `posteriorcache-demo` guided workload and a docker-compose stack with Prometheus ([guide](docs/quickstart.md))
 
 ## Phase 5 (week 4): Real-world grounding and release
