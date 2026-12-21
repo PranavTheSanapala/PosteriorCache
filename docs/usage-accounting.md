@@ -104,6 +104,7 @@ these streams:
 |---|---|---|
 | uncacheable (`temperature > 0`, `n > 1`) | stops with the client | prompt tokens + completion tokens relayed so far (per-token logprobs when present, else ~4 chars/token); the usage block is marked `"estimated": true` |
 | cacheable miss | keeps running, is cached, and other clients can join it | the full upstream `usage`, once the shared call finishes |
+| cacheable miss, cancelled by `--orphan-policy cancel`/`posterior` once every client left ([results](results/orphan-streams.md)) | stopped, not cached | prompt tokens + completion tokens generated before the cancel, marked `"estimated": true` |
 | hit / semantic / coalesced | none | nothing (these are free anyway) |
 
 A stream that ends because the *upstream* failed is not billed to the tenant.
