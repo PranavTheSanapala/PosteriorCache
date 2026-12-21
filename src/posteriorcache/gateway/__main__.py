@@ -9,6 +9,7 @@ from ..costmodel import CostModel
 from .app import create_app
 from .backends import MockBackend, OpenAICompatibleBackend
 from .cascade import CASCADE_POLICIES, CascadeBackend
+from .drain import serve
 from .embeddings import EmbeddingCache, EmbeddingService
 from .response_cache import ResponseCache
 from .hedging import HedgePolicy
@@ -169,6 +170,20 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument("--host", default="127.0.0.1")
     p.add_argument("--port", type=int, default=8080)
+    p.add_argument(
+        "--drain-delay",
+        type=float,
+        default=0.0,
+        help="on SIGTERM, seconds to keep accepting requests while /readyz answers 503, so "
+        "load balancers move traffic away first (set it above their probe interval)",
+    )
+    p.add_argument(
+        "--drain-timeout",
+        type=int,
+        default=20,
+        help="seconds open requests get to finish at shutdown before they are cut off and "
+        "the cache snapshot is saved (0: wait forever)",
+    )
     p.add_argument("--max-entries", type=int, default=10_000)
     p.add_argument("--ttl", type=float, default=3600.0, help="cache entry lifetime, seconds")
     p.add_argument(
@@ -593,10 +608,14 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 
 def main(argv: list[str] | None = None) -> None:
-    import uvicorn
-
     args = parse_args(argv)
-    uvicorn.run(build_app(args), host=args.host, port=args.port)
+    serve(
+        build_app(args),
+        host=args.host,
+        port=args.port,
+        drain_delay=args.drain_delay,
+        drain_timeout=args.drain_timeout or None,
+    )
 
 
 if __name__ == "__main__":

@@ -76,6 +76,7 @@ from .backends import Backend, ChatResponse, list_models, prompt_tokens
 from .batches import BatchError, BatchStore
 from .cache_control import CacheDirectives, parse_cache_control
 from .cascade import current_category
+from .drain import DrainMiddleware, DrainState
 from .embeddings import BadEmbeddingRequest, EmbeddingService
 from .costroute import current_deadline
 from .lint import lint_request
@@ -305,6 +306,8 @@ cache is persisted with it unless the snapshotter already names one.
                 ledger.save()
 
     app = FastAPI(title="PosteriorCache gateway", lifespan=lifespan)
+    drain = DrainState()
+    app.state.drain = drain
     metrics = GatewayMetrics(dollars_per_mtok)
     rate = dollars_per_mtok
     inflight: dict[str, asyncio.Future[ChatResponse]] = {}
@@ -982,6 +985,7 @@ cache is persisted with it unless the snapshotter already names one.
             embeddings=embeddings,
             semantic=semantic,
             ledger=ledger,
+            drain=drain,
         )
 
     if ledger is not None:
@@ -1024,11 +1028,22 @@ cache is persisted with it unless the snapshotter already names one.
 
     @app.get("/healthz")
     async def healthz() -> dict[str, str]:
+        """Liveness: the process answers. Stays 200 while draining, so an
+        orchestrator does not kill a gateway that is finishing its streams."""
         return {"status": "ok"}
+
+    @app.get("/readyz")
+    async def readyz() -> JSONResponse:
+        """Readiness: 503 once draining, so load balancers stop sending."""
+        if drain.draining:
+            return JSONResponse(
+                {"status": "draining", "in_flight": drain.in_flight}, status_code=503
+            )
+        return JSONResponse({"status": "ready"})
 
     @app.get("/stats")
     async def stats() -> dict[str, Any]:
-        out = {"gateway": metrics.as_dict(), "cache": cache.stats()}
+        out = {"gateway": metrics.as_dict(), "cache": cache.stats(), "drain": drain.stats()}
         if scheduler is not None:
             out["scheduler"] = scheduler.stats()
         if hasattr(backend, "stats"):  # e.g. a ReplicaRouter
@@ -1052,6 +1067,7 @@ cache is persisted with it unless the snapshotter already names one.
             } | {"refused": ledger.refused}
         return out
 
+    app.add_middleware(DrainMiddleware, state=drain)  # added last, so outermost
     return app
 
 
@@ -1067,6 +1083,7 @@ def render_prometheus(
     embeddings: EmbeddingService | None = None,
     semantic: SemanticCache | None = None,
     ledger: SpendLedger | None = None,
+    drain: DrainState | None = None,
 ) -> str:
     """Metrics in the Prometheus text exposition format."""
     lines = [
@@ -1365,6 +1382,15 @@ def render_prometheus(
         "Gateway latency by cache outcome (headers sent, for streams).",
         metrics.latency,
     )
+    if drain is not None:
+        lines += [
+            "# HELP posteriorcache_draining 1 once the gateway is shutting down and wants no new traffic.",
+            "# TYPE posteriorcache_draining gauge",
+            f"posteriorcache_draining {int(drain.draining)}",
+            "# HELP posteriorcache_http_in_flight API requests being answered, open streams included.",
+            "# TYPE posteriorcache_http_in_flight gauge",
+            f"posteriorcache_http_in_flight {drain.in_flight}",
+        ]
     lines += _histogram(
         "posteriorcache_ttft_seconds",
         "Time to first streamed chunk by cache outcome.",
