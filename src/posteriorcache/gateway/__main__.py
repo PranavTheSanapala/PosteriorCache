@@ -15,7 +15,7 @@ from .hedging import HedgePolicy
 from .router import POLICIES, ReplicaRouter
 from .scheduler import DeadlineScheduler
 from .semantic import SemanticCache
-from .verified import VerifiedThreshold
+from .verified import JUDGES, VerifiedThreshold, make_judge
 from .snapshot import CacheSnapshotter
 from .ledger import SpendLedger
 from .tenants import TenantLimiter
@@ -253,6 +253,23 @@ def build_parser() -> argparse.ArgumentParser:
         help="verified semantic cache: share of confident hits spot-checked upstream",
     )
     p.add_argument(
+        "--semantic-judge",
+        choices=JUDGES,
+        default="anchored",
+        help="verified semantic cache: how a cached answer is compared with the backend's "
+        "fresh one. anchored (default) checks the words that tell the two prompts apart and "
+        "the numbers, so sampled rewordings still count as agreeing; jaccard compares word "
+        "sets (fine for temperature 0); embedding/idf compare n-gram / TF-IDF vectors",
+    )
+    p.add_argument(
+        "--semantic-judge-min-sim",
+        type=float,
+        default=None,
+        metavar="S",
+        help="verified semantic cache: the judge's agreement cut-off (jaccard 0.8, embedding "
+        "0.8, idf 0.6; for anchored, its jaccard fallback when no prompts are known)",
+    )
+    p.add_argument(
         "--semantic-restore-weight",
         type=float,
         default=1.0,
@@ -486,6 +503,7 @@ def build_app(args: argparse.Namespace):
                 max_error=args.semantic_max_error,
                 min_sim=args.semantic_min_sim,
                 audit_rate=args.semantic_audit,
+                judge=make_judge(args.semantic_judge, args.semantic_judge_min_sim),
             )
         )
     elif args.semantic_threshold is not None:

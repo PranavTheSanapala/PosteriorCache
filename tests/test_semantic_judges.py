@@ -108,3 +108,21 @@ def test_semantic_cache_passes_prompts_to_the_judge():
     assert cache.get(body("How can I reset my password?")) is None  # not confident yet
     cache.put(body("How can I reset my password?"), answer("Press reset."))
     assert seen == [("How do I reset my password?", "How can I reset my password?")]
+
+
+def test_gateway_cli_judge_flags_and_metrics():
+    from fastapi.testclient import TestClient
+
+    from posteriorcache.gateway.__main__ import build_app, build_parser
+
+    default = build_app(build_parser().parse_args(["--semantic-max-error", "0.02"]))
+    assert isinstance(default.state.semantic.verifier.judge, AnchoredJudge)
+    args = ["--semantic-max-error", "0.02", "--semantic-judge", "idf", "--semantic-judge-min-sim", "0.5"]
+    app = build_app(build_parser().parse_args(args))
+    judge = app.state.semantic.verifier.judge
+    assert isinstance(judge, IdfJudge) and judge.min_cosine == 0.5
+    with TestClient(app) as client:
+        assert client.get("/stats").json()["semantic"]["verifier"]["judge"] == "idf"
+        assert 'posteriorcache_semantic_judge_info{judge="idf"} 1' in client.get("/metrics").text
+    with pytest.raises(SystemExit):
+        build_parser().parse_args(["--semantic-judge", "llm"])

@@ -1325,6 +1325,11 @@ def render_prometheus(
         ]
         lines += [f'posteriorcache_semantic_labels_total{{label="{k}"}} {n}' for k, n in vs["labels"].items()]
         lines += [
+            "# HELP posteriorcache_semantic_judge_info Judge that labels verified semantic candidates.",
+            "# TYPE posteriorcache_semantic_judge_info gauge",
+            f'posteriorcache_semantic_judge_info{{judge="{vs["judge"]}"}} 1',
+        ]
+        lines += [
             "# HELP posteriorcache_semantic_threshold Lowest similarity served per category.",
             "# TYPE posteriorcache_semantic_threshold gauge",
         ]
