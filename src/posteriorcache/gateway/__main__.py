@@ -273,6 +273,20 @@ def build_parser() -> argparse.ArgumentParser:
         "as cached tokens and billed/saved tokens per request",
     )
     p.add_argument(
+        "--orphan-policy",
+        choices=("finish", "cancel", "posterior"),
+        default="finish",
+        help="when every client of a streamed cacheable miss disconnects: finish the "
+        "upstream call to cache it, cancel it, or finish only if the request is "
+        "likely to repeat (posterior)",
+    )
+    p.add_argument(
+        "--orphan-min-reuse",
+        type=float,
+        default=0.5,
+        help="posterior reuse probability needed to finish an orphaned stream",
+    )
+    p.add_argument(
         "--max-concurrency",
         type=int,
         default=None,
@@ -539,6 +553,8 @@ def build_app(args: argparse.Namespace):
         ),
         snapshot=snapshot,
         honest_usage=not args.raw_usage,
+        orphan_policy=args.orphan_policy,
+        orphan_min_reuse=args.orphan_min_reuse,
         ledger=ledger,
         ledger_admins=[t.strip() for t in args.ledger_admins.split(",") if t.strip()],
     )

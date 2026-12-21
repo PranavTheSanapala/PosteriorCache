@@ -197,3 +197,77 @@ def test_abandoned_cacheable_stream_bills_full_usage_when_shared_call_ends():
     assert reply.headers["x-posteriorcache"] == "hit"
     full = reply.json()["usage"]
     assert row["billed_input_tokens"] + row["billed_output_tokens"] == full["total_tokens"]
+
+
+def watched_backend(state):
+    """Mock backend whose streams pause after the first chunk and record
+    whether the upstream call was closed early."""
+    backend = MockBackend(time_scale=0)
+    real = backend.stream
+
+    async def stream(b):
+        state["calls"] += 1
+        try:
+            async for chunk in real(b):
+                yield chunk
+                await asyncio.sleep(0.02)
+        except BaseException:
+            state["closed"] += 1
+            raise
+
+    backend.stream = stream
+    return backend
+
+
+def run_and_leave(app, req, wait=0.5):
+    async def scenario():
+        await asyncio.wait_for(leave_after_first_chunk(app, req), 5)
+        await asyncio.sleep(wait)  # let a finishing upstream call end
+
+    asyncio.run(scenario())
+
+
+def test_cancel_policy_stops_orphaned_stream_and_bills_partial_usage():
+    state = {"calls": 0, "closed": 0}
+    ledger = SpendLedger(prices={"m": (1.0, 1.0)})
+    app = create_app(watched_backend(state), tenants=TenantLimiter(api_keys=KEYS), ledger=ledger,
+                     orphan_policy="cancel")
+    req = {**body("orphan me", max_tokens=200), "stream": True}
+    run_and_leave(app, req, wait=0.05)
+
+    assert state == {"calls": 1, "closed": 1}
+    (row,) = ledger.query("alice")["data"]
+    assert row["outcomes"] == {"miss": 1}
+    assert row["billed_input_tokens"] == prompt_tokens(req)
+    assert row["billed_output_tokens"] < 200  # only what was generated
+    stats = app.state.metrics.as_dict()
+    assert stats["orphaned_streams"] == {"cancelled": 1, "finished": 0}
+    assert len(app.state.cache) == 0  # a truncated answer is never cached
+    metrics = TestClient(app).get("/metrics").text
+    assert 'posteriorcache_orphaned_streams_total{action="cancelled"} 1' in metrics
+
+
+def test_posterior_policy_finishes_orphans_only_for_requests_likely_to_repeat():
+    state = {"calls": 0, "closed": 0}
+    app = create_app(watched_backend(state), orphan_policy="posterior", orphan_min_reuse=0.6)
+    once = {**body("one-off question", max_tokens=10), "stream": True}
+    run_and_leave(app, once, wait=0.05)
+    assert state["closed"] == 1  # unseen: the uninformed prior (0.5) is below 0.6
+
+    popular = {**body("popular question", max_tokens=10), "stream": True}
+    client = TestClient(app)
+    for _ in range(3):  # evidence of reuse, served without caching (no-store)
+        client.post("/v1/chat/completions", json=popular, headers={"Cache-Control": "no-store"})
+    calls = state["calls"]
+    run_and_leave(app, popular)
+    assert state["calls"] == calls + 1 and state["closed"] == 1  # ran on to the end
+    assert app.state.metrics.as_dict()["orphaned_streams"] == {"cancelled": 1, "finished": 1}
+    plain = {k: v for k, v in popular.items() if k != "stream"}
+    assert client.post("/v1/chat/completions", json=plain).headers["x-posteriorcache"] == "hit"
+
+
+def test_cli_orphan_policy_flags():
+    from posteriorcache.gateway.__main__ import build_app, parse_args
+
+    app = build_app(parse_args(["--orphan-policy", "posterior", "--orphan-min-reuse", "0.4"]))
+    assert app.state.metrics.as_dict()["orphaned_streams"] == {"cancelled": 0, "finished": 0}

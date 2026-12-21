@@ -53,6 +53,7 @@ from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
 from typing import Annotated, Any
 
+import anyio
 import httpx
 from fastapi import FastAPI, File, Form, Request, UploadFile
 from fastapi.responses import (
@@ -132,6 +133,8 @@ class GatewayMetrics:
         self.streams_aborted = 0
         self.aborted_streams_billed = 0
         self.aborted_billed_tokens = 0
+        # Shared streamed misses every client left: cancelled or run on to cache.
+        self.orphans = {"cancelled": 0, "finished": 0}
         self.requests = 0
         self.by_outcome = dict.fromkeys(
             ("hit", "semantic", "miss", "coalesced", "bypass", "shed", "upstream_error", "throttled"), 0
@@ -174,6 +177,7 @@ class GatewayMetrics:
             "streams_aborted": self.streams_aborted,
             "aborted_streams_billed": self.aborted_streams_billed,
             "aborted_billed_tokens": self.aborted_billed_tokens,
+            "orphaned_streams": dict(self.orphans),
             "mean_ttft_s": {k: round(h.sum / h.total, 6) for k, h in self.ttft.items() if h.total},
             "mean_latency_s": {
                 k: round(h.sum / h.total, 6) for k, h in self.latency.items() if h.total
@@ -219,6 +223,8 @@ def create_app(
     honest_usage: bool = True,
     ledger: SpendLedger | None = None,
     ledger_admins: Sequence[str] = (),
+    orphan_policy: str = "finish",
+    orphan_min_reuse: float = 0.5,
 ) -> FastAPI:
     """Build the gateway. ``dollars_per_mtok`` prices backend tokens so the
     gateway can report the dollars its caches saved. ``scheduler`` bounds
@@ -261,7 +267,17 @@ cache is persisted with it unless the snapshotter already names one.
     the ledger's per-tenant dollar caps on backend-bound requests (429
     ``spend_cap``). A tenant's key sees only its own spend; tenants named in
     ``ledger_admins`` may read everyone's. A ledger with a path is loaded at
-    startup and saved on shutdown."""
+    startup and saved on shutdown.
+
+    ``orphan_policy`` decides what happens to a streamed cacheable miss when
+    every client listening to it disconnects: ``"finish"`` lets the upstream
+    call run on so its answer is cached, ``"cancel"`` stops it at once, and
+    ``"posterior"`` runs it on only if the cache's posterior probability that
+    the request repeats is at least ``orphan_min_reuse`` (and the client did
+    not say ``no-store``). A cancelled call bills the client that started it
+    for the tokens generated so far."""
+    if orphan_policy not in ("finish", "cancel", "posterior"):
+        raise ValueError("orphan_policy must be 'finish', 'cancel' or 'posterior'")
     if cache_scope not in ("shared", "tenant"):
         raise ValueError(f"cache_scope must be 'shared' or 'tenant', not {cache_scope!r}")
     cache = cache if cache is not None else ResponseCache()
@@ -456,6 +472,10 @@ cache is persisted with it unless the snapshotter already names one.
                     on_abort(acc)
                 raise
             finally:
+                aclose = getattr(source, "aclose", None)
+                if aclose is not None:  # stop the upstream (or leave the fanout) now, not at GC
+                    with anyio.CancelScope(shield=True):
+                        await aclose()
                 if from_backend:
                     metrics.backend_calls += 1
                     metrics.backend_seconds += time.perf_counter() - start
@@ -521,15 +541,26 @@ cache is persisted with it unless the snapshotter already names one.
             if done.error is None and done.accumulator.complete:
                 store(key, body, done.accumulator.response(), category, owner, namespace, cc)
 
-        fanout = StreamFanout(backend.stream(body), on_done=finish)
+        def keep_orphan(_fanout: StreamFanout) -> bool:
+            if orphan_policy == "finish":
+                run_on = True
+            elif orphan_policy == "cancel" or cc.no_store:
+                run_on = False
+            else:
+                run_on = cache.model.probability(key, category).mean >= orphan_min_reuse
+            metrics.orphans["finished" if run_on else "cancelled"] += 1
+            return not run_on
+
+        fanout = StreamFanout(backend.stream(body), on_done=finish, on_orphan=keep_orphan)
         if coalesce_streams:
             stream_inflight[key] = fanout
 
         def bill_on_finish(_acc: StreamAccumulator) -> None:
             # the shared upstream call runs on (and is cached) without this
-            # client, so it owes the full usage once the call finishes
+            # client, so it owes the full usage once the call finishes, or
+            # what was generated if the call was cancelled as an orphan
             def settle(done: StreamFanout) -> None:
-                if done.error is None:
+                if done.error is None or done.orphaned:
                     usage = done.accumulator.usage or partial_usage(
                         prompt_tokens(body), "".join(done.accumulator.parts),
                         len(done.accumulator.logprobs) or None,
@@ -1160,6 +1191,9 @@ def render_prometheus(
         "# HELP posteriorcache_aborted_stream_billed_tokens_total Backend tokens billed for streams the client left early.",
         "# TYPE posteriorcache_aborted_stream_billed_tokens_total counter",
         f"posteriorcache_aborted_stream_billed_tokens_total {metrics.aborted_billed_tokens}",
+        "# HELP posteriorcache_orphaned_streams_total Shared streamed misses every client left, by fate.",
+        "# TYPE posteriorcache_orphaned_streams_total counter",
+        *(f'posteriorcache_orphaned_streams_total{{action="{k}"}} {v}' for k, v in metrics.orphans.items()),
     ]
     if snapshot is not None:
         lines += [
