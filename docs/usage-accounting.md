@@ -41,3 +41,53 @@ charged tokens the backend processed (see
 
 Opt out with `--raw-usage` (or `create_app(..., honest_usage=False)`) to
 replay the original usage verbatim. Code: `src/posteriorcache/gateway/usage.py`.
+
+## Spend ledger and daily dollar caps
+
+Per-reply accounting tells a client what one answer cost; a platform team also
+needs "what did each team spend today, on which model, and how much did the
+cache save them". `--usage-ledger` keeps that ledger
+(`src/posteriorcache/gateway/ledger.py`):
+
+```bash
+posteriorcache-gateway --api-keys sk-a=search,sk-b=support,sk-ops=ops \
+  --model-prices gpt-4o=2.5/10,gpt-4o-mini=0.15/0.6 \
+  --tenant-daily-dollars 50 --ledger-admins ops \
+  --usage-ledger /data/ledger.json
+```
+
+- Every answer (chat, stream, embeddings, batch lines) is booked per tenant,
+  model and hour. Backend answers are **billed** at the model's input/output
+  rate; prices match by longest model-name prefix, so `gpt-4o` also covers
+  `gpt-4o-2024-08-06`. Other models use `--price-per-mtok`.
+- Cache, semantic and coalesced answers bill nothing and are booked as
+  **saved** dollars.
+- `GET /v1/usage` returns the caller's own spend with
+  `?group_by=model|tenant|bucket` (comma list) and `?start=`/`?end=` (unix
+  seconds), plus `budget` (window, spent, cap, remaining). A tenant key asking
+  for another tenant gets 403; keys of `--ledger-admins` tenants can read
+  everyone.
+- With `--tenant-daily-dollars` (or a `[gateway.tenant_caps]` table for
+  per-tenant caps), a tenant at its cap gets `429` with code `spend_cap` and a
+  `Retry-After` pointing at UTC midnight, but only for requests that need the
+  backend. Cache answers stay free and keep flowing.
+- With a path, the ledger is loaded at startup and saved on shutdown, so a
+  deploy doesn't reset anyone's budget.
+- `/stats` has a `ledger` section; `/metrics` adds
+  `posteriorcache_tenant_dollars_total{tenant,kind="billed|saved"}` and
+  `posteriorcache_spend_cap_refused_total`.
+
+Because cache answers are free against the cap, a team whose traffic repeats
+gets far more out of the same budget. `python benchmarks/spend_cap.py` (~2 s)
+sends 300 requests from one tenant with a $0.02/day cap at gpt-4o prices:
+
+| repeat rate | answered | refused (429 spend_cap) | billed $ | saved $ |
+|---:|---:|---:|---:|---:|
+| 0% | 8 | 292 | 0.0209 | 0.0000 |
+| 40% | 135 | 165 | 0.0213 | 0.3397 |
+| 70% | 215 | 85 | 0.0211 | 0.5537 |
+| 90% | 277 | 23 | 0.0217 | 0.7364 |
+
+Every row bills about the cap (the request that crosses it is charged after
+the fact, so spend can overshoot by one request). At 70% repeats the same
+$0.02 answers 27x more requests than with no repeats.

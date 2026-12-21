@@ -195,6 +195,11 @@ SDKs share one cache, one scheduler and one set of tenant keys
 `cached_tokens` plus billed vs saved tokens (and dollars), so client-side cost
 dashboards see the savings ([docs/usage-accounting.md](docs/usage-accounting.md)).
 
+**Spend ledger**: `GET /v1/usage` shows each team's billed and saved dollars
+per model and hour, and `--tenant-daily-dollars` caps backend spend per UTC day
+while cache answers stay free: at 70% repeats a $0.02 cap answers 27x more
+requests ([docs](docs/usage-accounting.md#spend-ledger-and-daily-dollar-caps)).
+
 Docker: `docker build -t posteriorcache . && docker run -p 8080:8080 -e POSTERIORCACHE_UPSTREAM=http://host:8000/v1 posteriorcache`
 
 **Try it in 30 seconds**, no GPU or server needed: `posteriorcache-demo` sends a
