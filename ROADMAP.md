@@ -87,6 +87,7 @@ See [docs/research-notes.md](docs/research-notes.md) for the ideas behind these.
 - [x] Anthropic `count_tokens` with a read-only cache-hit preview (`X-PosteriorCache-Preview`), so clients see which requests would be free before sending ([docs](docs/anthropic-api.md#counting-tokens-with-a-cost-preview))
 - [x] Honest usage on cached replies: prompt reported as `cached_tokens`, billed vs saved tokens/dollars per reply (`--raw-usage` to opt out) ([docs](docs/usage-accounting.md))
 - [x] Per-tenant spend ledger (`GET /v1/usage`, per-model prices, billed vs saved dollars) and daily dollar caps (`--tenant-daily-dollars`, 429 `spend_cap`, cache hits stay free) ([docs](docs/usage-accounting.md#spend-ledger-and-daily-dollar-caps))
+- [x] Bill streams the client abandons mid-response (partial usage for uncacheable streams, full usage when a shared cacheable miss finishes), closing a spend-cap loophole ([docs](docs/usage-accounting.md#streams-the-client-abandons))
 - [x] Quickstart: `posteriorcache-demo` guided workload and a docker-compose stack with Prometheus ([guide](docs/quickstart.md))
 
 ## Phase 5 (week 4): Real-world grounding and release

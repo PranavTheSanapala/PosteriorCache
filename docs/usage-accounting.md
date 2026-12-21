@@ -91,3 +91,21 @@ sends 300 requests from one tenant with a $0.02/day cap at gpt-4o prices:
 Every row bills about the cap (the request that crosses it is charged after
 the fact, so spend can overshoot by one request). At 70% repeats the same
 $0.02 answers 27x more requests than with no repeats.
+
+### Streams the client abandons
+
+A streamed reply normally carries its `usage` in the last chunk, so a client
+that disconnects halfway (a closed tab, a cancelled agent step) used to leave
+no trace in the ledger or the tenant token budget, even though the backend did
+the work. That was a free way around a spend cap. The gateway now settles
+these streams:
+
+| stream | upstream after the disconnect | booked |
+|---|---|---|
+| uncacheable (`temperature > 0`, `n > 1`) | stops with the client | prompt tokens + completion tokens relayed so far (per-token logprobs when present, else ~4 chars/token); the usage block is marked `"estimated": true` |
+| cacheable miss | keeps running, is cached, and other clients can join it | the full upstream `usage`, once the shared call finishes |
+| hit / semantic / coalesced | none | nothing (these are free anyway) |
+
+A stream that ends because the *upstream* failed is not billed to the tenant.
+`/stats` reports `aborted_streams_billed` and `aborted_billed_tokens`, and
+`/metrics` adds `posteriorcache_aborted_stream_billed_tokens_total`.
