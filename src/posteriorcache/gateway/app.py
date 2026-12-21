@@ -150,6 +150,7 @@ class GatewayMetrics:
         self.by_api = {"openai": 0, "anthropic": 0}
         # Token-count calls and their cache previews (hit = would cost nothing).
         self.count_preview = {"hit": 0, "miss": 0, "bypass": 0}
+        self.quote_preview = {"hit": 0, "coalesced": 0, "miss": 0, "bypass": 0}
 
     def observe_directives(self, d: CacheDirectives) -> None:
         if not d.any:
@@ -173,6 +174,7 @@ class GatewayMetrics:
             "requests_by_priority": dict(self.by_priority),
             "requests_by_api": dict(self.by_api),
             "count_tokens_previews": dict(self.count_preview),
+            "quote_previews": dict(self.quote_preview),
             "streams": self.streams,
             "streams_aborted": self.streams_aborted,
             "aborted_streams_billed": self.aborted_streams_billed,
@@ -846,6 +848,63 @@ cache is persisted with it unless the snapshotter already names one.
             headers["Age"] = str(int(age))
         return JSONResponse({"input_tokens": prompt_tokens(chat_body)}, headers=headers)
 
+    def bad_quote(message: str) -> JSONResponse:
+        error = {"message": message, "type": "invalid_request_error", "code": "invalid_request"}
+        return JSONResponse({"error": error}, status_code=400)
+
+    @app.post("/v1/chat/completions/quote")
+    async def quote_chat(request: Request) -> JSONResponse:
+        """Price a chat request before sending it: prompt tokens, whether the
+        same request sent now would be answered without the backend (exact
+        cache ``hit`` with ``Age``, or ``coalesced`` onto an identical call in
+        flight), and, with a spend ledger, the dollars it would bill (input
+        exact, output at its ``max_tokens`` bound) against the tenant's daily
+        cap. Read-only: nothing is booked, admitted or counted as reuse."""
+        if tenants is not None:
+            request.state.tenant = tenants.identify(request.headers)
+        try:
+            body = await request.json()
+        except ValueError as exc:
+            return bad_quote(f"invalid JSON: {exc}")
+        if not isinstance(body, dict) or not isinstance(body.get("messages"), list):
+            return bad_quote("body must be a chat request with messages")
+        cc = parse_cache_control(request.headers)
+        age = None
+        if not (cc.lookup and is_cacheable(body)):
+            preview = "bypass"
+        else:
+            key = cache_key(body, request)[0]
+            age = cache.peek(key, max_age=cc.max_age)
+            if age is not None:
+                preview = "hit"
+            elif (key in inflight or key in stream_inflight) and (coalesce_streams or not body.get("stream")):
+                preview = "coalesced"
+            else:
+                preview = "miss"
+        metrics.quote_preview[preview] += 1
+        n_prompt = prompt_tokens(body)
+        bound = body.get("max_completion_tokens", body.get("max_tokens"))
+        bound = int(bound) if isinstance(bound, (int, float)) else None
+        out = {
+            "object": "chat.completion.quote",
+            "model": body.get("model"),
+            "cache": preview,
+            "prompt_tokens": n_prompt,
+            "max_completion_tokens": bound,
+            "cost": None,
+        }
+        if age is not None:
+            out["age"] = int(age)
+        if ledger is not None:
+            out["cost"] = ledger.quote(
+                owner_of(request), body.get("model"), n_prompt, bound,
+                cached=preview in ("hit", "coalesced"),
+            )
+        headers = {"X-PosteriorCache-Preview": preview}
+        if age is not None:
+            headers["Age"] = str(int(age))
+        return JSONResponse(out, headers=headers)
+
     @app.exception_handler(BadEmbeddingRequest)
     async def bad_embedding(request: Request, exc: BadEmbeddingRequest) -> JSONResponse:
         error = {"message": str(exc), "type": "invalid_request_error", "code": "invalid_input"}
@@ -1029,6 +1088,9 @@ def render_prometheus(
         "# HELP posteriorcache_count_tokens_total Token-count calls by cache preview.",
         "# TYPE posteriorcache_count_tokens_total counter",
         *(f'posteriorcache_count_tokens_total{{preview="{k}"}} {n}' for k, n in metrics.count_preview.items()),
+        "# HELP posteriorcache_quotes_total Chat cost quotes by cache preview.",
+        "# TYPE posteriorcache_quotes_total counter",
+        *(f'posteriorcache_quotes_total{{preview="{k}"}} {n}' for k, n in metrics.quote_preview.items()),
     ]
     c = cache.stats()
     lines += [

@@ -271,3 +271,74 @@ def test_cli_orphan_policy_flags():
 
     app = build_app(parse_args(["--orphan-policy", "posterior", "--orphan-min-reuse", "0.4"]))
     assert app.state.metrics.as_dict()["orphaned_streams"] == {"cancelled": 0, "finished": 0}
+
+
+def test_quote_prices_chat_requests_and_previews_the_cache():
+    ledger = SpendLedger(prices={"m": (1000.0, 2000.0)}, default_cap=1.0)
+    client = make(ledger)
+    req = body("price me " * 20, max_tokens=100)
+    q = client.post("/v1/chat/completions/quote", json=req, headers=auth("sk-a"))
+    assert q.status_code == 200 and q.headers["x-posteriorcache-preview"] == "miss"
+    quote = q.json()
+    n = prompt_tokens(req)
+    assert quote["cache"] == "miss" and quote["prompt_tokens"] == n
+    assert quote["max_completion_tokens"] == 100
+    cost = quote["cost"]
+    assert abs(cost["billed_dollars"]["min"] - n * 1e-3) < 1e-9
+    assert abs(cost["billed_dollars"]["max"] - (n * 1e-3 + 0.2)) < 1e-9
+    assert cost["refused"] is False and cost["budget"]["cap_dollars"] == 1.0
+
+    sent = client.post("/v1/chat/completions", json=req, headers=auth("sk-a")).json()["usage"]
+    assert sent["prompt_tokens"] == n  # the quote counted what the backend billed
+    hit = client.post("/v1/chat/completions/quote", json=req, headers=auth("sk-a"))
+    assert hit.json()["cache"] == "hit" and "age" in hit.headers
+    assert hit.json()["cost"]["billed_dollars"] == {"min": 0.0, "max": 0.0}
+    assert hit.json()["cost"]["saved_dollars"]["min"] > 0
+    hot = client.post("/v1/chat/completions/quote", json={**req, "temperature": 0.7}, headers=auth("sk-a"))
+    assert hot.json()["cache"] == "bypass"
+
+    # Quotes book nothing and never count as cache reuse.
+    usage = client.get("/v1/usage", headers=auth("sk-a")).json()
+    assert usage["data"][0]["requests"] == 1
+    assert client.get("/stats").json()["cache"]["hits"] == 0
+    assert client.get("/stats").json()["gateway"]["quote_previews"] == {
+        "hit": 1, "coalesced": 0, "miss": 1, "bypass": 1}
+    assert 'posteriorcache_quotes_total{preview="hit"} 1' in client.get("/metrics").text
+
+
+def test_quote_reports_spend_cap_refusal_and_auth():
+    ledger = SpendLedger(default_price=(1000.0, 1000.0), default_cap=0.001)
+    client = make(ledger)
+    client.post("/v1/chat/completions", json=body("a"), headers=auth("sk-a"))  # over the cap now
+    miss = client.post("/v1/chat/completions/quote", json=body("b"), headers=auth("sk-a")).json()
+    assert miss["cost"]["refused"] is True
+    assert client.post("/v1/chat/completions", json=body("b"), headers=auth("sk-a")).status_code == 429
+    hit = client.post("/v1/chat/completions/quote", json=body("a"), headers=auth("sk-a")).json()
+    assert hit["cache"] == "hit" and hit["cost"]["refused"] is False
+    assert client.post("/v1/chat/completions/quote", json=body("b")).status_code == 401
+    assert client.post("/v1/chat/completions/quote", json={"model": "m"}, headers=auth("sk-a")).status_code == 400
+
+
+def test_quote_sees_identical_call_in_flight_as_coalesced():
+    gate = asyncio.Event()
+
+    class Slow(MockBackend):
+        async def complete(self, b):
+            await gate.wait()
+            return await super().complete(b)
+
+    app = create_app(Slow(time_scale=0))
+
+    async def run():
+        import httpx
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://t") as c:
+            sent = asyncio.create_task(c.post("/v1/chat/completions", json=body("x")))
+            await asyncio.sleep(0.05)
+            q = (await c.post("/v1/chat/completions/quote", json=body("x"))).json()
+            gate.set()
+            await sent
+            return q
+
+    quote = asyncio.run(run())
+    assert quote["cache"] == "coalesced" and quote["cost"] is None
