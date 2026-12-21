@@ -172,6 +172,11 @@ after a restart; [results](docs/results/gateway-restart.md)). The semantic
 cache and its verifier's learned thresholds are saved alongside, so a deploy
 does not restart the verifier's learning ([results](docs/results/verified-semantic-cache.md#surviving-a-restart)).
 
+Zero-downtime deploys: on SIGTERM `/readyz` turns 503 while the gateway keeps
+serving for `--drain-delay` seconds, then open streams get `--drain-timeout`
+seconds before the snapshot is saved. A rolling restart of two gateways under
+load drops 0 requests instead of 40 ([results, Kubernetes settings](docs/results/rolling-restart.md)).
+
 Per-request freshness: clients send `Cache-Control: no-cache`, `no-store` or
 `max-age=N` (and `X-PosteriorCache-TTL: N` to shorten an answer's life), and
 hits carry an `Age` header. Freshness-sensitive callers can share a long-TTL

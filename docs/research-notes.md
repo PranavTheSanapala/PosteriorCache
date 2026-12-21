@@ -227,3 +227,7 @@ Ideas brief from Kalyan, Dec 14, 2026; sources above checked the same day.
 ## Verifier judges under sampling (2026-12-21)
 - A learned semantic-cache threshold is only as good as its labels. With a sampled backend (temperature > 0) a word-overlap judge labels correct rewordings as wrong (54% label accuracy here), so the verifier never opens a bin and the cache serves nothing.
 - Fix: judge with the prompts. Anchors = words that tell the cached prompt from the new one (minus stopwords); answers must treat each anchor alike and their numbers must agree (subset rule). 99.7% label accuracy under sampling, 1.9x fewer 2nd-half backend calls, 0 wrong hits ([semantic-judges.md](results/semantic-judges.md)). Lexical anchors miss synonyms; that costs hits, not correctness.
+
+## Draining before shutdown (2026-12-21)
+- Learnkube, "Graceful shutdown in Kubernetes" (https://learnkube.com/graceful-shutdown): after SIGTERM an app should keep processing incoming traffic for a while (they suggest 15 s), because other components may still route to the pod; the kubelet force-kills after 30 s by default.
+- Our use: `--drain-delay` keeps accepting while `/readyz` fails, `--drain-timeout` bounds open streams so the snapshot is saved before the kill. Result ([rolling-restart.md](results/rolling-restart.md)): a rolling restart of two gateways drops 40 requests without the delay and 0 with 1.5 probe intervals.
