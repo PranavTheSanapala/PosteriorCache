@@ -182,6 +182,56 @@ class SpendLedger:
             out["remaining_dollars"] = round(max(0.0, cap - spent), 8)
         return out
 
+    def quote(
+        self,
+        tenant: str,
+        model: str | None,
+        input_tokens: int,
+        max_output_tokens: int | None,
+        cached: bool = False,
+    ) -> dict:
+        """What one request would cost ``tenant`` if sent now, without booking it.
+
+        A cached answer bills nothing (its list price is reported as saved).
+        Otherwise the input is priced exactly and the output at its bound,
+        ``max_output_tokens`` (``None`` leaves the bound unknown). Caps are
+        soft, as in :meth:`check_cap`: a backend-bound request is refused only
+        once the window's spend has reached the cap (``refused``), but one that
+        could finish past the cap says so (``may_exceed_cap``)."""
+        model = model or "unknown"
+        pin, pout = self.price_of(model)
+        list_in = input_tokens * pin / 1e6
+        list_out = None if max_output_tokens is None else max_output_tokens * pout / 1e6
+        list_max = None if list_out is None else list_in + list_out
+        budget = self.budget(tenant)
+        cap, spent = budget["cap_dollars"], self.spent(tenant)
+        if cached:
+            billed_min = billed_max = 0.0
+        else:
+            billed_min, billed_max = list_in, list_max
+        refused = not cached and cap is not None and spent >= cap
+        if cap is None or cached:
+            may_exceed = False
+        elif billed_max is None:
+            may_exceed = None if spent + billed_min <= cap else True
+        else:
+            may_exceed = spent + billed_max > cap
+
+        def r(x: float | None) -> float | None:
+            return None if x is None else round(x, 8)
+
+        return {
+            "model": model,
+            "input_tokens": input_tokens,
+            "max_output_tokens": max_output_tokens,
+            "price_per_mtok": {"input": pin, "output": pout},
+            "billed_dollars": {"min": r(billed_min), "max": r(billed_max)},
+            "saved_dollars": {"min": r(list_in), "max": r(list_max)} if cached else {"min": 0.0, "max": 0.0},
+            "refused": refused,
+            "may_exceed_cap": may_exceed,
+            "budget": budget,
+        }
+
     # queries --------------------------------------------------------------
     def tenants(self) -> list[str]:
         return sorted({t for t, _, _ in self.rows})

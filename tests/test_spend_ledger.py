@@ -88,3 +88,32 @@ def test_save_and_load_round_trip(tmp_path):
     assert SpendLedger(path=str(tmp_path / "absent.json")).load() == 0
     with pytest.raises(ValueError):
         SpendLedger(bucket_s=60, cap_window_s=600).load(path)
+
+
+def test_quote_prices_a_request_without_booking_it():
+    ledger = SpendLedger(prices={"m": (1.0, 4.0)}, default_cap=0.01, clock=Clock(10))
+    q = ledger.quote("acme", "m", 1000, 500)
+    assert q["billed_dollars"] == {"min": pytest.approx(0.001), "max": pytest.approx(0.003)}
+    assert q["saved_dollars"] == {"min": 0.0, "max": 0.0}
+    assert q["refused"] is False and q["may_exceed_cap"] is False
+    assert q["budget"]["remaining_dollars"] == pytest.approx(0.01)
+    assert ledger.rows == {}  # a quote books nothing
+
+    hit = ledger.quote("acme", "m", 1000, 500, cached=True)
+    assert hit["billed_dollars"] == {"min": 0.0, "max": 0.0}
+    assert hit["saved_dollars"]["max"] == pytest.approx(0.003)
+    unbounded = ledger.quote("acme", "m", 1000, None)
+    assert unbounded["billed_dollars"]["max"] is None and unbounded["may_exceed_cap"] is None
+
+
+def test_quote_flags_cap_overrun_and_refusal():
+    ledger = SpendLedger(prices={"m": (1.0, 4.0)}, default_cap=0.005, clock=Clock(10))
+    ledger.record("acme", "m", "miss", usage(1000, 500))  # $0.003 spent
+    assert ledger.quote("acme", "m", 1000, 500)["may_exceed_cap"] is True  # could reach $0.006
+    assert ledger.quote("acme", "m", 1000, 100)["may_exceed_cap"] is False
+    assert ledger.quote("acme", "m", 1000, 500, cached=True)["may_exceed_cap"] is False
+    ledger.record("acme", "m", "miss", usage(1000, 500))  # $0.006 >= cap
+    q = ledger.quote("acme", "m", 10, 10)
+    assert q["refused"] is True and q["budget"]["remaining_dollars"] == 0
+    assert ledger.quote("acme", "m", 10, 10, cached=True)["refused"] is False  # hits stay free
+    assert ledger.quote("other", "m", 10, 10)["refused"] is False
