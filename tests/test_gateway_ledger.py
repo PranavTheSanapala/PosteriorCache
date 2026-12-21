@@ -1,9 +1,10 @@
+import asyncio
 import json
 
 from fastapi.testclient import TestClient
 
 from posteriorcache.gateway.app import create_app
-from posteriorcache.gateway.backends import MockBackend
+from posteriorcache.gateway.backends import MockBackend, prompt_tokens
 from posteriorcache.gateway.ledger import SpendLedger
 from posteriorcache.gateway.tenants import TenantLimiter
 
@@ -110,3 +111,89 @@ def test_cli_builds_ledger(tmp_path):
     ledger = build_app(parse_args(["--config", str(cfg)])).state.ledger
     assert ledger.price_of("big") == (3.0, 15.0)
     assert ledger.cap_of("team-x") == 20.0 and ledger.path.endswith("l.json")
+
+
+async def leave_after_first_chunk(app, request, key="sk-a"):
+    """Drive the ASGI app as a client that disconnects once the first SSE
+    bytes arrive (TestClient and httpx always read the whole body)."""
+    payload = json.dumps(request).encode()
+    got_chunk = asyncio.Event()
+    asked = False
+
+    async def receive():
+        nonlocal asked
+        if not asked:
+            asked = True
+            return {"type": "http.request", "body": payload, "more_body": False}
+        await got_chunk.wait()
+        return {"type": "http.disconnect"}
+
+    async def send(message):
+        if message["type"] == "http.response.body" and message.get("body"):
+            got_chunk.set()
+
+    scope = {
+        "type": "http", "asgi": {"version": "3.0", "spec_version": "2.3"}, "http_version": "1.1",
+        "method": "POST", "scheme": "http", "path": "/v1/chat/completions",
+        "raw_path": b"/v1/chat/completions", "query_string": b"", "root_path": "",
+        "headers": [(b"content-type", b"application/json"), (b"authorization", f"Bearer {key}".encode())],
+        "server": ("gw", 80), "client": ("test", 1),
+    }
+    await app(scope, receive, send)
+
+
+def gated_backend(gate):
+    backend = MockBackend(time_scale=0)
+    real = backend.stream
+
+    async def stream(b):
+        first = True
+        async for chunk in real(b):
+            if not first:
+                await gate.wait()
+            first = False
+            yield chunk
+
+    backend.stream = stream
+    return backend
+
+
+def test_abandoned_uncacheable_stream_bills_what_was_generated():
+    ledger = SpendLedger(prices={"m": (1.0, 1.0)})
+    tenants = TenantLimiter(api_keys=KEYS)
+    app = create_app(gated_backend(asyncio.Event()), tenants=tenants, ledger=ledger)
+    req = {**body("tell me a long story", temperature=0.7), "stream": True}
+    asyncio.run(asyncio.wait_for(leave_after_first_chunk(app, req), 5))
+
+    (row,) = ledger.query("alice")["data"]
+    assert row["outcomes"] == {"bypass": 1}
+    assert row["billed_input_tokens"] == prompt_tokens(req) and row["billed_dollars"] > 0
+    stats = app.state.metrics.as_dict()
+    assert stats["streams_aborted"] == 1 and stats["aborted_streams_billed"] == 1
+    assert tenants.usage["alice"].backend_tokens == stats["aborted_billed_tokens"] > 0
+    metrics = TestClient(app).get("/metrics").text
+    assert f"posteriorcache_aborted_stream_billed_tokens_total {stats['aborted_billed_tokens']}" in metrics
+
+
+def test_abandoned_cacheable_stream_bills_full_usage_when_shared_call_ends():
+    ledger = SpendLedger(prices={"m": (1.0, 1.0)})
+    gate = asyncio.Event()
+    app = create_app(gated_backend(gate), tenants=TenantLimiter(api_keys=KEYS), ledger=ledger)
+    req = {**body("cache me"), "stream": True}
+
+    async def scenario():
+        await asyncio.wait_for(leave_after_first_chunk(app, req), 5)
+        assert ledger.query("alice")["data"] == []  # upstream still running: nothing booked yet
+        gate.set()
+        await asyncio.sleep(0.05)
+
+    asyncio.run(scenario())
+    (row,) = ledger.query("alice")["data"]
+    assert row["outcomes"] == {"miss": 1} and row["billed_output_tokens"] > 0
+    # the finished call was cached, so the next client is answered for free
+    client = TestClient(app)
+    plain = {k: v for k, v in req.items() if k != "stream"}
+    reply = client.post("/v1/chat/completions", json=plain, headers=auth("sk-b"))
+    assert reply.headers["x-posteriorcache"] == "hit"
+    full = reply.json()["usage"]
+    assert row["billed_input_tokens"] + row["billed_output_tokens"] == full["total_tokens"]

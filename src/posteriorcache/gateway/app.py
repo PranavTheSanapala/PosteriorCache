@@ -92,7 +92,7 @@ from .streaming import (
 )
 from .ledger import SpendCapExceeded, SpendLedger
 from .tenants import RateLimited, TenantLimiter, UnknownKey
-from .usage import served_response, served_usage, usage_headers
+from .usage import partial_usage, served_response, served_usage, usage_headers
 
 CATEGORY_HEADER = "x-posteriorcache-category"
 DEADLINE_HEADER = "x-posteriorcache-deadline-ms"
@@ -130,6 +130,8 @@ class GatewayMetrics:
         self.ttft: dict[str, LatencyHistogram] = {}
         self.streams = 0
         self.streams_aborted = 0
+        self.aborted_streams_billed = 0
+        self.aborted_billed_tokens = 0
         self.requests = 0
         self.by_outcome = dict.fromkeys(
             ("hit", "semantic", "miss", "coalesced", "bypass", "shed", "upstream_error", "throttled"), 0
@@ -170,6 +172,8 @@ class GatewayMetrics:
             "count_tokens_previews": dict(self.count_preview),
             "streams": self.streams,
             "streams_aborted": self.streams_aborted,
+            "aborted_streams_billed": self.aborted_streams_billed,
+            "aborted_billed_tokens": self.aborted_billed_tokens,
             "mean_ttft_s": {k: round(h.sum / h.total, 6) for k, h in self.ttft.items() if h.total},
             "mean_latency_s": {
                 k: round(h.sum / h.total, 6) for k, h in self.latency.items() if h.total
@@ -357,6 +361,11 @@ cache is persisted with it unless the snapshotter already names one.
         if ledger is not None:
             ledger.record(owner_of(request), model, outcome, usage)
 
+    def bill_aborted(request: Request, outcome: str, usage: dict, model: str | None) -> None:
+        metrics.aborted_streams_billed += 1
+        metrics.aborted_billed_tokens += usage.get("total_tokens", 0)
+        charge(request, outcome, usage, model)
+
     def check_budget(request: Request) -> None:
         """Backend-bound requests need budget left; cache answers never do."""
         if tenants is not None:
@@ -406,8 +415,12 @@ cache is persisted with it unless the snapshotter already names one.
 
     def stream_reply(chunks, outcome: str, from_backend: bool = False, on_complete=None,
                      release=lambda: None, request: Request | None = None,
-                     age: float | None = None) -> StreamingResponse:
-        """SSE response over an async or plain iterator of chunks."""
+                     age: float | None = None, on_abort=None) -> StreamingResponse:
+        """SSE response over an async or plain iterator of chunks.
+
+        ``on_abort(accumulator)`` runs when the client disconnects before the
+        end (not when the upstream fails), so backend work is still billed.
+        """
         metrics.by_outcome[outcome] += 1
         metrics.streams += 1
         start = time.perf_counter()
@@ -416,8 +429,16 @@ cache is persisted with it unless the snapshotter already names one.
         async def events():
             acc = StreamAccumulator()
             model = None
+            upstream_failed = False
             try:
-                async for chunk in source:
+                while True:
+                    try:
+                        chunk = await anext(source)
+                    except StopAsyncIteration:
+                        break
+                    except Exception:
+                        upstream_failed = True
+                        raise
                     model = chunk.get("model") or model
                     if not acc.chunks:
                         metrics.ttft.setdefault(outcome, LatencyHistogram()).observe(
@@ -430,6 +451,9 @@ cache is persisted with it unless the snapshotter already names one.
                 yield DONE
             except BaseException:  # client went away or upstream failed
                 metrics.streams_aborted += 1
+                if on_abort is not None and not upstream_failed:
+                    # the client left: settle what the backend did for it
+                    on_abort(acc)
                 raise
             finally:
                 if from_backend:
@@ -452,8 +476,17 @@ cache is persisted with it unless the snapshotter already names one.
         if not is_cacheable(body):
             check_budget(request)
             release = await open_slot(request)
+
+            def bill_partial(acc: StreamAccumulator) -> None:
+                # the upstream stops with the client: bill what it generated
+                usage = acc.usage or partial_usage(
+                    prompt_tokens(body), "".join(acc.parts), len(acc.logprobs) or None
+                )
+                bill_aborted(request, "bypass", usage, acc.meta.get("model") or body.get("model"))
+
             return stream_reply(
-                backend.stream(body), "bypass", from_backend=True, release=release, request=request
+                backend.stream(body), "bypass", from_backend=True, release=release,
+                request=request, on_abort=bill_partial,
             )
         category = request.headers.get(CATEGORY_HEADER, "default")
         key, namespace = cache_key(body, request)
@@ -491,7 +524,21 @@ cache is persisted with it unless the snapshotter already names one.
         fanout = StreamFanout(backend.stream(body), on_done=finish)
         if coalesce_streams:
             stream_inflight[key] = fanout
-        return stream_reply(fanout.subscribe(), "miss", request=request)
+
+        def bill_on_finish(_acc: StreamAccumulator) -> None:
+            # the shared upstream call runs on (and is cached) without this
+            # client, so it owes the full usage once the call finishes
+            def settle(done: StreamFanout) -> None:
+                if done.error is None:
+                    usage = done.accumulator.usage or partial_usage(
+                        prompt_tokens(body), "".join(done.accumulator.parts),
+                        len(done.accumulator.logprobs) or None,
+                    )
+                    bill_aborted(request, "miss", usage, done.accumulator.meta.get("model"))
+
+            fanout.add_done_callback(settle)
+
+        return stream_reply(fanout.subscribe(), "miss", request=request, on_abort=bill_on_finish)
 
     @app.exception_handler(Overloaded)
     async def shed(request: Request, exc: Overloaded) -> JSONResponse:
@@ -1110,6 +1157,9 @@ def render_prometheus(
         "# TYPE posteriorcache_streams_total counter",
         f'posteriorcache_streams_total{{state="started"}} {metrics.streams}',
         f'posteriorcache_streams_total{{state="aborted"}} {metrics.streams_aborted}',
+        "# HELP posteriorcache_aborted_stream_billed_tokens_total Backend tokens billed for streams the client left early.",
+        "# TYPE posteriorcache_aborted_stream_billed_tokens_total counter",
+        f"posteriorcache_aborted_stream_billed_tokens_total {metrics.aborted_billed_tokens}",
     ]
     if snapshot is not None:
         lines += [
