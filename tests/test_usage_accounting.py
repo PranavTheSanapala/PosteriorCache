@@ -1,6 +1,7 @@
 from posteriorcache.gateway.anthropic import chat_to_message
 from posteriorcache.gateway.usage import (
     accounting,
+    partial_usage,
     served_response,
     served_usage,
     usage_headers,
@@ -61,3 +62,11 @@ def test_anthropic_translation_reads_hit_as_cache_read():
     assert msg["usage"]["input_tokens"] == 0
     assert msg["usage"]["cache_read_input_tokens"] == 30
     assert msg["usage"]["output_tokens"] == 12
+
+
+def test_partial_usage_counts_relayed_text_and_marks_estimate():
+    u = partial_usage(20, "x" * 41)
+    assert u == {"prompt_tokens": 20, "completion_tokens": 10, "total_tokens": 30, "estimated": True}
+    assert partial_usage(20, "")["completion_tokens"] == 0
+    # per-token logprobs give an exact count of generated tokens
+    assert partial_usage(5, "abc", generated=3)["total_tokens"] == 8

@@ -148,3 +148,27 @@ def test_fanout_result_rejects_truncated_stream():
         return await _collect(fan.subscribe())
 
     assert asyncio.run(scenario()) == chunks
+
+
+def test_fanout_done_callback_runs_after_upstream_even_without_subscribers():
+    async def scenario():
+        gate = asyncio.Event()
+
+        async def source():
+            await gate.wait()
+            for chunk in response_to_chunks(RESPONSE):
+                yield chunk
+
+        seen = []
+        fanout = StreamFanout(source())
+        fanout.add_done_callback(lambda f: seen.append(f.accumulator.usage))
+        await asyncio.sleep(0)
+        assert seen == []  # nobody subscribed and the upstream is still running
+        gate.set()
+        await fanout.task
+        late = []
+        fanout.add_done_callback(lambda f: late.append(f.done))  # already done: runs at once
+        return seen, late
+
+    seen, late = asyncio.run(scenario())
+    assert seen == [RESPONSE["usage"]] and late == [True]

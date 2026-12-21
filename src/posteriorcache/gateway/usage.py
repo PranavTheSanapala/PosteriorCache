@@ -35,6 +35,24 @@ def usage_totals(usage: dict | None) -> tuple[int, int, int]:
     return prompt, completion, total
 
 
+def partial_usage(prompt_tokens: int, text: str, generated: int | None = None) -> dict[str, Any]:
+    """Usage block for a stream the client abandoned before its final chunk.
+
+    The upstream never sent ``usage``, so the prompt is counted from the
+    request and the completion from what was relayed: ``generated`` when the
+    stream reported per-token logprobs, else about four characters a token.
+    ``estimated`` marks the block so ledgers can tell it from a real one.
+    """
+    if generated is None:
+        generated = max(1, len(text) // 4) if text else 0
+    return {
+        "prompt_tokens": prompt_tokens,
+        "completion_tokens": generated,
+        "total_tokens": prompt_tokens + generated,
+        "estimated": True,
+    }
+
+
 def accounting(usage: dict | None, outcome: str, dollars_per_mtok: float = 0.0) -> dict[str, Any]:
     """Billed and saved tokens (and dollars) of one served request."""
     _, _, total = usage_totals(usage)

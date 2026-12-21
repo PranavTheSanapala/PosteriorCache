@@ -160,6 +160,7 @@ class StreamFanout:
         self.subscribers = 0
         self._changed = asyncio.Condition()
         self._on_done = on_done
+        self._callbacks: list[Callable[["StreamFanout"], None]] = []
         self.task = asyncio.create_task(self._pump(source))
 
     async def _pump(self, source: AsyncIterator[Chunk]) -> None:
@@ -177,6 +178,20 @@ class StreamFanout:
                 self._changed.notify_all()
             if self._on_done is not None:
                 self._on_done(self)
+            callbacks, self._callbacks = self._callbacks, []
+            for fn in callbacks:
+                fn(self)
+
+    def add_done_callback(self, fn: Callable[["StreamFanout"], None]) -> None:
+        """Run ``fn(self)`` once the upstream ends (at once if it already has).
+
+        Lets a subscriber that leaves early still settle up when the shared
+        upstream call it started finishes without it.
+        """
+        if self.done:
+            fn(self)
+        else:
+            self._callbacks.append(fn)
 
     async def subscribe(self) -> AsyncIterator[Chunk]:
         """Every chunk of the stream, from the start; raises the upstream
