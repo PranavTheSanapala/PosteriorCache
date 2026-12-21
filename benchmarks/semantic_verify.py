@@ -19,11 +19,17 @@ Policies: fixed cosine thresholds, and ``VerifiedThreshold`` with error
 budgets of 1%, 2% and 5% (labels come only from backend answers the gateway
 gets anyway, plus a 2% audit of confident hits). Runs in a few seconds.
 
-``--restart`` adds a second table: the gateway restarts halfway through and
+``--judges`` adds a table of verifier judges (how a cached answer is
+compared with the backend's fresh one to label a candidate), with the
+backend answering deterministically and with every answer sampled from
+several wordings, as an LLM at temperature > 0 does. Label accuracy is
+scored against the true intents.
+
+``--restart`` adds a further table: the gateway restarts halfway through and
 the semantic cache comes back cold, with entries only (verifier labels at
 weight 0) or with entries and labels (``<snapshot>.semantic``).
 
-Usage: python benchmarks/semantic_verify.py [--seed 0] [--requests 8000] [--restart]
+Usage: python benchmarks/semantic_verify.py [--seed 0] [--requests 8000] [--judges] [--restart]
 """
 
 from __future__ import annotations
@@ -34,7 +40,7 @@ import random
 import tempfile
 
 from posteriorcache.gateway.semantic import SemanticCache
-from posteriorcache.gateway.verified import VerifiedThreshold
+from posteriorcache.gateway.verified import VerifiedThreshold, make_judge, response_text
 
 VERBS = ["reset", "change", "export", "delete", "update", "recover"]
 OBJECTS = ["password", "email", "invoices", "profile photo", "billing address",
@@ -51,10 +57,23 @@ def unit_intents():
     return [("units", n, i) for n in range(1, 21) for i in range(len(UNITS))]
 
 
-def answer_text(intent) -> str:
+FAQ_STYLES = [
+    "Open Settings, choose {o}, then press {v}. Done in {k} steps.",
+    "Go to Settings > {o} and tap {v}; it takes {k} steps.",
+    "To {v} your {o}: open Settings, pick {o}, select {v}. That's {k} steps in total.",
+    "Sure! In Settings, find {o} and click {v} ({k} steps).",
+]
+UNIT_STYLES = ["{n} {a} is {x} {b}.", "That's {x} {b}.", "{n} {a} = {x} {b}",
+               "About {x} {b}.", "Converting {n} {a} gives {x} {b}."]
+
+
+def answer_text(intent, rng: random.Random | None = None) -> str:
+    """The backend's answer. With ``rng`` it is sampled from several
+    wordings, as an LLM at temperature > 0 would answer."""
     if intent[0] == "faq":
         _, verb, obj = intent
-        return f"Open Settings, choose {obj}, then press {verb}. Done in {VERBS.index(verb) + 2} steps."
+        style = rng.choice(FAQ_STYLES) if rng is not None else FAQ_STYLES[0]
+        return style.format(o=obj, v=verb, k=VERBS.index(verb) + 2)
     _, n, i = intent
     a, b, k = UNITS[i]
     if k is not None:
@@ -63,7 +82,8 @@ def answer_text(intent) -> str:
         value = n * 9 / 5 + 32
     else:
         value = (n - 32) * 5 / 9
-    return f"{n} {a} is {value:.2f} {b}."
+    style = rng.choice(UNIT_STYLES) if rng is not None else UNIT_STYLES[0]
+    return style.format(n=n, a=a, b=b, x=f"{value:.2f}")
 
 
 def wording(intent, rng: random.Random) -> str:
@@ -101,17 +121,40 @@ def zipf_sampler(items, s: float, rng: random.Random):
     return lambda: rng.choices(order, weights)[0]
 
 
-def make_cache(policy: str, value: float, seed: int) -> SemanticCache:
+class LabelAudit:
+    """Wraps a judge and scores its labels against the true intents."""
+
+    def __init__(self, judge, intent_of: dict[str, tuple]):
+        self.judge = judge
+        self.name = getattr(judge, "name", "judge")
+        self.intent_of = intent_of
+        self.uses_prompts = getattr(judge, "uses_prompts", False)
+        self.counts = {"tp": 0, "fp": 0, "tn": 0, "fn": 0}
+
+    def __call__(self, a, b, *prompts) -> bool:
+        ok = self.judge(a, b, *prompts)
+        same = self.intent_of.get(response_text(a)) == self.intent_of.get(response_text(b))
+        self.counts[("t" if ok == same else "f") + ("p" if ok else "n")] += 1
+        return ok
+
+
+def make_cache(policy: str, value: float, seed: int, judge=None) -> SemanticCache:
     if policy == "fixed":
         return SemanticCache(threshold=value)
     return SemanticCache(verifier=VerifiedThreshold(
-        max_error=value, min_sim=0.6, audit_rate=0.02, rng=random.Random(seed + 1)))
+        max_error=value, min_sim=0.6, audit_rate=0.02, rng=random.Random(seed + 1), judge=judge))
 
 
-def run(policy: str, value: float, n: int, seed: int, restart: str | None = None) -> dict:
-    """``restart``: None, "cold", "entries" or "labels" (restart at n // 2)."""
+def run(policy: str, value: float, n: int, seed: int, restart: str | None = None,
+        judge: str | None = None, paraphrase: bool = False) -> dict:
+    """``restart``: None, "cold", "entries" or "labels" (restart at n // 2).
+    ``paraphrase``: the backend words each answer differently per call;
+    ``judge`` picks the verifier's judge by name (see make_judge)."""
     rng = random.Random(seed)
-    cache = make_cache(policy, value, seed)
+    answer_rng = random.Random(seed + 99) if paraphrase else None
+    intent_of: dict[str, tuple] = {}
+    audit = LabelAudit(make_judge(judge or "anchored"), intent_of)
+    cache = make_cache(policy, value, seed, judge=audit)
     draw = {"faq": zipf_sampler(faq_intents(), 1.1, rng), "units": zipf_sampler(unit_intents(), 1.1, rng)}
     exact: dict[str, str] = {}
     out = {c: {"requests": 0, "exact": 0, "semantic": 0, "wrong": 0, "backend": 0, "late": 0}
@@ -119,7 +162,7 @@ def run(policy: str, value: float, n: int, seed: int, restart: str | None = None
     late_semantic = 0
     for step in range(n):
         if restart is not None and step == n // 2:
-            fresh = make_cache(policy, value, seed + 7)
+            fresh = make_cache(policy, value, seed + 7, judge=audit)
             if restart != "cold":
                 with tempfile.TemporaryDirectory() as tmp:
                     path = os.path.join(tmp, "snapshot.semantic")
@@ -128,7 +171,7 @@ def run(policy: str, value: float, n: int, seed: int, restart: str | None = None
             cache = fresh
         cat = "faq" if rng.random() < 0.5 else "units"
         intent = draw[cat]()
-        text, truth = wording(intent, rng), answer_text(intent)
+        text = wording(intent, rng)
         row = out[cat]
         row["requests"] += 1
         if text in exact:
@@ -139,13 +182,16 @@ def run(policy: str, value: float, n: int, seed: int, restart: str | None = None
             row["semantic"] += 1
             late_semantic += step >= n // 2
             served = hit[0]["choices"][0]["message"]["content"]
-            row["wrong"] += served != truth
+            row["wrong"] += intent_of[served] != intent
             continue
         row["backend"] += 1
         row["late"] += step >= n // 2
+        truth = answer_text(intent, answer_rng)
+        intent_of[truth] = intent
         exact[text] = truth
         cache.put(chat(text), reply(truth))
     out["late_semantic"] = late_semantic
+    out["labels"] = dict(audit.counts)
     if cache.verifier is not None:
         out["thresholds"] = cache.verifier.thresholds()
     return out
@@ -155,6 +201,7 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--requests", type=int, default=8000)
+    ap.add_argument("--judges", action="store_true", help="also compare verifier judges")
     ap.add_argument("--restart", action="store_true", help="also compare restarts at the halfway point")
     args = ap.parse_args()
     policies = [("fixed", t) for t in (0.75, 0.8, 0.85, 0.9, 0.95)] + [
@@ -177,8 +224,29 @@ def main() -> None:
         print(f"| {name} | {backend} ({backend / total:.1%}) | {late} | {sem / total:.1%} |"
               f" {wrong / total:.2%} | {faq['wrong'] / max(1, faq['requests']):.2%} |"
               f" {units['wrong'] / max(1, units['requests']):.2%} | {th_s} |")
+    if args.judges:
+        print_judges(args)
     if args.restart:
         print_restart(args)
+
+
+def print_judges(args) -> None:
+    print("\nVerifier judges (max error 2%)\n")
+    print("| backend answers | judge | backend calls | 2nd-half calls | semantic hits | wrong hits |"
+          " label accuracy | false 'agree' labels | learned threshold (faq / units) |")
+    print("|---|---|---|---|---|---|---|---|---|")
+    for paraphrase in (False, True):
+        for judge in ("jaccard", "embedding", "idf", "anchored"):
+            r = run("verified", 0.02, args.requests, args.seed, judge=judge, paraphrase=paraphrase)
+            faq, units, lab = r["faq"], r["units"], r["labels"]
+            total = sum(lab.values())
+            th = r["thresholds"]
+            th_s = " / ".join(str(th.get(c) or "none") for c in ("faq", "units"))
+            print(f"| {'sampled wordings' if paraphrase else 'deterministic'} | {judge} |"
+                  f" {faq['backend'] + units['backend']} | {faq['late'] + units['late']} |"
+                  f" {(faq['semantic'] + units['semantic']) / args.requests:.1%} |"
+                  f" {faq['wrong'] + units['wrong']} | {(lab['tp'] + lab['tn']) / max(1, total):.1%} |"
+                  f" {lab['fp']} of {total} | {th_s} |")
 
 
 def print_restart(args) -> None:
