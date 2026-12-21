@@ -20,12 +20,14 @@ services:
       - --max-concurrency=32
       - --cache-snapshot=/data/cache.jsonl
       - --batch-state-dir=/data/batches
+      - --drain-timeout=20
+    stop_grace_period: 30s  # longer than the drain, so the snapshot is always saved
     volumes:
       - cache-data:/data
     ports:
       - "8080:8080"
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8080/stats')"]
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8080/readyz')"]
       interval: 5s
       retries: 10
 

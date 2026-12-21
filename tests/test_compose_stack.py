@@ -25,6 +25,8 @@ def test_gateway_command_builds_a_working_app(tmp_path):
     args = parse_args(cmd[1:])
     assert args.host == "0.0.0.0" and args.port == 8080
     assert args.mock_replicas == 2 and args.route == "cache_aware"
+    grace = compose["services"]["gateway"]["stop_grace_period"]
+    assert int(grace.removesuffix("s")) > args.drain_delay + args.drain_timeout
     args.cache_snapshot = str(tmp_path / "cache.jsonl")  # /data only exists in the container
     assert args.batch_state_dir == "/data/batches"
     args.batch_state_dir = str(tmp_path / "batches")
