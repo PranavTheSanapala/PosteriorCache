@@ -6,6 +6,7 @@ from posteriorcache.gateway.streaming import (
     DONE,
     StreamAccumulator,
     StreamFanout,
+    StreamOrphaned,
     parse_sse_line,
     response_to_chunks,
     split_text,
@@ -172,3 +173,52 @@ def test_fanout_done_callback_runs_after_upstream_even_without_subscribers():
 
     seen, late = asyncio.run(scenario())
     assert seen == [RESPONSE["usage"]] and late == [True]
+
+
+def test_fanout_cancels_upstream_when_last_listener_leaves_if_asked():
+    chunks = list(response_to_chunks(RESPONSE))
+
+    async def scenario():
+        closed, asked, done = [], [], []
+
+        async def source():
+            try:
+                async for c in _gated(chunks, asyncio.Event()):
+                    yield c
+            finally:
+                closed.append(True)
+
+        fan = StreamFanout(source(), on_done=done.append,
+                           on_orphan=lambda f: asked.append(f.listeners) or True)
+        a, b = fan.subscribe(), fan.subscribe()
+        assert await a.__anext__() == chunks[0] and await b.__anext__() == chunks[0]
+        await a.aclose()
+        assert asked == [] and not fan.task.done()  # b is still listening
+        waiter = asyncio.create_task(fan.result())
+        await asyncio.sleep(0)
+        await b.aclose()
+        assert asked == []  # the result() waiter keeps it alive
+        waiter.cancel()
+        await asyncio.sleep(0.01)
+        return fan, closed, asked, done
+
+    fan, closed, asked, done = asyncio.run(scenario())
+    assert asked == [0] and fan.orphaned and closed == [True] and done == [fan]
+    assert isinstance(fan.error, StreamOrphaned) and fan.chunks == chunks[:2]
+
+
+def test_fanout_runs_on_when_orphan_policy_declines():
+    chunks = list(response_to_chunks(RESPONSE))
+
+    async def scenario():
+        gate = asyncio.Event()
+        fan = StreamFanout(_gated(chunks, gate), on_orphan=lambda f: False)
+        sub = fan.subscribe()
+        await sub.__anext__()
+        await sub.aclose()
+        gate.set()
+        await fan.task
+        return fan
+
+    fan = asyncio.run(scenario())
+    assert not fan.orphaned and fan.error is None and fan.accumulator.complete

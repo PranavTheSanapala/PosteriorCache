@@ -136,6 +136,10 @@ class StreamAccumulator:
         return out
 
 
+class StreamOrphaned(Exception):
+    """The shared upstream call was cancelled because every client left."""
+
+
 class StreamFanout:
     """Broadcasts one upstream chunk stream to any number of subscribers.
 
@@ -146,18 +150,28 @@ class StreamFanout:
     pump does not depend on any one subscriber: if the client that started the
     stream disconnects, the others keep going and the finished response can
     still be cached. ``on_done`` runs once the upstream ends, with this fanout.
+
+    ``on_orphan`` decides what happens when the last listener (a subscriber or
+    a :meth:`result` waiter) leaves before the upstream ends: if it returns
+    true, the upstream call is cancelled (so the backend stops generating for
+    nobody), ``orphaned`` is set and ``error`` becomes :class:`StreamOrphaned`;
+    otherwise the call runs on so its answer can be cached.
     """
 
     def __init__(
         self,
         source: AsyncIterator[Chunk],
         on_done: Callable[["StreamFanout"], None] | None = None,
+        on_orphan: Callable[["StreamFanout"], bool] | None = None,
     ) -> None:
         self.chunks: list[Chunk] = []
         self.accumulator = StreamAccumulator()
         self.done = False
         self.error: BaseException | None = None
-        self.subscribers = 0
+        self.subscribers = 0  # ever subscribed
+        self.listeners = 0  # subscribers and result() waiters still attached
+        self.orphaned = False
+        self._on_orphan = on_orphan
         self._changed = asyncio.Condition()
         self._on_done = on_done
         self._callbacks: list[Callable[["StreamFanout"], None]] = []
@@ -172,6 +186,10 @@ class StreamFanout:
                     self._changed.notify_all()
         except Exception as exc:  # surfaced to every subscriber
             self.error = exc
+        except asyncio.CancelledError:
+            if not self.orphaned:
+                raise
+            self.error = StreamOrphaned("every client left; upstream call cancelled")
         finally:
             self.done = True
             async with self._changed:
@@ -197,22 +215,37 @@ class StreamFanout:
         """Every chunk of the stream, from the start; raises the upstream
         error, if any, after the chunks that arrived before it."""
         self.subscribers += 1
+        self.listeners += 1
         sent = 0
-        while True:
-            while sent < len(self.chunks):
-                yield self.chunks[sent]
-                sent += 1
-            if self.done:
-                break
-            async with self._changed:
-                await self._changed.wait_for(lambda: self.done or len(self.chunks) > sent)
+        try:
+            while True:
+                while sent < len(self.chunks):
+                    yield self.chunks[sent]
+                    sent += 1
+                if self.done:
+                    break
+                async with self._changed:
+                    await self._changed.wait_for(lambda: self.done or len(self.chunks) > sent)
+        finally:
+            self._leave()
         if self.error is not None:
             raise self.error
+
+    def _leave(self) -> None:
+        self.listeners -= 1
+        if (self.listeners == 0 and not self.done and not self.orphaned
+                and self._on_orphan is not None and self._on_orphan(self)):
+            self.orphaned = True
+            self.task.cancel()
 
     async def result(self) -> ChatResponse:
         """Wait for the stream to end and return it as one complete response,
         for non-streaming clients that join a streamed miss."""
-        await asyncio.shield(self.task)
+        self.listeners += 1
+        try:
+            await asyncio.shield(self.task)
+        finally:
+            self._leave()
         if self.error is not None:
             raise self.error
         if not self.accumulator.complete:
