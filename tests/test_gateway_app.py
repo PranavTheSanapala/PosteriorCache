@@ -354,7 +354,10 @@ def test_stream_holds_scheduler_slot_and_sheds_before_first_byte():
             first = asyncio.create_task(
                 client.post("/v1/chat/completions", json={**body("a", 0.5), "stream": True})
             )
-            await asyncio.sleep(0.05)
+            for _ in range(500):  # a fixed sleep is flaky on a loaded machine
+                if scheduler.active:
+                    break
+                await asyncio.sleep(0.01)
             assert scheduler.active == 1
             second = await client.post(
                 "/v1/chat/completions", json={**body("b", 0.5), "stream": True}
