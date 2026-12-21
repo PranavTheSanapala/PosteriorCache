@@ -73,7 +73,9 @@ it and it:
 - answers near-duplicate prompts ("how do i reset my pasword") from a semantic
   cache, either with a fixed `--semantic-threshold` or with
   `--semantic-max-error 0.02`, which learns a safe threshold per category from
-  backend answers ([results](docs/results/verified-semantic-cache.md)),
+  backend answers ([results](docs/results/verified-semantic-cache.md)), judged
+  so that sampled rewordings still count as agreeing
+  ([judges](docs/results/semantic-judges.md)),
 - coalesces identical requests that arrive while one is already in flight,
 - uses the Bayesian admission policy (optional) so one-off traffic does not
   flush hot entries; tag traffic with an `X-PosteriorCache-Category` header,

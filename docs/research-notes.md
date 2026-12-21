@@ -223,3 +223,7 @@ Ideas brief from Kalyan, Dec 14, 2026; sources above checked the same day.
 ## Verified semantic caching (2026-12-20)
 - vCache ([arXiv:2502.03771](https://arxiv.org/abs/2502.03771), ICLR 2026) shows a single static similarity threshold cannot bound a semantic cache's error rate; it learns per-embedding decision boundaries online and guarantees a user-set error rate, using backend answers to cached-near-miss prompts as labels.
 - Our version keeps a Beta posterior per (category, similarity bin), pools labels from bins at or above (correctness is monotone in similarity), and serves only when the lower credible bound clears 1 - max_error. Result ([verified-semantic-cache.md](results/verified-semantic-cache.md)): a 2% budget makes zero wrong hits and 41% fewer late-trace backend calls than a fixed 0.95 threshold; fixed 0.90 answers 22% of unit conversions wrongly.
+
+## Verifier judges under sampling (2026-12-21)
+- A learned semantic-cache threshold is only as good as its labels. With a sampled backend (temperature > 0) a word-overlap judge labels correct rewordings as wrong (54% label accuracy here), so the verifier never opens a bin and the cache serves nothing.
+- Fix: judge with the prompts. Anchors = words that tell the cached prompt from the new one (minus stopwords); answers must treat each anchor alike and their numbers must agree (subset rule). 99.7% label accuracy under sampling, 1.9x fewer 2nd-half backend calls, 0 wrong hits ([semantic-judges.md](results/semantic-judges.md)). Lexical anchors miss synonyms; that costs hits, not correctness.

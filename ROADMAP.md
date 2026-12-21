@@ -82,6 +82,7 @@ See [docs/research-notes.md](docs/research-notes.md) for the ideas behind these.
 - [x] `/v1/embeddings` with a per-input cache: only new chunks of a batch go upstream, concurrent inputs coalesce ([results](docs/results/embedding-cache.md))
 - [x] Embedding cache in warm-restart snapshots (18.5x less compute on the first re-index after a deploy) and `/v1/embeddings` through the model cascade ([results](docs/results/embedding-cache.md#surviving-a-restart))
 - [x] Verified semantic cache: learn per-category similarity thresholds from an error budget (`--semantic-max-error`) ([results](docs/results/verified-semantic-cache.md))
+- [x] Sampling-robust verifier labels: prompt-anchored judge with number checks (`--semantic-judge`), so the verified cache still learns when the backend rewords answers ([results](docs/results/semantic-judges.md))
 - [x] Semantic cache and verifier labels in warm-restart snapshots (`--semantic-restore-weight`): 2x fewer backend calls after a deploy than a cold semantic cache ([results](docs/results/verified-semantic-cache.md#surviving-a-restart))
 - [x] Anthropic Messages API (`/v1/messages`) translated onto the chat path: one cache for OpenAI and Anthropic SDK clients, streaming events, tool use ([docs](docs/anthropic-api.md))
 - [x] Anthropic `count_tokens` with a read-only cache-hit preview (`X-PosteriorCache-Preview`), so clients see which requests would be free before sending ([docs](docs/anthropic-api.md#counting-tokens-with-a-cost-preview))
