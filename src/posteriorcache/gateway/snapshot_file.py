@@ -37,10 +37,15 @@ class SnapshotCancelled(Exception):
 
 
 def write_snapshot(
-    path: str | os.PathLike[str], snapshot: Snapshot, cancel: threading.Event | None = None
+    path: str | os.PathLike[str],
+    snapshot: Snapshot,
+    cancel: threading.Event | None = None,
+    fsync: bool = False,
 ) -> int:
     """Write ``snapshot`` to ``path``; returns the number of entries. Setting
-    ``cancel`` from another thread makes it give up at the next line."""
+    ``cancel`` from another thread makes it give up at the next line. ``fsync``
+    forces the data to disk before the rename, for a file whose loss in a power
+    cut would matter."""
     target = os.fspath(path)
     tmp = f"{target}.tmp"
     try:
@@ -58,6 +63,9 @@ def write_snapshot(
             with snapshot.commit_lock:
                 if snapshot.finish is not None:
                     f.writelines(line + "\n" for line in snapshot.finish(target))
+                if fsync:
+                    f.flush()
+                    os.fsync(f.fileno())
                 f.close()
                 os.replace(tmp, target)
     except BaseException:

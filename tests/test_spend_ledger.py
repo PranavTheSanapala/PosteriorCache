@@ -201,3 +201,94 @@ def test_stats_and_metrics_do_not_scan_history():
     client = TestClient(create_app(MockBackend(time_scale=0), ledger=ledger))
     assert client.get("/stats").json()["ledger"]["a"]["billed_dollars"] == 1.0
     assert 'posteriorcache_tenant_dollars_total{tenant="a",kind="billed"} 1.0' in client.get("/metrics").text
+
+
+DAY = 86_400
+
+
+def daily_sums(ledger):
+    sums: dict = {}
+    for d in ledger.query(group_by=("tenant", "model", "bucket"))["data"]:
+        key = d["tenant"], d["model"], d["bucket_start"] // DAY
+        n, dollars = sums.get(key, (0, 0.0))
+        sums[key] = n + d["requests"], dollars + d["billed_dollars"]
+    return {k: (n, pytest.approx(dollars)) for k, (n, dollars) in sums.items()}
+
+
+def ten_days(clock, **kw):
+    ledger = SpendLedger(default_price=(1.0, 2.0), clock=clock, **kw)
+    for hour in range(10 * 24):
+        clock.t = hour * 3600 + 5
+        for t in ("a", "b"):
+            ledger.record(t, "m", "hit" if hour % 3 == 0 else "miss", usage(1000 + hour, 10))
+    return ledger
+
+
+def test_compact_folds_old_hours_into_days_and_keeps_every_sum(tmp_path):
+    clock = Clock(0)
+    ledger = ten_days(clock, hourly_days=3, path=str(tmp_path / "ledger.json"))
+    sums, totals, spent = daily_sums(ledger), ledger.query(), ledger.spent("a")
+    removed = ledger.compact()
+    # Days 0 to 5 are more than three days old at the end of day 9.
+    assert removed == 2 * 6 * 23 and len(ledger.rows) == 2 * (6 + 4 * 24)
+    assert daily_sums(ledger) == sums
+    after = ledger.query()
+    assert after["totals"]["requests"] == totals["totals"]["requests"]
+    assert after["totals"]["billed_dollars"] == pytest.approx(totals["totals"]["billed_dollars"])
+    assert ledger.spent("a") == spent
+    data = ledger.query(tenant="a", group_by=("bucket",))["data"]
+    widths = [d["bucket_end"] - d["bucket_start"] for d in data]
+    assert widths == [DAY] * 6 + [3600] * 96
+    assert all(a["bucket_end"] == b["bucket_start"] for a, b in zip(data, data[1:]))
+    assert ledger.compact() == 0  # until the next day
+    clock.t += DAY
+    assert ledger.compact() == 2 * 23
+
+    # A restart remembers which rows are days, even with folding switched off.
+    ledger.save()
+    again = SpendLedger(default_price=(1.0, 2.0), clock=clock, path=ledger.path)
+    again.load()
+    assert again.query(group_by=("tenant", "bucket")) == ledger.query(group_by=("tenant", "bucket"))
+    assert daily_sums(again) == sums
+
+
+def test_loading_hourly_rows_over_folded_days_folds_them_too(tmp_path):
+    clock = Clock(0)
+    path = str(tmp_path / "ledger.json")
+    ten_days(clock, path=path).save()
+    folded = ten_days(clock, hourly_days=3)
+    folded.compact()
+    size = len(folded.rows)
+    folded.load(path)
+    assert len(folded.rows) == size
+    assert folded.query()["totals"]["requests"] == 2 * 480
+
+
+def test_compact_never_touches_the_current_cap_window():
+    clock = Clock(0)
+    ledger = ten_days(clock, hourly_days=1, cap_window_s=7 * DAY)
+    spent = ledger.spent("a")
+    ledger.compact()
+    assert ledger.rolled_until == 7 * DAY
+    ledger._window_start = None  # recount from the rows
+    assert ledger.spent("a") == pytest.approx(spent)
+
+
+def test_clock_jumps_cannot_split_or_close_days():
+    clock = Clock(0)
+    ledger = ten_days(clock, hourly_days=3)
+    clock.t += 1000 * DAY  # a bad clock: the last day with spend stays open
+    ledger.compact()
+    assert ledger.rolled_until == 9 * DAY
+    clock.t = 9 * DAY + 7200
+    ledger.record("a", "m", "miss", usage(1, 1))
+    assert max(b for _, _, b in ledger.rows) == 9 * DAY + 23 * 3600
+    clock.t = 2 * DAY + 7200  # and one that steps back into a folded day
+    ledger.record("late", "m", "miss", usage(1, 1))
+    assert [b for t, _, b in ledger.rows if t == "late"] == [9 * DAY]
+
+
+def test_hourly_days_must_make_sense():
+    for bad in ({"hourly_days": 0}, {"hourly_days": 1, "bucket_s": 7000, "cap_window_s": 7000}):
+        with pytest.raises(ValueError):
+            SpendLedger(**bad)
