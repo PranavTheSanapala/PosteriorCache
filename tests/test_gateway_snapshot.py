@@ -1,4 +1,5 @@
 import asyncio
+import time
 
 import httpx
 import pytest
@@ -48,8 +49,10 @@ def test_periodic_snapshot_runs_while_serving(tmp_path):
     async def scenario():
         await snap.start()
         cache.put("k", {"choices": []})
-        await asyncio.sleep(0.05)
-        assert snap.saves >= 1 and path.exists()
+        deadline = time.monotonic() + 5  # the write is on a thread: a busy disk may delay it
+        while not snap.saves and time.monotonic() < deadline:
+            await asyncio.sleep(0.005)
+        assert snap.saves >= 1 and path.exists()  # before stop(), which saves too
         await snap.stop()
 
     asyncio.run(scenario())
