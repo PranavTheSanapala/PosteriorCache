@@ -23,7 +23,7 @@ from collections import OrderedDict
 from typing import Protocol, Sequence
 
 from .backends import ChatRequest, ChatResponse
-from .response_cache import KEY_FIELDS
+from .response_cache import key_fields
 from .verified import VerifiedThreshold
 
 Vector = dict[int, float]
@@ -76,7 +76,7 @@ def split_request(body: ChatRequest) -> tuple[str, str] | None:
     last = messages[-1].get("content")
     if not isinstance(last, str):
         return None
-    context = {k: body[k] for k in KEY_FIELDS if k in body and k != "messages"}
+    context = {k: v for k, v in key_fields(body).items() if k != "messages"}
     context["history"] = list(messages[:-1])
     key = hashlib.sha256(
         json.dumps(context, sort_keys=True, separators=(",", ":")).encode()

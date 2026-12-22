@@ -57,6 +57,11 @@ def prompt_tokens(body: ChatRequest) -> int:
     return n
 
 
+def max_output_tokens(body: ChatRequest, default: int = 32) -> int:
+    """Output bound of a chat request under either of its two names."""
+    return int(body.get("max_completion_tokens") or body.get("max_tokens") or default)
+
+
 BLOCK_CHARS = 64  # about 16 tokens, the usual paged-KV block size
 
 
@@ -137,7 +142,7 @@ class MockBackend:
         cached = max(0, min(n_prompt - 1, self._prefix_hit_chars(prompt) // 4))
         self.prefix_tokens_reused += cached
         self.prompt_tokens_processed += n_prompt - cached
-        return prompt, n_prompt, int(body.get("max_tokens") or 32), n_prompt - cached
+        return prompt, n_prompt, max_output_tokens(body), n_prompt - cached
 
     async def _sleep(self, seconds: float) -> None:
         if self.time_scale > 0:

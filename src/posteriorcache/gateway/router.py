@@ -58,6 +58,7 @@ from .backends import (
     Backend,
     ChatRequest,
     ChatResponse,
+    max_output_tokens,
     list_models,
     prefix_blocks,
     prompt_text,
@@ -119,7 +120,7 @@ class _ReplicaState:
 
 
 def _size(body: ChatRequest) -> int:
-    return int(body.get("max_tokens") or 32)
+    return max_output_tokens(body)
 
 
 def is_replica_fault(exc: BaseException) -> bool:
@@ -422,7 +423,7 @@ class ReplicaRouter:
 
     async def _complete_hedged(self, body: ChatRequest, hedge: HedgePolicy) -> ChatResponse:
         loop = asyncio.get_running_loop()
-        size = int(body.get("max_tokens") or 32)
+        size = max_output_tokens(body)
         hedge.requests += 1
         tried: set[int] = set()
         running: dict[asyncio.Task, tuple[int, float, bool]] = {}

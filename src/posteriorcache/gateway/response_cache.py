@@ -17,11 +17,12 @@ from typing import Any, Callable
 from ..cache.posterior import BetaPosterior, ReuseModel
 from .backends import ChatRequest, ChatResponse
 
-# Fields that affect the completion; everything else (user, metadata) is ignored.
-KEY_FIELDS = (
-    "model", "messages", "max_tokens", "temperature", "top_p", "stop", "tools",
-    "tool_choice", "response_format", "seed", "n",
-)
+# Fields that cannot change the completion. Everything else is part of the key,
+# so an option this gateway has never heard of costs a miss, not a wrong answer.
+IGNORED_FIELDS = frozenset({
+    "stream", "stream_options", "user", "metadata", "store", "service_tier",
+    "safety_identifier", "prompt_cache_key", "prompt_cache_retention", "prompt_cache_options",
+})
 
 SNAPSHOT_VERSION = 1
 
@@ -34,10 +35,18 @@ def is_cacheable(body: ChatRequest) -> bool:
     return body.get("temperature", 1.0) == 0
 
 
+def key_fields(body: ChatRequest) -> dict[str, Any]:
+    """The part of a request that decides its answer. ``max_completion_tokens``
+    is the current name of ``max_tokens``; both spellings give the same key.
+    An explicit null means the default, as if the field were absent."""
+    out = {k: v for k, v in body.items() if k not in IGNORED_FIELDS and v is not None}
+    if "max_completion_tokens" in out:
+        out["max_tokens"] = out.pop("max_completion_tokens")
+    return out
+
+
 def request_key(body: ChatRequest) -> str:
-    canonical = json.dumps(
-        {k: body[k] for k in KEY_FIELDS if k in body}, sort_keys=True, separators=(",", ":")
-    )
+    canonical = json.dumps(key_fields(body), sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(canonical.encode()).hexdigest()
 
 
