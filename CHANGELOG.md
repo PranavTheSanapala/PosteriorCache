@@ -1,0 +1,53 @@
+# Changelog
+
+Versions follow [semantic versioning](https://semver.org). From 1.0 on, the
+stable surface is the gateway's HTTP API, its command-line flags and TOML keys,
+and the `/metrics` names. The simulator's Python API may still change between
+minor versions.
+
+## 1.0.0rc1 (2026-12-22)
+
+First release candidate. The feature set for 1.0 is complete; what remains is
+testing and documentation.
+
+### Gateway
+
+- **APIs**: OpenAI chat completions, Responses, embeddings, files, batches and
+  models; Anthropic Messages and `count_tokens`. All chat APIs share one cache.
+- **Caching**: exact response cache with Bayesian (Beta-Bernoulli) admission,
+  semantic cache with an optional error budget (`--semantic-max-error`),
+  per-input embedding cache, coalescing of identical in-flight requests, and
+  per-request `Cache-Control`.
+- **Streaming**: cached replies replay as server-sent events, and one upstream
+  stream can feed many waiting clients.
+- **Scheduling**: earliest-deadline-first queue with load shedding, and a batch
+  priority class that uses idle capacity.
+- **Several backends**: cache-aware or cost-aware routing, failover, hedged
+  requests, and a small-to-large model cascade.
+- **Tenants**: API keys, rate limits, token budgets, daily dollar caps, cache
+  isolation, a spend ledger and cost quotes.
+- **Operations**: Prometheus metrics, graceful drain, and caches, conversations,
+  batches and spend that survive a restart.
+
+### Simulator
+
+- Batching, chunked prefill, paged KV memory, prefill/decode disaggregation,
+  speculative decoding and autoscaling, on an analytical cost model that
+  `posteriorcache-calibrate` can fit to a real GPU.
+- Prefix caches (radix, block-hash, two-tier, tenant-fair) with LRU, LFU and
+  posterior policies, and replay of the Alibaba Qwen Bailian trace.
+
+### Packaging
+
+- Every command has `--version`, and a running gateway reports its version in
+  `/stats` and as `posteriorcache_build_info` in `/metrics`.
+- `posteriorcache-gateway`, `-demo` and `-loadgen` name the install command when
+  the `gateway` extra is missing, instead of failing with a traceback.
+- CI installs the built wheel in clean environments and runs every command.
+
+### Known limits
+
+- Not published on PyPI; install from the repository.
+- Performance figures come from the simulator or the mock backend, not from a
+  production GPU deployment.
+- Cache state is held by one gateway process and is not shared between gateways.

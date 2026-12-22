@@ -106,3 +106,6 @@ See [docs/research-notes.md](docs/research-notes.md) for the ideas behind these.
 - [x] `vllm bench` calibration script that fits CostModel constants on real hardware
 - [x] Optional adapter to benchmark a live OpenAI-compatible endpoint (`posteriorcache-loadgen`, docs/live-endpoint.md)
 - [x] Plots and a results report in docs/ (docs/report.md, docs/figures/, `benchmarks/make_figures.py`)
+- [x] 1.0.0rc1: changelog, `--version` and version metrics, and a CI job that installs the built wheel in clean environments and drives every command ([changelog](CHANGELOG.md))
+- [ ] Run lint in CI and fix what it finds
+- [ ] v1.0.0: tag and GitHub release once the release candidate has settled

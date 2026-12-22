@@ -446,11 +446,13 @@ GPU-only, paying only the copy time.
 | `loadgen.py` | `posteriorcache-loadgen`: streaming TTFT/TPOT benchmark of any live OpenAI-compatible endpoint ([guide](docs/live-endpoint.md)) |
 | `traces.py` | Loader for the Qwen Bailian production traces |
 | `plots.py` | Dependency-free SVG charts rebuilt from `docs/results/` tables (`benchmarks/make_figures.py`) |
+| `entrypoints.py` | Console-command wrappers: `--version` and the missing-extra hint |
 | `gateway/` | FastAPI gateway: backends, response cache, coalescing, metrics |
 
 ## Status
 
-Early development. See [ROADMAP.md](ROADMAP.md) for what is done and what is next.
+Release candidate for 1.0. [CHANGELOG.md](CHANGELOG.md) lists what is in it and its
+known limits; [ROADMAP.md](ROADMAP.md) has what is next.
 
 ## License
 
