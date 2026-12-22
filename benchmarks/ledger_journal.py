@@ -32,7 +32,8 @@ def history(days: int, path: str) -> SpendLedger:
         for t in range(TENANTS):
             for m in range(MODELS):
                 key = (f"team-{t}", f"model-{m}", ledger._bucket(now - h * 3600))
-                ledger.rows[key] = LedgerRow(40, 32_000, 8_000, 9_000, 0.16, 0.04, {"miss": 32, "hit": 8})
+                row = LedgerRow(40, 32_000, 8_000, 9_000, 0.16, 0.04, {"miss": 32, "hit": 8})
+                ledger.restore_row(key, row)
     return ledger
 
 

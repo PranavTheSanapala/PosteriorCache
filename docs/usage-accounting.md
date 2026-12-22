@@ -76,11 +76,15 @@ posteriorcache-gateway --api-keys sk-a=search,sk-b=support,sk-ops=ops \
   are appended to `<path>.journal` every `--ledger-interval` seconds (default
   5, `0` turns it off), so a crash loses at most that much spend
   ([results](results/ledger-journal.md)). Run one gateway process per path.
+- Spend is kept per hour for `--ledger-hourly-days` (default 31, `0` for
+  ever) and per UTC day before that, so the ledger stays quick to load after
+  months of traffic ([results](results/ledger-history.md)). Totals don't
+  change; with `group_by=bucket`, `bucket_end` shows which rows are days.
 - `/stats` has a `ledger` section; `/metrics` adds
   `posteriorcache_tenant_dollars_total{tenant,kind="billed|saved"}` and
   `posteriorcache_spend_cap_refused_total`, and
   `posteriorcache_ledger_journal_flushes_total` / `_failures_total` for the
-  journal.
+  journal and `posteriorcache_ledger_rows` for its size.
 
 Because cache answers are free against the cap, a team whose traffic repeats
 gets far more out of the same budget. `python benchmarks/spend_cap.py` (~2 s)
