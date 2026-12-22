@@ -21,7 +21,9 @@ Windows are fixed and aligned to the epoch (UTC midnight for the default
 cap is charged after the response, so a tenant can overdraw by one request.
 
 The ledger can be persisted to a JSON file (written atomically) so spend
-survives restarts; otherwise a deploy would reset every budget.
+survives restarts; otherwise a deploy would reset every budget. While the
+gateway runs, :mod:`.ledger_journal` appends the rows that changed to a journal
+next to that file, so a crash does not reset them either.
 """
 
 from __future__ import annotations
@@ -118,6 +120,9 @@ class SpendLedger:
         self.clock, self.path = clock, path
         self.rows: dict[tuple[str, str, float], LedgerRow] = {}
         self.refused = 0
+        # Keys of rows changed since a journal last collected them; ``None``
+        # while nobody is keeping a journal.
+        self.changed: set[tuple[str, str, float]] | None = None
         # Running spend of the current cap window, so a cap check does not
         # scan the ledger's whole history. ``None`` means "recount".
         self._window_start: float | None = None
@@ -154,6 +159,8 @@ class SpendLedger:
         key = (tenant, model, self._bucket(now))
         self.rows.setdefault(key, LedgerRow()).add(one)
         spent[tenant] = spent.get(tenant, 0.0) + one.billed_dollars
+        if self.changed is not None:
+            self.changed.add(key)
         return one
 
     # budgets --------------------------------------------------------------
@@ -288,6 +295,16 @@ class SpendLedger:
         return {"data": data, "totals": total.as_dict()}
 
     # persistence ----------------------------------------------------------
+    def restore_row(self, key: tuple[str, str, float], row: LedgerRow) -> bool:
+        """Put back a journaled row unless the ledger's own is as recent. Rows
+        only ever grow, so the one with more requests is the later one."""
+        mine = self.rows.get(key)
+        if mine is not None and mine.requests >= row.requests:
+            return False
+        self.rows[key] = row
+        self._window_start = None
+        return True
+
     def save(self, path: str | None = None) -> int:
         """Write every row to ``path`` (atomically); returns the row count."""
         path = path or self.path
@@ -302,6 +319,8 @@ class SpendLedger:
         fd, tmp = tempfile.mkstemp(dir=directory, prefix=".ledger-")
         with os.fdopen(fd, "w") as f:
             json.dump({"version": 1, "bucket_s": self.bucket_s, "rows": rows}, f)
+            f.flush()
+            os.fsync(f.fileno())
         os.replace(tmp, path)
         return len(rows)
 
