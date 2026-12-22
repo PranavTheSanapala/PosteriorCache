@@ -66,7 +66,8 @@ def response_to_chunks(response: ChatResponse) -> Iterator[Chunk]:
 
     Token logprobs, when the response has them, are spread over the content
     chunks in order (``choices[0].logprobs.content`` on each chunk, as OpenAI
-    streams them), so a consumer can judge confidence before the end."""
+    streams them), so a consumer can judge confidence before the end. Tool
+    calls follow the text, one chunk each with the whole call."""
     choice = (response.get("choices") or [{}])[0]
     message = choice.get("message", {})
     yield _chunk(response, {"role": message.get("role", "assistant"), "content": ""})
@@ -78,6 +79,10 @@ def response_to_chunks(response: ChatResponse) -> Iterator[Chunk]:
             lo, hi = len(tokens) * i // len(pieces), len(tokens) * (i + 1) // len(pieces)
             chunk["choices"][0]["logprobs"] = {"content": tokens[lo:hi]}
         yield chunk
+    for i, call in enumerate(message.get("tool_calls") or []):
+        yield _chunk(response, {"tool_calls": [{"index": i, **call}]})
+    if message.get("refusal"):
+        yield _chunk(response, {"refusal": message["refusal"]})
     yield _chunk(response, {}, choice.get("finish_reason") or "stop")
     if "usage" in response:
         yield {**_chunk(response, {}), "choices": [], "usage": response["usage"]}
@@ -90,6 +95,8 @@ class StreamAccumulator:
         self.meta: dict[str, Any] = {}
         self.role = "assistant"
         self.parts: list[str] = []
+        self.refusal: list[str] = []
+        self.tool_calls: dict[int, dict] = {}  # by streamed index
         self.finish_reason: str | None = None
         self.usage: dict | None = None
         self.logprobs: list[dict] = []
@@ -107,8 +114,35 @@ class StreamAccumulator:
             self.role = delta.get("role") or self.role
             if delta.get("content"):
                 self.parts.append(delta["content"])
+            if delta.get("refusal"):
+                self.refusal.append(delta["refusal"])
+            for piece in delta.get("tool_calls") or []:
+                self._add_tool_call(piece)
             self.logprobs.extend((choice.get("logprobs") or {}).get("content") or [])
             self.finish_reason = choice.get("finish_reason") or self.finish_reason
+
+    def _add_tool_call(self, piece: dict) -> None:
+        """The first piece of a call carries its id and name; ``arguments``
+        arrives in fragments that concatenate to one JSON string."""
+        call = self.tool_calls.setdefault(
+            piece.get("index", 0),
+            {"id": None, "type": "function", "function": {"name": "", "arguments": ""}},
+        )
+        call["id"] = piece.get("id") or call["id"]
+        call["type"] = piece.get("type") or call["type"]
+        fn = piece.get("function") or {}
+        call["function"]["name"] = fn.get("name") or call["function"]["name"]
+        call["function"]["arguments"] += fn.get("arguments") or ""
+
+    def message(self) -> dict[str, Any]:
+        text = "".join(self.parts)
+        out: dict[str, Any] = {"role": self.role, "content": text}
+        if self.tool_calls:
+            out["content"] = text or None
+            out["tool_calls"] = [self.tool_calls[i] for i in sorted(self.tool_calls)]
+        if self.refusal:
+            out["refusal"] = "".join(self.refusal)
+        return out
 
     @property
     def complete(self) -> bool:
@@ -124,7 +158,7 @@ class StreamAccumulator:
             "choices": [
                 {
                     "index": 0,
-                    "message": {"role": self.role, "content": "".join(self.parts)},
+                    "message": self.message(),
                     "finish_reason": self.finish_reason,
                 }
             ],

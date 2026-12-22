@@ -222,3 +222,62 @@ def test_fanout_runs_on_when_orphan_policy_declines():
 
     fan = asyncio.run(scenario())
     assert not fan.orphaned and fan.error is None and fan.accumulator.complete
+
+
+TOOL_CALLS = [
+    {"id": "c1", "type": "function", "function": {"name": "weather", "arguments": '{"city":"SF"}'}},
+    {"id": "c2", "type": "function", "function": {"name": "time", "arguments": "{}"}},
+]
+
+
+def tool_response(content=None):
+    message = {"role": "assistant", "content": content, "tool_calls": TOOL_CALLS}
+    return {**RESPONSE, "choices": [{"index": 0, "message": message, "finish_reason": "tool_calls"}]}
+
+
+@pytest.mark.parametrize("content", [None, "let me check"])
+def test_tool_calls_replay_and_rebuild(content):
+    acc = StreamAccumulator()
+    for chunk in response_to_chunks(tool_response(content)):
+        acc.add(chunk)
+    assert acc.response() == tool_response(content)
+
+
+def test_fragmented_tool_call_arguments_are_joined():
+    acc = StreamAccumulator()
+    for piece in [
+        {"index": 0, "id": "c1", "type": "function", "function": {"name": "weather", "arguments": ""}},
+        {"index": 0, "function": {"arguments": '{"city"'}},
+        {"index": 1, "id": "c2", "function": {"name": "time", "arguments": "{}"}},
+        {"index": 0, "function": {"arguments": ':"SF"}'}},
+    ]:
+        acc.add({"choices": [{"index": 0, "delta": {"tool_calls": [piece]}, "finish_reason": None}]})
+    assert acc.message()["tool_calls"] == TOOL_CALLS
+
+
+def test_streamed_tool_call_is_cached_with_its_calls():
+    from fastapi.testclient import TestClient
+
+    from posteriorcache.gateway.app import create_app
+    from posteriorcache.gateway.backends import MockBackend
+
+    class ToolBackend(MockBackend):
+        async def stream(self, body):
+            self.calls += 1
+            for chunk in response_to_chunks(tool_response()):
+                yield chunk
+
+    backend = ToolBackend(time_scale=0)
+    client = TestClient(create_app(backend))
+    body = {"model": "m", "temperature": 0, "messages": [{"role": "user", "content": "weather?"}]}
+    client.post("/v1/chat/completions", json={**body, "stream": True})
+    plain = client.post("/v1/chat/completions", json=body)
+    assert plain.headers["x-posteriorcache"] == "hit"
+    assert plain.json()["choices"][0]["message"]["tool_calls"] == TOOL_CALLS
+    replay = client.post("/v1/chat/completions", json={**body, "stream": True})
+    acc = StreamAccumulator()
+    for line in replay.text.splitlines():
+        if (chunk := parse_sse_line(line)) is not None:
+            acc.add(chunk)
+    assert acc.message()["tool_calls"] == TOOL_CALLS and acc.finish_reason == "tool_calls"
+    assert backend.calls == 1
