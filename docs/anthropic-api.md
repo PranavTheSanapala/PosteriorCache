@@ -45,7 +45,7 @@ replayed as events too. Gateway headers (`X-PosteriorCache`, `Age`,
 shedding reported as `overloaded_error`).
 
 `/stats` reports `gateway.requests_by_api` and `/metrics` exports
-`posteriorcache_api_requests_total{api="openai"|"anthropic"}`.
+`posteriorcache_api_requests_total{api="openai"|"anthropic"|"responses"}`.
 
 ## Counting tokens, with a cost preview
 

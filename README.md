@@ -198,6 +198,11 @@ confident instead of waiting for the whole reply
 SDKs share one cache, one scheduler and one set of tenant keys
 ([docs/anthropic-api.md](docs/anthropic-api.md)).
 
+**OpenAI Responses API**: `POST /v1/responses` works on any chat-completions
+upstream, with streaming events, function tools and stored conversations
+(`previous_response_id`), on the same shared cache
+([docs/responses-api.md](docs/responses-api.md)).
+
 **Honest usage**: replies served from cache report their prompt as
 `cached_tokens` plus billed vs saved tokens (and dollars), so client-side cost
 dashboards see the savings ([docs/usage-accounting.md](docs/usage-accounting.md)).

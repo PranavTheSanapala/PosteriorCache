@@ -86,6 +86,9 @@ See [docs/research-notes.md](docs/research-notes.md) for the ideas behind these.
 - [x] Semantic cache and verifier labels in warm-restart snapshots (`--semantic-restore-weight`): 2x fewer backend calls after a deploy than a cold semantic cache ([results](docs/results/verified-semantic-cache.md#surviving-a-restart))
 - [x] Anthropic Messages API (`/v1/messages`) translated onto the chat path: one cache for OpenAI and Anthropic SDK clients, streaming events, tool use ([docs](docs/anthropic-api.md))
 - [x] Anthropic `count_tokens` with a read-only cache-hit preview (`X-PosteriorCache-Preview`), so clients see which requests would be free before sending ([docs](docs/anthropic-api.md#counting-tokens-with-a-cost-preview))
+- [x] OpenAI Responses API (`/v1/responses`): streaming events, function tools and tenant-private stored conversations (`previous_response_id`) on any chat upstream ([docs](docs/responses-api.md))
+- [x] Cache correctness: streamed tool calls survive caching and replay; the key covers every option that can change an answer
+- [ ] Keep stored responses across restarts (snapshot alongside the response cache)
 - [x] Honest usage on cached replies: prompt reported as `cached_tokens`, billed vs saved tokens/dollars per reply (`--raw-usage` to opt out) ([docs](docs/usage-accounting.md))
 - [x] Per-tenant spend ledger (`GET /v1/usage`, per-model prices, billed vs saved dollars) and daily dollar caps (`--tenant-daily-dollars`, 429 `spend_cap`, cache hits stay free) ([docs](docs/usage-accounting.md#spend-ledger-and-daily-dollar-caps))
 - [x] Bill streams the client abandons mid-response (partial usage for uncacheable streams, full usage when a shared cacheable miss finishes), closing a spend-cap loophole ([docs](docs/usage-accounting.md#streams-the-client-abandons))
