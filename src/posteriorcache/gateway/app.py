@@ -81,6 +81,15 @@ from .embeddings import BadEmbeddingRequest, EmbeddingService
 from .costroute import current_deadline
 from .lint import lint_request
 from .response_cache import ResponseCache, is_cacheable, request_key
+from .responses import (
+    BadResponsesRequest,
+    ResponseStore,
+    ResponseStream,
+    chat_to_response,
+    new_id,
+    responses_to_chat,
+)
+from .responses import error_body as responses_error
 from .scheduler import PRIORITIES, DeadlineScheduler, Overloaded
 from .semantic import SemanticCache
 from .snapshot import CacheSnapshotter
@@ -148,7 +157,7 @@ class GatewayMetrics:
         self.cache_control = dict.fromkeys(("no_cache", "no_store", "max_age", "ttl"), 0)
         self.by_priority = {"interactive": 0, "batch": 0}
         # Requests by client wire format (Messages calls also count as chat).
-        self.by_api = {"openai": 0, "anthropic": 0}
+        self.by_api = {"openai": 0, "anthropic": 0, "responses": 0}
         # Token-count calls and their cache previews (hit = would cost nothing).
         self.count_preview = {"hit": 0, "miss": 0, "bypass": 0}
         self.quote_preview = {"hit": 0, "coalesced": 0, "miss": 0, "bypass": 0}
@@ -228,6 +237,7 @@ def create_app(
     ledger_admins: Sequence[str] = (),
     orphan_policy: str = "finish",
     orphan_min_reuse: float = 0.5,
+    responses: ResponseStore | None = None,
 ) -> FastAPI:
     """Build the gateway. ``dollars_per_mtok`` prices backend tokens so the
     gateway can report the dollars its caches saved. ``scheduler`` bounds
@@ -278,7 +288,11 @@ cache is persisted with it unless the snapshotter already names one.
     ``"posterior"`` runs it on only if the cache's posterior probability that
     the request repeats is at least ``orphan_min_reuse`` (and the client did
     not say ``no-store``). A cancelled call bills the client that started it
-    for the tokens generated so far."""
+    for the tokens generated so far.
+
+    ``responses`` keeps finished ``/v1/responses`` answers so a later request
+    can continue one with ``previous_response_id`` (:mod:`.responses`); pass a
+    :class:`~.responses.ResponseStore` to size it."""
     if orphan_policy not in ("finish", "cancel", "posterior"):
         raise ValueError("orphan_policy must be 'finish', 'cancel' or 'posterior'")
     if cache_scope not in ("shared", "tenant"):
@@ -334,6 +348,8 @@ cache is persisted with it unless the snapshotter already names one.
     if embeddings is None and hasattr(backend, "embed"):
         embeddings = EmbeddingService(backend.embed)
     app.state.embeddings = embeddings
+    responses = responses if responses is not None else ResponseStore()
+    app.state.responses = responses
     if snapshot is not None and embeddings is not None and snapshot.embeddings is None:
         snapshot.attach_embeddings(embeddings.cache)
     if snapshot is not None and semantic is not None and snapshot.semantic is None:
@@ -771,12 +787,10 @@ cache is persisted with it unless the snapshotter already names one.
 
     def passthrough_headers(response: Response) -> dict[str, str]:
         skip = {"content-length", "content-type"}
-        out = {k: v for k, v in response.headers.items() if k not in skip}
-        out["anthropic-version"] = ANTHROPIC_VERSION
-        return out
+        return {k: v for k, v in response.headers.items() if k not in skip}
 
-    async def message_events(body_iterator, model: str) -> AsyncIterator[bytes]:
-        stream = MessageStream(model)
+    async def sse_chunks(body_iterator) -> AsyncIterator[dict]:
+        """The chat chunks inside a streamed chat reply."""
         buffer = ""
         async for piece in body_iterator:
             buffer += piece.decode() if isinstance(piece, bytes) else piece
@@ -784,8 +798,13 @@ cache is persisted with it unless the snapshotter already names one.
             for line in lines:
                 chunk = parse_sse_line(line)
                 if chunk is not None:
-                    for item in stream.feed(chunk):
-                        yield item
+                    yield chunk
+
+    async def message_events(body_iterator, model: str) -> AsyncIterator[bytes]:
+        stream = MessageStream(model)
+        async for chunk in sse_chunks(body_iterator):
+            for item in stream.feed(chunk):
+                yield item
         for item in stream.finish():
             yield item
 
@@ -801,7 +820,7 @@ cache is persisted with it unless the snapshotter already names one.
             return JSONResponse(error_body(400, str(exc)), status_code=400)
         model = body["model"]
         response = await handled(as_chat_request(request, chat_body))
-        headers = passthrough_headers(response)
+        headers = passthrough_headers(response) | {"anthropic-version": ANTHROPIC_VERSION}
         if isinstance(response, StreamingResponse):
             return StreamingResponse(
                 message_events(response.body_iterator, model),
@@ -813,6 +832,83 @@ cache is persisted with it unless the snapshotter already names one.
         else:
             out = chat_to_message(data, model)
         return JSONResponse(out, status_code=response.status_code, headers=headers)
+
+    async def response_events(body_iterator, stream: ResponseStream, keep) -> AsyncIterator[bytes]:
+        try:
+            async for chunk in sse_chunks(body_iterator):
+                for item in stream.feed(chunk):
+                    yield item
+        except UPSTREAM_ERRORS as exc:  # the status line is long gone: say it in-band
+            for item in stream.fail(f"upstream failed: {type(exc).__name__}"):
+                yield item
+            return
+        last = stream.finish()
+        if stream.complete:  # before the client learns the id is final
+            keep(stream.response)
+        for item in last:
+            yield item
+
+    def response_owner(request: Request) -> str:
+        return tenants.identify(request.headers) if tenants is not None else "default"
+
+    @app.post("/v1/responses", response_model=None)
+    async def create_response(request: Request) -> Response:
+        """OpenAI Responses API: translated to a chat completion, served
+        through the same caches, scheduler and router, translated back.
+        ``previous_response_id`` continues a stored conversation."""
+        metrics.by_api["responses"] += 1
+        owner = response_owner(request)
+        try:
+            body = await request.json()
+            history = None
+            previous = body.get("previous_response_id") if isinstance(body, dict) else None
+            if previous:
+                found = responses.get(previous, owner)
+                if found is None:
+                    raise BadResponsesRequest(
+                        f"Previous response with id '{previous}' not found.",
+                        "previous_response_id", "previous_response_not_found",
+                    )
+                history = found.conversation
+            chat_body, conversation = responses_to_chat(body, history)
+        except BadResponsesRequest as exc:
+            return JSONResponse(responses_error(str(exc), exc.param, exc.code), status_code=400)
+        except ValueError as exc:
+            return JSONResponse(responses_error(f"invalid JSON: {exc}"), status_code=400)
+
+        def keep(response: dict) -> None:
+            if body.get("store") is not False:
+                responses.put(response, conversation, owner)
+
+        response_id, created = new_id("resp"), time.time()
+        reply = await handled(as_chat_request(request, chat_body))
+        headers = passthrough_headers(reply)
+        if isinstance(reply, StreamingResponse):
+            return StreamingResponse(
+                response_events(reply.body_iterator, ResponseStream(body, response_id, created), keep),
+                media_type="text/event-stream", headers=headers,
+            )
+        data = json.loads(reply.body)
+        if reply.status_code < 400:
+            data = chat_to_response(data, body, response_id, created)
+            keep(data)
+        return JSONResponse(data, status_code=reply.status_code, headers=headers)
+
+    def no_response(response_id: str) -> JSONResponse:
+        return JSONResponse(
+            responses_error(f"Response with id '{response_id}' not found."), status_code=404
+        )
+
+    @app.get("/v1/responses/{response_id}")
+    async def get_response(response_id: str, request: Request) -> JSONResponse:
+        found = responses.get(response_id, response_owner(request))
+        return no_response(response_id) if found is None else JSONResponse(found.response)
+
+    @app.delete("/v1/responses/{response_id}")
+    async def delete_response(response_id: str, request: Request) -> JSONResponse:
+        if not responses.delete(response_id, response_owner(request)):
+            return no_response(response_id)
+        return JSONResponse({"id": response_id, "object": "response", "deleted": True})
 
     @app.post("/v1/messages/count_tokens")
     async def count_message_tokens(request: Request) -> JSONResponse:
@@ -1044,6 +1140,7 @@ cache is persisted with it unless the snapshotter already names one.
     @app.get("/stats")
     async def stats() -> dict[str, Any]:
         out = {"gateway": metrics.as_dict(), "cache": cache.stats(), "drain": drain.stats()}
+        out["responses"] = {"stored": len(responses), "max_entries": responses.max_entries}
         if scheduler is not None:
             out["scheduler"] = scheduler.stats()
         if hasattr(backend, "stats"):  # e.g. a ReplicaRouter
@@ -1099,7 +1196,7 @@ def render_prometheus(
     for priority, n in metrics.by_priority.items():
         lines.append(f'posteriorcache_priority_requests_total{{priority="{priority}"}} {n}')
     lines += [
-        "# HELP posteriorcache_api_requests_total Requests by client API (openai chat, anthropic messages).",
+        "# HELP posteriorcache_api_requests_total Requests by client API (openai chat, anthropic messages, openai responses).",
         "# TYPE posteriorcache_api_requests_total counter",
         *(f'posteriorcache_api_requests_total{{api="{api}"}} {n}' for api, n in metrics.by_api.items()),
         "# HELP posteriorcache_count_tokens_total Token-count calls by cache preview.",

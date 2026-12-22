@@ -21,6 +21,7 @@ dev = [
     "python-multipart>=0.0.9",
     "pyyaml>=6",
     "anthropic>=0.40",
+    "openai>=1.66",
     "tomli>=2; python_version < '3.11'",
 ]
 

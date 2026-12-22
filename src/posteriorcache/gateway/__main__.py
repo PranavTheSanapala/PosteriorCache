@@ -13,6 +13,7 @@ from .drain import serve
 from .embeddings import EmbeddingCache, EmbeddingService
 from .response_cache import ResponseCache
 from .hedging import HedgePolicy
+from .responses import ResponseStore
 from .router import POLICIES, ReplicaRouter
 from .scheduler import DeadlineScheduler
 from .semantic import SemanticCache
@@ -297,6 +298,18 @@ def build_parser() -> argparse.ArgumentParser:
         type=float,
         default=0.0,
         help="backend price in $ per 1M tokens, to report dollars saved",
+    )
+    p.add_argument(
+        "--response-store-size",
+        type=int,
+        default=10_000,
+        help="/v1/responses answers kept in memory for previous_response_id (0: keep none)",
+    )
+    p.add_argument(
+        "--response-store-days",
+        type=float,
+        default=30.0,
+        help="days a stored response can still be continued or fetched",
     )
     p.add_argument(
         "--raw-usage",
@@ -588,6 +601,7 @@ def build_app(args: argparse.Namespace):
         honest_usage=not args.raw_usage,
         orphan_policy=args.orphan_policy,
         orphan_min_reuse=args.orphan_min_reuse,
+        responses=ResponseStore(args.response_store_size, args.response_store_days * 86_400),
         ledger=ledger,
         ledger_admins=[t.strip() for t in args.ledger_admins.split(",") if t.strip()],
     )

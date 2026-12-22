@@ -151,3 +151,132 @@ def test_store_is_private_bounded_and_expires():
     assert store.delete("resp_2", "team-a") and store.get("resp_2", "team-a") is None
     now[0] = 11
     assert store.get("resp_1", "team-a") is None and len(store) == 0
+
+
+# --- over HTTP ---------------------------------------------------------------
+
+from fastapi.testclient import TestClient  # noqa: E402
+
+from posteriorcache.gateway.app import create_app  # noqa: E402
+from posteriorcache.gateway.backends import MockBackend  # noqa: E402
+from posteriorcache.gateway.tenants import TenantLimiter  # noqa: E402
+
+
+class Recorder(MockBackend):
+    """Mock backend that remembers the chat bodies it was sent."""
+
+    def __init__(self):
+        super().__init__(time_scale=0)
+        self.bodies = []
+
+    def _account(self, body):
+        self.bodies.append(body)
+        return super()._account(body)
+
+
+BODY = {"model": "m", "input": "hi", "temperature": 0, "max_output_tokens": 16}
+
+
+def test_route_shares_cache_with_chat_but_not_ids():
+    backend = Recorder()
+    client = TestClient(create_app(backend))
+    chat = client.post("/v1/chat/completions", json={
+        "model": "m", "temperature": 0, "max_tokens": 16,
+        "messages": [{"role": "user", "content": "hi"}]}).json()
+    first, second = (client.post("/v1/responses", json=BODY) for _ in range(2))
+    assert first.headers["x-posteriorcache"] == "hit" and backend.calls == 1
+    text = first.json()["output"][0]["content"][0]["text"]
+    assert text == chat["choices"][0]["message"]["content"]
+    assert first.json()["id"] != second.json()["id"]
+    assert first.json()["usage"]["input_tokens_details"]["cached_tokens"] > 0
+    stats = client.get("/stats").json()
+    assert stats["gateway"]["requests_by_api"] == {"openai": 1, "anthropic": 0, "responses": 2}
+    assert stats["responses"]["stored"] == 2
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_previous_response_id_continues_without_old_instructions(stream):
+    backend = Recorder()
+    client = TestClient(create_app(backend))
+    r = client.post("/v1/responses", json={**BODY, "instructions": "be brief", "stream": stream})
+    if stream:
+        first = json.loads(r.text.strip().split("\n")[-1][len("data: "):])["response"]
+    else:
+        first = r.json()
+    answer = first["output"][0]["content"][0]["text"]
+    follow = client.post("/v1/responses", json={
+        **BODY, "input": "and then?", "previous_response_id": first["id"]})
+    assert follow.status_code == 200 and follow.json()["previous_response_id"] == first["id"]
+    assert backend.bodies[-1]["messages"] == [
+        {"role": "user", "content": "hi"}, {"role": "assistant", "content": answer},
+        {"role": "user", "content": "and then?"}]
+
+
+def test_store_false_get_and_delete():
+    client = TestClient(create_app(MockBackend(time_scale=0)))
+    unsaved = client.post("/v1/responses", json={**BODY, "store": False}).json()
+    assert client.get(f"/v1/responses/{unsaved['id']}").status_code == 404
+    saved = client.post("/v1/responses", json=BODY).json()
+    url = f"/v1/responses/{saved['id']}"
+    assert client.get(url).json() == saved
+    assert client.delete(url).json()["deleted"] and client.get(url).status_code == 404
+    r = client.post("/v1/responses", json={**BODY, "previous_response_id": saved["id"]})
+    assert r.status_code == 400 and r.json()["error"]["code"] == "previous_response_not_found"
+
+
+def test_tenants_cannot_reach_each_others_responses():
+    tenants = TenantLimiter(api_keys={"sk-a": "a", "sk-b": "b"})
+    client = TestClient(create_app(MockBackend(time_scale=0), tenants=tenants))
+    a, b = ({"authorization": f"Bearer sk-{t}"} for t in "ab")
+    assert client.post("/v1/responses", json=BODY).status_code == 401
+    made = client.post("/v1/responses", json=BODY, headers=a).json()["id"]
+    assert client.get(f"/v1/responses/{made}", headers=a).status_code == 200
+    assert client.get(f"/v1/responses/{made}", headers=b).status_code == 404
+    assert client.delete(f"/v1/responses/{made}", headers=b).status_code == 404
+    stolen = client.post("/v1/responses", json={**BODY, "previous_response_id": made}, headers=b)
+    assert stolen.status_code == 400
+
+
+def test_upstream_failure_mid_stream_becomes_a_failed_event():
+    class Broken(MockBackend):
+        async def stream(self, body):
+            yield {"model": "m", "choices": [{"delta": {"content": "par"}, "finish_reason": None}]}
+            raise OSError("gone")
+
+    client = TestClient(create_app(Broken(time_scale=0)))
+    r = client.post("/v1/responses", json={**BODY, "stream": True})
+    assert "event: response.failed" in r.text and "response.completed" not in r.text
+    assert client.get("/stats").json()["responses"]["stored"] == 0
+
+
+def test_official_openai_sdk_talks_to_gateway():
+    openai = pytest.importorskip("openai")
+    app = create_app(MockBackend(time_scale=0))
+    sdk = openai.OpenAI(api_key="x", base_url="http://testserver/v1", http_client=TestClient(app))
+    first = sdk.responses.create(**BODY)
+    assert first.output_text and first.status == "completed"
+    with sdk.responses.stream(model="m", input="more", previous_response_id=first.id) as stream:
+        deltas = "".join(e.delta for e in stream if e.type == "response.output_text.delta")
+        final = stream.get_final_response()
+    assert deltas == final.output_text and final.usage.output_tokens > 0
+    assert sdk.responses.retrieve(final.id).previous_response_id == first.id
+    sdk.responses.delete(final.id)
+    with pytest.raises(openai.NotFoundError):
+        sdk.responses.retrieve(final.id)
+    with pytest.raises(openai.BadRequestError, match="web_search"):
+        sdk.responses.create(model="m", input="hi", tools=[{"type": "web_search"}])
+
+
+def test_sdk_reads_streamed_tool_calls():
+    openai = pytest.importorskip("openai")
+
+    class ToolBackend(MockBackend):
+        async def stream(self, body):
+            for chunk in response_to_chunks(chat_reply(None, "tool_calls", tool_calls=[CALL])):
+                yield chunk
+
+    sdk = openai.OpenAI(api_key="x", base_url="http://testserver/v1",
+                        http_client=TestClient(create_app(ToolBackend(time_scale=0))))
+    with sdk.responses.stream(model="m", input="weather?") as stream:
+        call = stream.get_final_response().output[0]
+    assert (call.type, call.call_id, json.loads(call.arguments)) == ("function_call", "c1", {"city": "SF"})
