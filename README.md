@@ -2,6 +2,13 @@
 
 Cheaper, faster LLM inference through smarter caching and scheduling.
 
+**[See it working: the one-minute interactive explainer](https://pranavthesanapala.github.io/PosteriorCache/)**
+
+**In plain words:** every question sent to an AI model costs money and time,
+even when someone asked the same thing a minute ago. PosteriorCache sits
+between an app and its model, reuses answers when it can, and learns which
+answers are worth keeping in limited memory.
+
 PosteriorCache has two parts:
 
 1. **A serving simulator** (pure Python, no GPU needed) that models an LLM
