@@ -393,6 +393,14 @@ def build_parser() -> argparse.ArgumentParser:
         "--tenant-daily-dollars)",
     )
     p.add_argument(
+        "--ledger-interval",
+        type=float,
+        default=5.0,
+        metavar="SECONDS",
+        help="journal changed spend rows to PATH.journal this often, so a crash loses at "
+        "most this much of a tenant's daily cap (0 = save on shutdown only)",
+    )
+    p.add_argument(
         "--model-prices",
         type=_model_prices,
         default=None,
@@ -606,6 +614,7 @@ def build_app(args: argparse.Namespace):
         responses=ResponseStore(args.response_store_size, args.response_store_days * 86_400),
         ledger=ledger,
         ledger_admins=[t.strip() for t in args.ledger_admins.split(",") if t.strip()],
+        ledger_interval_s=args.ledger_interval or None,
     )
 
 

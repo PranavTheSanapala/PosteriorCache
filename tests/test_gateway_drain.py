@@ -135,3 +135,25 @@ def test_timeout_cuts_an_endless_stream_and_still_saves(gateway, tmp_path):
         assert time.monotonic() - start >= 1  # it did wait for the stream
     assert snap.exists()
     json.loads(ledger.read_text())
+
+
+def test_kill_dash_nine_does_not_reset_a_daily_cap(gateway, tmp_path):
+    ledger = tmp_path / "ledger.json"
+    flags = (
+        f"--usage-ledger={ledger}", "--ledger-interval=0.05",
+        "--price-per-mtok=1000", "--tenant-daily-dollars=0.001",
+    )
+    proc, url = gateway(*flags)
+    assert httpx.post(url + "/v1/chat/completions", json=BODY).status_code == 200
+    journal = tmp_path / "ledger.json.journal"
+    wait_for(journal.exists, 10)
+    proc.kill()
+    proc.wait(timeout=15)
+    assert not ledger.exists()
+
+    _, url = gateway(*flags)
+    other = {**BODY, "messages": [{"role": "user", "content": "something else"}]}
+    r = httpx.post(url + "/v1/chat/completions", json=other)
+    assert r.status_code == 429 and r.json()["error"]["code"] == "spend_cap"
+    assert httpx.get(url + "/stats").json()["ledger_journal"]["replayed_rows"] == 1
+    assert "posteriorcache_ledger_journal_flushes_total" in httpx.get(url + "/metrics").text

@@ -113,6 +113,17 @@ def test_cli_builds_ledger(tmp_path):
     assert ledger.cap_of("team-x") == 20.0 and ledger.path.endswith("l.json")
 
 
+def test_ledger_interval_zero_saves_only_on_shutdown(tmp_path):
+    from posteriorcache.gateway.__main__ import build_app, build_parser
+
+    argv = ["--usage-ledger", str(tmp_path / "l.json"), "--ledger-interval"]
+    for value, expected in (("0", None), ("2", 2.0)):
+        with TestClient(build_app(build_parser().parse_args([*argv, value]))) as client:
+            assert client.get("/stats").json()["ledger_journal"]["interval_s"] == expected
+    with TestClient(build_app(build_parser().parse_args(["--usage-ledger"]))) as client:
+        assert "ledger_journal" not in client.get("/stats").json()
+
+
 async def leave_after_first_chunk(app, request, key="sk-a"):
     """Drive the ASGI app as a client that disconnects once the first SSE
     bytes arrive (TestClient and httpx always read the whole body)."""

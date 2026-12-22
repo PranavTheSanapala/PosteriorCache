@@ -102,6 +102,7 @@ from .streaming import (
     sse,
 )
 from .ledger import SpendCapExceeded, SpendLedger
+from .ledger_journal import LedgerJournal
 from .tenants import RateLimited, TenantLimiter, UnknownKey
 from .usage import partial_usage, served_response, served_usage, usage_headers
 
@@ -235,6 +236,7 @@ def create_app(
     honest_usage: bool = True,
     ledger: SpendLedger | None = None,
     ledger_admins: Sequence[str] = (),
+    ledger_interval_s: float | None = 5.0,
     orphan_policy: str = "finish",
     orphan_min_reuse: float = 0.5,
     responses: ResponseStore | None = None,
@@ -281,7 +283,9 @@ def create_app(
     the ledger's per-tenant dollar caps on backend-bound requests (429
     ``spend_cap``). A tenant's key sees only its own spend; tenants named in
     ``ledger_admins`` may read everyone's. A ledger with a path is loaded at
-    startup and saved on shutdown.
+    startup and saved on shutdown; in between, changed rows are journaled every
+    ``ledger_interval_s`` seconds (``None``: never) so a crash does not reset
+    anyone's cap (:mod:`.ledger_journal`).
 
     ``orphan_policy`` decides what happens to a streamed cacheable miss when
     every client listening to it disconnects: ``"finish"`` lets the upstream
@@ -302,14 +306,18 @@ def create_app(
     if snapshot is not None and snapshot.cache is not cache:
         raise ValueError("snapshot must wrap the gateway's response cache")
 
+    journal = (
+        LedgerJournal(ledger, ledger_interval_s) if ledger is not None and ledger.path else None
+    )
+
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+        if journal is not None:  # first: resumed batches spend against it
+            await journal.start()
         if snapshot is not None:
             await snapshot.start()
         if batches is not None:
             await batches.resume()
-        if ledger is not None and ledger.path:
-            ledger.load()
         try:
             yield
         finally:
@@ -317,8 +325,8 @@ def create_app(
                 await batches.aclose()
             if snapshot is not None:
                 await snapshot.stop()
-            if ledger is not None and ledger.path:
-                ledger.save()
+            if journal is not None:
+                await journal.stop()
 
     app = FastAPI(title="PosteriorCache gateway", lifespan=lifespan)
     drain = DrainState()
@@ -1084,6 +1092,7 @@ def create_app(
             embeddings=embeddings,
             semantic=semantic,
             ledger=ledger,
+            journal=journal,
             drain=drain,
         )
 
@@ -1165,6 +1174,8 @@ def create_app(
                 t: {**ledger.query(tenant=t, group_by=())["totals"], "budget": ledger.budget(t)}
                 for t in ledger.tenants()
             } | {"refused": ledger.refused}
+        if journal is not None:
+            out["ledger_journal"] = journal.stats()
         return out
 
     app.add_middleware(DrainMiddleware, state=drain)  # added last, so outermost
@@ -1183,6 +1194,7 @@ def render_prometheus(
     embeddings: EmbeddingService | None = None,
     semantic: SemanticCache | None = None,
     ledger: SpendLedger | None = None,
+    journal: LedgerJournal | None = None,
     drain: DrainState | None = None,
 ) -> str:
     """Metrics in the Prometheus text exposition format."""
@@ -1361,6 +1373,15 @@ def render_prometheus(
             "# HELP posteriorcache_spend_cap_refused_total Backend-bound requests refused by a dollar cap.",
             "# TYPE posteriorcache_spend_cap_refused_total counter",
             f"posteriorcache_spend_cap_refused_total {ledger.refused}",
+        ]
+    if journal is not None:
+        lines += [
+            "# HELP posteriorcache_ledger_journal_flushes_total Appends of changed spend rows to the ledger journal.",
+            "# TYPE posteriorcache_ledger_journal_flushes_total counter",
+            f"posteriorcache_ledger_journal_flushes_total {journal.flushes}",
+            "# HELP posteriorcache_ledger_journal_failures_total Ledger or journal writes that failed (retried).",
+            "# TYPE posteriorcache_ledger_journal_failures_total counter",
+            f"posteriorcache_ledger_journal_failures_total {journal.failures}",
         ]
     lines += [
         "# HELP posteriorcache_streams_total Streaming (SSE) responses, and those cut short.",
