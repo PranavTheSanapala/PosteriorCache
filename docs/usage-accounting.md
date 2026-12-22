@@ -72,10 +72,15 @@ posteriorcache-gateway --api-keys sk-a=search,sk-b=support,sk-ops=ops \
   `Retry-After` pointing at UTC midnight, but only for requests that need the
   backend. Cache answers stay free and keep flowing.
 - With a path, the ledger is loaded at startup and saved on shutdown, so a
-  deploy doesn't reset anyone's budget.
+  deploy doesn't reset anyone's budget. While the gateway runs, changed rows
+  are appended to `<path>.journal` every `--ledger-interval` seconds (default
+  5, `0` turns it off), so a crash loses at most that much spend
+  ([results](results/ledger-journal.md)). Run one gateway process per path.
 - `/stats` has a `ledger` section; `/metrics` adds
   `posteriorcache_tenant_dollars_total{tenant,kind="billed|saved"}` and
-  `posteriorcache_spend_cap_refused_total`.
+  `posteriorcache_spend_cap_refused_total`, and
+  `posteriorcache_ledger_journal_flushes_total` / `_failures_total` for the
+  journal.
 
 Because cache answers are free against the cap, a team whose traffic repeats
 gets far more out of the same budget. `python benchmarks/spend_cap.py` (~2 s)
