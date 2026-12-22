@@ -118,6 +118,10 @@ class SpendLedger:
         self.clock, self.path = clock, path
         self.rows: dict[tuple[str, str, float], LedgerRow] = {}
         self.refused = 0
+        # Running spend of the current cap window, so a cap check does not
+        # scan the ledger's whole history. ``None`` means "recount".
+        self._window_start: float | None = None
+        self._window_spent: dict[str, float] = {}
 
     # pricing --------------------------------------------------------------
     def price_of(self, model: str) -> Price:
@@ -145,8 +149,11 @@ class SpendLedger:
         else:
             one.billed_input_tokens, one.billed_output_tokens = prompt, completion
             one.billed_dollars = dollars
-        key = (tenant, model, self._bucket(self.clock()))
+        now = self.clock()
+        spent = self._spent_in_window(now)
+        key = (tenant, model, self._bucket(now))
         self.rows.setdefault(key, LedgerRow()).add(one)
+        spent[tenant] = spent.get(tenant, 0.0) + one.billed_dollars
         return one
 
     # budgets --------------------------------------------------------------
@@ -158,10 +165,21 @@ class SpendLedger:
         start = math.floor(now / self.cap_window_s) * self.cap_window_s
         return start, start + self.cap_window_s
 
+    def _spent_in_window(self, now: float) -> dict[str, float]:
+        """Billed dollars per tenant in the window of ``now``: kept as a running
+        total, recounted only when the window rolls over or rows are loaded."""
+        start, _ = self.window(now)
+        if start != self._window_start:
+            totals: dict[str, float] = {}
+            for (t, _, b), row in self.rows.items():
+                if b >= start:
+                    totals[t] = totals.get(t, 0.0) + row.billed_dollars
+            self._window_start, self._window_spent = start, totals
+        return self._window_spent
+
     def spent(self, tenant: str) -> float:
         """Dollars ``tenant`` was billed in the current cap window."""
-        start, _ = self.window()
-        return sum(r.billed_dollars for (t, _, b), r in self.rows.items() if t == tenant and b >= start)
+        return self._spent_in_window(self.clock()).get(tenant, 0.0)
 
     def check_cap(self, tenant: str) -> None:
         """Refuse a backend-bound request once the window's spend hits the cap."""
@@ -299,4 +317,5 @@ class SpendLedger:
         for d in doc.get("rows", []):
             key = (str(d["tenant"]), str(d["model"]), float(d["bucket"]))
             self.rows.setdefault(key, LedgerRow()).add(LedgerRow.from_dict(d))
+        self._window_start = None
         return len(doc.get("rows", []))

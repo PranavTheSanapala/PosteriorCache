@@ -117,3 +117,41 @@ def test_quote_flags_cap_overrun_and_refusal():
     assert q["refused"] is True and q["budget"]["remaining_dollars"] == 0
     assert ledger.quote("acme", "m", 10, 10, cached=True)["refused"] is False  # hits stay free
     assert ledger.quote("other", "m", 10, 10)["refused"] is False
+
+
+def test_running_window_spend_matches_a_full_recount(tmp_path):
+    clock = Clock(0)
+    path = str(tmp_path / "ledger.json")
+    ledger = SpendLedger(default_price=(1.0, 2.0), bucket_s=100, cap_window_s=1000, clock=clock, path=path)
+
+    def recount(tenant):
+        start, _ = ledger.window()
+        return sum(r.billed_dollars for (t, _, b), r in ledger.rows.items() if t == tenant and b >= start)
+
+    for i in range(60):
+        clock.t = i * 55  # crosses three windows
+        ledger.record(f"t{i % 3}", f"m{i % 2}", "hit" if i % 5 == 0 else "miss", usage(1000 + i, 10))
+        for t in ("t0", "t1", "t2", "absent"):
+            assert ledger.spent(t) == pytest.approx(recount(t))
+    clock.t = 1500  # the clock steps back into an earlier window
+    assert ledger.spent("t1") == pytest.approx(recount("t1"))
+    ledger.save()
+    before = ledger.spent("t1")
+    ledger.load()  # merges on top, so the window's spend doubles
+    assert ledger.spent("t1") == pytest.approx(2 * before) == pytest.approx(recount("t1"))
+
+
+def test_cap_check_does_not_scan_history():
+    class CountingRows(dict):
+        scans = 0
+
+        def items(self):
+            CountingRows.scans += 1
+            return super().items()
+
+    ledger = SpendLedger(default_price=(1.0, 1.0), default_cap=100.0, clock=Clock(10))
+    ledger.rows = CountingRows()
+    for _ in range(50):
+        ledger.check_cap("t")
+        ledger.record("t", "m", "miss", usage(10, 10))
+    assert CountingRows.scans == 1
