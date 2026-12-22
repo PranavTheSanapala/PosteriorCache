@@ -14,9 +14,10 @@ deploy then sends only the changed chunks upstream instead of the corpus.
 Conversations stored for the Responses API go to ``<path>.responses``, so a
 ``previous_response_id`` handed out before a deploy still works after it.
 
-Saving runs on the event loop (the cache is not thread-safe); serialising
-10,000 cache entries takes a few tens of milliseconds, a full store of 10,000
-responses about 0.2 s.
+A periodic save captures references to the entries on the event loop (the
+caches are not thread-safe) and serialises and writes them on a worker thread,
+so open streams keep flowing. The save at shutdown runs in one go; nothing is
+being served then.
 """
 
 from __future__ import annotations
@@ -25,12 +26,14 @@ import asyncio
 import logging
 import os
 import time
+from collections.abc import Iterator
 from typing import Any
 
 from .embeddings import EmbeddingCache
 from .semantic import SemanticCache
 from .response_cache import ResponseCache
 from .responses import ResponseStore
+from .snapshot_file import write_snapshot_async
 
 log = logging.getLogger(__name__)
 
@@ -130,29 +133,51 @@ class CacheSnapshotter:
                 self.responses_restored = 0
         return self.restored
 
-    def save(self) -> int:
-        start = time.perf_counter()
-        try:
-            self.last_saved_entries = self.cache.save(self.path)
-            if self.embeddings is not None:
-                self.last_saved_embeddings = self.embeddings.save(self.embeddings_path)
-            if self.semantic is not None:
-                self.last_saved_semantic = self.semantic.save(self.semantic_path)
-            if self.responses is not None:
-                self.last_saved_responses = self.responses.save(self.responses_path)
-        except OSError as exc:
-            log.warning("cache snapshot to %s failed: %s", self.path, exc)
-            self.failures += 1
-            return 0
+    def _targets(self) -> Iterator[tuple[str, Any, str | os.PathLike[str] | None]]:
+        """(name of the counter, what to save, where) for everything attached."""
+        yield "last_saved_entries", self.cache, self.path
+        if self.embeddings is not None:
+            yield "last_saved_embeddings", self.embeddings, self.embeddings_path
+        if self.semantic is not None:
+            yield "last_saved_semantic", self.semantic, self.semantic_path
+        if self.responses is not None:
+            yield "last_saved_responses", self.responses, self.responses_path
+
+    def _saved(self, start: float) -> int:
         self.last_save_seconds = time.perf_counter() - start
         self.saves += 1
         return self.last_saved_entries
+
+    def _save_failed(self, exc: OSError) -> int:
+        log.warning("cache snapshot to %s failed: %s", self.path, exc)
+        self.failures += 1
+        return 0
+
+    def save(self) -> int:
+        """Save everything in one go, holding the event loop throughout."""
+        start = time.perf_counter()
+        try:
+            for counter, source, path in self._targets():
+                setattr(self, counter, source.save(path))
+        except OSError as exc:
+            return self._save_failed(exc)
+        return self._saved(start)
+
+    async def save_async(self) -> int:
+        """Save everything while the event loop keeps serving requests."""
+        start = time.perf_counter()
+        try:
+            for counter, source, path in self._targets():
+                setattr(self, counter, await write_snapshot_async(path, source.snapshot()))
+        except OSError as exc:
+            return self._save_failed(exc)
+        return self._saved(start)
 
     async def _run(self) -> None:
         assert self.interval_s is not None
         while True:
             await asyncio.sleep(self.interval_s)
-            self.save()
+            await self.save_async()
 
     async def start(self) -> None:
         self.restore()
@@ -161,7 +186,7 @@ class CacheSnapshotter:
 
     async def stop(self) -> None:
         if self._task is not None:
-            self._task.cancel()
+            self._task.cancel()  # a half-written save is dropped; see below
             try:
                 await self._task
             except asyncio.CancelledError:

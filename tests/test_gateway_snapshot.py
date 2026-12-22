@@ -1,5 +1,6 @@
 import asyncio
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 
@@ -178,3 +179,51 @@ def test_unreadable_or_disabled_response_store_does_not_stop_the_gateway(tmp_pat
     off = build_app(build_parser().parse_args(argv + ["--response-store-size", "0"]))
     with TestClient(off) as client:
         assert "responses_restored" not in client.get("/stats").json()["snapshot"]
+
+
+def test_periodic_save_serves_requests_while_it_writes(tmp_path):
+    """Requests finish while a save of a full cache is under way, and what
+    they add does not disturb the file being written."""
+    path = tmp_path / "cache.jsonl"
+    cache = ResponseCache(max_entries=5_000)
+    for i in range(5_000):
+        cache.put(f"k{i}", {"choices": [{"message": {"content": "word " * 100}}]})
+    snap = CacheSnapshotter(cache, path, interval_s=None)
+    app = create_app(MockBackend(time_scale=0), cache=cache, snapshot=snap)
+
+    async def scenario():
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://gw") as client:
+            save = asyncio.create_task(snap.save_async())
+            served = 0
+            while not save.done():
+                r = await client.post("/v1/chat/completions", json=body(f"new {served}"))
+                assert r.status_code == 200
+                served += not save.done()
+            assert await save == 5_000
+        return served
+
+    assert asyncio.run(scenario()) >= 1
+    restored = ResponseCache(max_entries=10_000)
+    assert restored.load(path) == 5_000
+
+
+def test_shutdown_in_the_middle_of_a_periodic_save_still_saves(tmp_path):
+    path = tmp_path / "cache.jsonl"
+    cache = ResponseCache(max_entries=5_000)
+    for i in range(5_000):
+        cache.put(f"k{i}", {"choices": [{"message": {"content": "word " * 100}}]})
+    snap = CacheSnapshotter(cache, path, interval_s=0.001)
+
+    async def scenario():
+        await snap.start()
+        while not (tmp_path / "cache.jsonl.tmp").exists():
+            await asyncio.sleep(0)
+        cache.put("last", {"choices": []})
+        await snap.stop()
+
+    asyncio.run(scenario())
+    assert snap.saves == 1  # the interrupted one does not count
+    restored = ResponseCache(max_entries=10_000)
+    assert restored.load(path) == 5_000 and restored.get("last") == {"choices": []}
+    assert not (tmp_path / "cache.jsonl.tmp").exists()
