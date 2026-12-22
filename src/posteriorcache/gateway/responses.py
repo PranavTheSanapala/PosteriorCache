@@ -1,0 +1,473 @@
+"""OpenAI Responses API (``POST /v1/responses``) on top of the chat gateway.
+
+Like :mod:`.anthropic`, this is a translation, not a second pipeline: a
+Responses request becomes the equivalent chat completion, runs through the
+normal path (caches, tenants, scheduler, router, cascade) and the answer is
+translated back, so all three APIs share one cache. Text-only messages
+collapse to plain strings because that is how chat clients send them, and the
+cache key is computed on the translated body.
+
+* ``responses_to_chat``: request body to chat body plus the conversation,
+* ``chat_to_response``: complete answer to a ``response`` object,
+* ``ResponseStream``: chat chunks to the ``response.*`` event sequence,
+* ``ResponseStore``: finished responses kept for ``previous_response_id``.
+
+Only what a chat backend can do is accepted. Hosted tools (web search, file
+search, ...), background mode, ``conversation`` and prompt templates are
+refused with a 400 instead of being silently dropped.
+"""
+
+from __future__ import annotations
+
+import json
+import time
+import uuid
+from collections import OrderedDict
+from dataclasses import dataclass
+from typing import Any, Callable
+
+INCOMPLETE_REASONS = {"length": "max_output_tokens", "content_filter": "content_filter"}
+
+# Same name and meaning in both APIs.
+SHARED_FIELDS = (
+    "model", "temperature", "top_p", "parallel_tool_calls", "user", "stream",
+    "service_tier", "safety_identifier", "prompt_cache_key",
+)
+UNSUPPORTED_FIELDS = ("background", "conversation", "prompt")
+
+
+class BadResponsesRequest(ValueError):
+    """The body cannot be served (answered with 400)."""
+
+    def __init__(self, message: str, param: str | None = None, code: str = "invalid_request"):
+        super().__init__(message)
+        self.param = param
+        self.code = code
+
+
+def error_body(message: str, param: str | None = None, code: str | None = None) -> dict:
+    return {"error": {"message": message, "type": "invalid_request_error", "param": param, "code": code}}
+
+
+def _content(content: Any) -> Any:
+    """Message content as the chat API takes it: a string when all text."""
+    if isinstance(content, str):
+        return content
+    if not isinstance(content, list):
+        raise BadResponsesRequest("message content must be a string or a list of parts", "input")
+    parts = []
+    for part in content:
+        kind = part.get("type") if isinstance(part, dict) else None
+        if kind in ("input_text", "output_text", "text"):
+            parts.append({"type": "text", "text": part.get("text", "")})
+        elif kind == "refusal":
+            parts.append({"type": "text", "text": part.get("refusal", "")})
+        elif kind == "input_image" and part.get("image_url"):
+            image = {"url": part["image_url"]}
+            if part.get("detail"):
+                image["detail"] = part["detail"]
+            parts.append({"type": "image_url", "image_url": image})
+        else:
+            raise BadResponsesRequest(f"unsupported content part {kind!r}", "input")
+    if all(p["type"] == "text" for p in parts):
+        return "\n".join(p["text"] for p in parts)
+    return parts
+
+
+def items_to_messages(items: Any) -> list[dict]:
+    """Input (or output) items as chat messages. Function calls join the
+    assistant turn they belong to, as one message with ``tool_calls``."""
+    if isinstance(items, str):
+        return [{"role": "user", "content": items}]
+    if not isinstance(items, list):
+        raise BadResponsesRequest("input must be a string or a list of items", "input")
+    messages: list[dict] = []
+    for item in items:
+        if not isinstance(item, dict):
+            raise BadResponsesRequest("input items must be objects", "input")
+        kind = item.get("type") or "message"
+        if kind == "message":
+            role = item.get("role")
+            if role not in ("user", "assistant", "system", "developer"):
+                raise BadResponsesRequest(f"unsupported role {role!r}", "input")
+            # open-weight chat templates know "system", few know "developer"
+            messages.append({"role": "system" if role == "developer" else role,
+                             "content": _content(item.get("content"))})
+        elif kind == "function_call":
+            if not item.get("call_id") or not item.get("name"):
+                raise BadResponsesRequest("function_call needs call_id and name", "input")
+            if not messages or messages[-1]["role"] != "assistant":
+                messages.append({"role": "assistant", "content": None})
+            messages[-1].setdefault("tool_calls", []).append({
+                "id": item["call_id"], "type": "function",
+                "function": {"name": item["name"], "arguments": item.get("arguments") or "{}"},
+            })
+        elif kind == "function_call_output":
+            if not item.get("call_id"):
+                raise BadResponsesRequest("function_call_output needs call_id", "input")
+            output = _content(item.get("output", ""))
+            if not isinstance(output, str):
+                raise BadResponsesRequest("function_call_output may only hold text", "input")
+            messages.append({"role": "tool", "tool_call_id": item["call_id"], "content": output})
+        elif kind != "reasoning":  # another model's reasoning has no chat equivalent
+            raise BadResponsesRequest(f"unsupported input item {kind!r}", "input")
+    return messages
+
+
+def _tools(tools: Any) -> list[dict]:
+    out = []
+    for tool in tools:
+        if not isinstance(tool, dict) or tool.get("type") != "function" or not tool.get("name"):
+            kind = tool.get("type") if isinstance(tool, dict) else tool
+            raise BadResponsesRequest(f"only function tools are supported, not {kind!r}", "tools")
+        fn = {k: tool[k] for k in ("name", "description", "parameters", "strict")
+              if tool.get(k) is not None}
+        out.append({"type": "function", "function": fn})
+    return out
+
+
+def _tool_choice(choice: Any) -> Any:
+    if choice in ("auto", "none", "required"):
+        return choice
+    if isinstance(choice, dict) and choice.get("type") == "function" and choice.get("name"):
+        return {"type": "function", "function": {"name": choice["name"]}}
+    raise BadResponsesRequest("unsupported tool_choice", "tool_choice")
+
+
+def _response_format(fmt: dict) -> dict | None:
+    kind = fmt.get("type", "text")
+    if kind == "text":
+        return None
+    if kind == "json_object":
+        return {"type": "json_object"}
+    if kind == "json_schema":
+        schema = {k: fmt[k] for k in ("name", "description", "schema", "strict")
+                  if fmt.get(k) is not None}
+        return {"type": "json_schema", "json_schema": schema}
+    raise BadResponsesRequest(f"unsupported text.format {kind!r}", "text.format")
+
+
+def responses_to_chat(body: Any, history: list[dict] | None = None) -> tuple[dict, list[dict]]:
+    """``(chat body, conversation)`` for a Responses request.
+
+    ``history`` is the stored conversation of ``previous_response_id``. The
+    returned conversation is history plus this turn's input, *without*
+    ``instructions``: those apply to one response only and are not inherited."""
+    if not isinstance(body, dict):
+        raise BadResponsesRequest("body must be a JSON object")
+    if not isinstance(body.get("model"), str):
+        raise BadResponsesRequest("model is required", "model")
+    for name in UNSUPPORTED_FIELDS:
+        if body.get(name):
+            raise BadResponsesRequest(f"{name} is not supported by this gateway", name)
+    conversation = [*(history or []), *items_to_messages(body.get("input", []))]
+    if not conversation:
+        raise BadResponsesRequest("input is required", "input")
+    messages = conversation
+    if body.get("instructions"):
+        if not isinstance(body["instructions"], str):
+            raise BadResponsesRequest("instructions must be a string", "instructions")
+        messages = [{"role": "system", "content": body["instructions"]}, *conversation]
+    chat = {k: body[k] for k in SHARED_FIELDS if body.get(k) is not None}
+    chat["messages"] = messages
+    if body.get("max_output_tokens") is not None:
+        chat["max_completion_tokens"] = body["max_output_tokens"]
+    if body.get("tools"):
+        chat["tools"] = _tools(body["tools"])
+        if body.get("tool_choice") is not None:
+            chat["tool_choice"] = _tool_choice(body["tool_choice"])
+    text = body.get("text") or {}
+    fmt = _response_format(text.get("format") or {})
+    if fmt is not None:
+        chat["response_format"] = fmt
+    if text.get("verbosity"):
+        chat["verbosity"] = text["verbosity"]
+    effort = (body.get("reasoning") or {}).get("effort")
+    if effort:
+        chat["reasoning_effort"] = effort
+    return chat, conversation
+
+
+def new_id(prefix: str) -> str:
+    return f"{prefix}_{uuid.uuid4().hex}"
+
+
+def _usage(usage: dict | None) -> dict | None:
+    if usage is None:
+        return None
+    prompt = int(usage.get("prompt_tokens") or 0)
+    completion = int(usage.get("completion_tokens") or 0)
+    out = {
+        "input_tokens": prompt,
+        "input_tokens_details": {
+            "cached_tokens": (usage.get("prompt_tokens_details") or {}).get("cached_tokens") or 0,
+            "cache_write_tokens": 0,
+        },
+        "output_tokens": completion,
+        "output_tokens_details": {
+            "reasoning_tokens":
+                (usage.get("completion_tokens_details") or {}).get("reasoning_tokens") or 0,
+        },
+        "total_tokens": prompt + completion,
+    }
+    if "posteriorcache" in usage:  # billed vs saved, see usage.py
+        out["posteriorcache"] = usage["posteriorcache"]
+    return out
+
+
+def _text_part(text: str) -> dict:
+    return {"type": "output_text", "text": text, "annotations": [], "logprobs": []}
+
+
+def _message_item(parts: list[dict], status: str) -> dict:
+    return {"id": new_id("msg"), "type": "message", "role": "assistant", "status": status,
+            "content": parts}
+
+
+def _call_item(call: dict, status: str) -> dict:
+    fn = call.get("function") or {}
+    return {"id": new_id("fc"), "type": "function_call", "status": status,
+            "call_id": call.get("id") or new_id("call"), "name": fn.get("name") or "",
+            "arguments": fn.get("arguments") or ""}
+
+
+def response_object(request: dict, response_id: str, created: float, model: str | None = None) -> dict:
+    """An ``in_progress`` response echoing the request's settings. The id is
+    new for every reply, cached or not: each one can start its own branch of
+    a conversation."""
+    return {
+        "id": response_id,
+        "object": "response",
+        "created_at": int(created),
+        "status": "in_progress",
+        "error": None,
+        "incomplete_details": None,
+        "instructions": request.get("instructions"),
+        "max_output_tokens": request.get("max_output_tokens"),
+        "metadata": request.get("metadata") or {},
+        "model": model or request["model"],
+        "output": [],
+        "parallel_tool_calls": request.get("parallel_tool_calls") is not False,
+        "previous_response_id": request.get("previous_response_id"),
+        "reasoning": request.get("reasoning") or {"effort": None, "summary": None},
+        "store": request.get("store") is not False,
+        "temperature": request.get("temperature"),
+        "text": request.get("text") or {"format": {"type": "text"}},
+        "tool_choice": request.get("tool_choice") or "auto",
+        "tools": request.get("tools") or [],
+        "top_p": request.get("top_p"),
+        "usage": None,
+    }
+
+
+def _finish(response: dict, finish_reason: str | None, usage: dict | None) -> dict:
+    reason = INCOMPLETE_REASONS.get(finish_reason or "stop")
+    response["status"] = "incomplete" if reason else "completed"
+    response["incomplete_details"] = {"reason": reason} if reason else None
+    response["usage"] = _usage(usage)
+    return response
+
+
+def chat_to_response(chat: dict, request: dict, response_id: str, created: float) -> dict:
+    """Translate a chat completion into a finished ``response`` object."""
+    choice = (chat.get("choices") or [{}])[0]
+    message = choice.get("message") or {}
+    out = _finish(response_object(request, response_id, created, chat.get("model")),
+                  choice.get("finish_reason"), chat.get("usage"))
+    parts = []
+    if message.get("content"):
+        parts.append(_text_part(message["content"]))
+    if message.get("refusal"):
+        parts.append({"type": "refusal", "refusal": message["refusal"]})
+    if parts:
+        out["output"].append(_message_item(parts, out["status"]))
+    out["output"] += [_call_item(c, out["status"]) for c in message.get("tool_calls") or []]
+    return out
+
+
+class ResponseStream:
+    """Turns chat chunks into Responses stream events.
+
+    ``feed`` returns the events of one chunk. ``finish`` closes the open items
+    and ends with ``response.completed`` (or ``response.incomplete``), whose
+    ``response`` is also left in ``self.response`` for the store. A stream that
+    broke off ends with ``response.failed`` via ``fail``."""
+
+    def __init__(self, request: dict, response_id: str, created: float) -> None:
+        self.response = response_object(request, response_id, created)
+        self.sequence = 0
+        self.started = False
+        self.text: dict | None = None         # the open message item
+        self.calls: dict[int, dict] = {}      # chat tool index -> open function_call item
+        self.finish_reason: str | None = None
+        self.usage: dict | None = None
+
+    @property
+    def complete(self) -> bool:
+        return self.finish_reason is not None
+
+    def _event(self, kind: str, **data: Any) -> bytes:
+        payload = {"type": kind, "sequence_number": self.sequence, **data}
+        self.sequence += 1
+        return f"event: {kind}\ndata: {json.dumps(payload, separators=(',', ':'))}\n\n".encode()
+
+    def _start(self) -> list[bytes]:
+        if self.started:
+            return []
+        self.started = True
+        return [self._event("response.created", response=self.response),
+                self._event("response.in_progress", response=self.response)]
+
+    def _where(self, item: dict) -> dict:
+        index = next(i for i, x in enumerate(self.response["output"]) if x is item)
+        return {"item_id": item["id"], "output_index": index}
+
+    def _add(self, item: dict) -> bytes:
+        self.response["output"].append(item)
+        return self._event("response.output_item.added",
+                           output_index=len(self.response["output"]) - 1, item=item)
+
+    def _done(self, item: dict, status: str) -> bytes:
+        item["status"] = status
+        return self._event("response.output_item.done",
+                           output_index=self._where(item)["output_index"], item=item)
+
+    def _write(self, kind: str, piece: str) -> list[bytes]:
+        """Append to the open message's text or refusal part, opening the
+        message and the part when needed."""
+        out = []
+        if self.text is None:
+            self.text = _message_item([], "in_progress")
+            out.append(self._add(self.text))
+        parts, where = self.text["content"], self._where(self.text)
+        if not parts or parts[-1]["type"] != kind:
+            out += self._close_part()
+            parts.append(_text_part("") if kind == "output_text" else {"type": kind, "refusal": ""})
+            out.append(self._event("response.content_part.added", **where,
+                                   content_index=len(parts) - 1, part=parts[-1]))
+        parts[-1]["text" if kind == "output_text" else "refusal"] += piece
+        extra = {"logprobs": []} if kind == "output_text" else {}
+        out.append(self._event(f"response.{kind}.delta", **where,
+                               content_index=len(parts) - 1, delta=piece, **extra))
+        return out
+
+    def _close_part(self) -> list[bytes]:
+        if self.text is None or not self.text["content"]:
+            return []
+        part = self.text["content"][-1]
+        where = {**self._where(self.text), "content_index": len(self.text["content"]) - 1}
+        if part["type"] == "output_text":
+            done = self._event("response.output_text.done", **where, text=part["text"], logprobs=[])
+        else:
+            done = self._event("response.refusal.done", **where, refusal=part["refusal"])
+        return [done, self._event("response.content_part.done", **where, part=part)]
+
+    def _close_text(self, status: str = "completed") -> list[bytes]:
+        if self.text is None:
+            return []
+        out = [*self._close_part(), self._done(self.text, status)]
+        self.text = None
+        return out
+
+    def _tool_piece(self, piece: dict) -> list[bytes]:
+        out = []
+        index, fn = piece.get("index", 0), piece.get("function") or {}
+        if index not in self.calls:
+            out += self._close_text()
+            self.calls[index] = _call_item(
+                {"id": piece.get("id"), "function": {"name": fn.get("name")}}, "in_progress")
+            out.append(self._add(self.calls[index]))
+        if fn.get("arguments"):
+            item = self.calls[index]
+            item["arguments"] += fn["arguments"]
+            out.append(self._event("response.function_call_arguments.delta",
+                                   **self._where(item), delta=fn["arguments"]))
+        return out
+
+    def feed(self, chunk: dict) -> list[bytes]:
+        if not self.started and chunk.get("model"):
+            self.response["model"] = chunk["model"]
+        out = self._start()
+        self.usage = chunk.get("usage") or self.usage
+        for choice in chunk.get("choices") or []:
+            delta = choice.get("delta") or {}
+            if delta.get("content"):
+                out += self._write("output_text", delta["content"])
+            if delta.get("refusal"):
+                out += self._write("refusal", delta["refusal"])
+            for piece in delta.get("tool_calls") or []:
+                out += self._tool_piece(piece)
+            self.finish_reason = choice.get("finish_reason") or self.finish_reason
+        return out
+
+    def finish(self) -> list[bytes]:
+        if not self.complete:
+            return self.fail("the upstream stream ended before its finish reason")
+        _finish(self.response, self.finish_reason, self.usage)
+        status = self.response["status"]
+        out = [*self._start(), *self._close_text(status)]
+        for item in self.calls.values():
+            out.append(self._event("response.function_call_arguments.done", **self._where(item),
+                                   name=item["name"], arguments=item["arguments"]))
+            out.append(self._done(item, status))
+        out.append(self._event(f"response.{status}", response=self.response))
+        return out
+
+    def fail(self, message: str) -> list[bytes]:
+        out = self._start()
+        self.response["status"] = "failed"
+        self.response["error"] = {"code": "server_error", "message": message}
+        out.append(self._event("response.failed", response=self.response))
+        return out
+
+
+@dataclass
+class StoredResponse:
+    owner: str
+    response: dict
+    conversation: list[dict]  # chat messages up to and including this answer
+    created: float
+
+
+class ResponseStore:
+    """Finished responses by id, for ``previous_response_id`` and
+    ``GET /v1/responses/{id}``.
+
+    In memory, LRU-bounded and expiring after ``ttl_s`` (OpenAI's default is
+    30 days). A response belongs to the tenant that made it; to anyone else it
+    does not exist. Turns of one conversation share their message objects, so
+    a long chain does not copy its history at every turn."""
+
+    def __init__(self, max_entries: int = 10_000, ttl_s: float = 30 * 86_400.0,
+                 clock: Callable[[], float] = time.time) -> None:
+        self.max_entries = max_entries
+        self.ttl_s = ttl_s
+        self.clock = clock
+        self._entries: OrderedDict[str, StoredResponse] = OrderedDict()
+
+    def __len__(self) -> int:
+        return len(self._entries)
+
+    def put(self, response: dict, conversation: list[dict], owner: str = "default") -> None:
+        if self.max_entries <= 0:
+            return
+        turn = [*conversation, *items_to_messages(response["output"])]
+        self._entries[response["id"]] = StoredResponse(owner, response, turn, self.clock())
+        while len(self._entries) > self.max_entries:
+            self._entries.popitem(last=False)
+
+    def get(self, response_id: str, owner: str = "default") -> StoredResponse | None:
+        entry = self._entries.get(response_id)
+        if entry is None or entry.owner != owner:
+            return None
+        if self.clock() - entry.created > self.ttl_s:
+            del self._entries[response_id]
+            return None
+        self._entries.move_to_end(response_id)
+        return entry
+
+    def delete(self, response_id: str, owner: str = "default") -> bool:
+        if self.get(response_id, owner) is None:
+            return False
+        del self._entries[response_id]
+        return True
