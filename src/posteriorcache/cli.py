@@ -15,6 +15,7 @@ from .cache import (
 )
 from .calibrate import load_cost_model
 from .costmodel import CostModel
+from .entrypoints import add_version_flag
 from .metrics import Summary, slo_attainment, summarize
 from .schedulers import (
     ContinuousBatcher,
@@ -157,6 +158,7 @@ def run(args: argparse.Namespace) -> dict[str, Summary]:
 
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description=__doc__)
+    add_version_flag(p)
     p.add_argument(
         "--workload",
         choices=["single", "sessions"],

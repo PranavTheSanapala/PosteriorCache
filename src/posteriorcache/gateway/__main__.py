@@ -6,6 +6,7 @@ import argparse
 import os
 
 from ..costmodel import CostModel
+from ..entrypoints import add_version_flag
 from .app import create_app
 from .backends import MockBackend, OpenAICompatibleBackend
 from .cascade import CASCADE_POLICIES, CascadeBackend
@@ -45,6 +46,7 @@ def _model_ids(value: str | list[str] | None) -> list[str] | None:
 
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description="OpenAI-compatible caching gateway")
+    add_version_flag(p)
     p.add_argument("--config", help="TOML file with gateway settings; flags override it")
     p.add_argument(
         "--upstream",

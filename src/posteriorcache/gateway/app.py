@@ -63,6 +63,7 @@ from fastapi.responses import (
     StreamingResponse,
 )
 
+from .. import __version__
 from .anthropic import (
     ANTHROPIC_VERSION,
     BadMessagesRequest,
@@ -328,7 +329,7 @@ def create_app(
             if journal is not None:
                 await journal.stop()
 
-    app = FastAPI(title="PosteriorCache gateway", lifespan=lifespan)
+    app = FastAPI(title="PosteriorCache gateway", version=__version__, lifespan=lifespan)
     drain = DrainState()
     app.state.drain = drain
     metrics = GatewayMetrics(dollars_per_mtok)
@@ -1151,7 +1152,8 @@ def create_app(
 
     @app.get("/stats")
     async def stats() -> dict[str, Any]:
-        out = {"gateway": metrics.as_dict(), "cache": cache.stats(), "drain": drain.stats()}
+        out: dict[str, Any] = {"version": __version__}
+        out |= {"gateway": metrics.as_dict(), "cache": cache.stats(), "drain": drain.stats()}
         out["responses"] = {"stored": len(responses), "max_entries": responses.max_entries}
         if scheduler is not None:
             out["scheduler"] = scheduler.stats()
@@ -1199,6 +1201,9 @@ def render_prometheus(
 ) -> str:
     """Metrics in the Prometheus text exposition format."""
     lines = [
+        "# HELP posteriorcache_build_info Always 1, labelled with the running version.",
+        "# TYPE posteriorcache_build_info gauge",
+        f'posteriorcache_build_info{{version="{__version__}"}} 1',
         "# HELP posteriorcache_requests_total Chat completion requests by cache outcome.",
         "# TYPE posteriorcache_requests_total counter",
     ]

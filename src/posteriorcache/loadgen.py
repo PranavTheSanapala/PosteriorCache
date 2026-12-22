@@ -21,6 +21,8 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Sequence
 
+from .entrypoints import add_version_flag
+
 Messages = list[dict[str, Any]]
 
 _WORDS = (
@@ -235,6 +237,7 @@ def main(argv: list[str] | None = None) -> None:
         prog="posteriorcache-loadgen",
         description="Benchmark a live OpenAI-compatible /v1/chat/completions endpoint.",
     )
+    add_version_flag(p)
     p.add_argument("--base-url", required=True, help="e.g. http://localhost:8000")
     p.add_argument("--model", default="default")
     p.add_argument("--num-prompts", type=int, default=100)

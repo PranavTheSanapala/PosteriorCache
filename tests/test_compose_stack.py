@@ -54,4 +54,4 @@ def test_demo_service_targets_the_gateway():
     assert "--url=http://gateway:8080" in demo["command"]
     assert demo["depends_on"]["gateway"]["condition"] == "service_healthy"
     pyproject = (EXAMPLES.parent / "pyproject.toml").read_text()
-    assert 'posteriorcache-demo = "posteriorcache.demo:main"' in pyproject
+    assert 'posteriorcache-demo = "posteriorcache.entrypoints:demo"' in pyproject

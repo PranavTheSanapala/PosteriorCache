@@ -24,6 +24,8 @@ from typing import Any
 
 import httpx
 
+from .entrypoints import add_version_flag
+
 SYSTEM_PROMPT = (
     "You are the support assistant for Acme Cloud. Answer briefly and accurately, "
     "and link to the docs when it helps."
@@ -195,6 +197,7 @@ def main(argv: list[str] | None = None) -> None:
         prog="posteriorcache-demo",
         description="Send a support-bot workload through the gateway and show what it saved.",
     )
+    add_version_flag(p)
     p.add_argument("--url", help="running gateway base URL (default: in-process mock gateway)")
     p.add_argument("--api-key", help="API key, if the gateway requires one")
     p.add_argument("--requests", type=int, default=200)

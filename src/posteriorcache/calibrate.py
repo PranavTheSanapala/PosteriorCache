@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Iterable, Sequence
 
 from .costmodel import CostModel, attn_pairs
+from .entrypoints import add_version_flag
 
 
 @dataclass(frozen=True)
@@ -204,6 +205,7 @@ def main(argv: list[str] | None = None) -> None:
         prog="posteriorcache-calibrate",
         description="Fit CostModel constants from vllm bench serve --save-result files.",
     )
+    add_version_flag(p)
     p.add_argument("results", nargs="+", help="result JSON / JSONL files")
     p.add_argument("-o", "--output", help="write the fitted cost model JSON here")
     p.add_argument("--gpu-price", type=float, default=2.0, help="$ per GPU-hour")
