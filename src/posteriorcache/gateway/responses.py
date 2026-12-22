@@ -20,6 +20,7 @@ refused with a 400 instead of being silently dropped.
 from __future__ import annotations
 
 import json
+import os
 import time
 import uuid
 from collections import OrderedDict
@@ -33,6 +34,7 @@ SHARED_FIELDS = (
     "model", "temperature", "top_p", "parallel_tool_calls", "user", "stream",
     "service_tier", "safety_identifier", "prompt_cache_key",
 )
+RESPONSE_SNAPSHOT_VERSION = 1
 UNSUPPORTED_FIELDS = ("background", "conversation", "prompt")
 
 
@@ -436,7 +438,8 @@ class ResponseStore:
     In memory, LRU-bounded and expiring after ``ttl_s`` (OpenAI's default is
     30 days). A response belongs to the tenant that made it; to anyone else it
     does not exist. Turns of one conversation share their message objects, so
-    a long chain does not copy its history at every turn."""
+    a long chain does not copy its history at every turn; :meth:`save` keeps
+    that sharing on disk and :meth:`load` rebuilds it."""
 
     def __init__(self, max_entries: int = 10_000, ttl_s: float = 30 * 86_400.0,
                  clock: Callable[[], float] = time.time) -> None:
@@ -444,6 +447,7 @@ class ResponseStore:
         self.ttl_s = ttl_s
         self.clock = clock
         self._entries: OrderedDict[str, StoredResponse] = OrderedDict()
+        self._snapshot_path: str | None = None
 
     def __len__(self) -> int:
         return len(self._entries)
@@ -470,4 +474,94 @@ class ResponseStore:
         if self.get(response_id, owner) is None:
             return False
         del self._entries[response_id]
+        self._forget_on_disk(response_id)
         return True
+
+    # -- persistence ------------------------------------------------------
+    def save(self, path: str | os.PathLike[str]) -> int:
+        """Write the unexpired responses to ``path`` (least recently used
+        first, readable by the owner only) as JSON lines, atomically.
+
+        Each message is written once, before the first response that uses it,
+        and a conversation is a list of ``[start, end)`` runs of message
+        numbers. Writing every history out in full would make a chain of n
+        turns cost O(n^2) messages. Returns the number of responses."""
+        target = os.fspath(path)
+        tmp = f"{target}.tmp"
+        cutoff = self.clock() - self.ttl_s
+        numbers: dict[int, int] = {}  # id(message) -> its position in the file
+        saved = 0
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+
+            def write(line: dict) -> None:
+                f.write(json.dumps(line, separators=(",", ":")) + "\n")
+
+            write({"version": RESPONSE_SNAPSHOT_VERSION, "kind": "responses"})
+            for entry in self._entries.values():
+                if entry.created < cutoff:
+                    continue
+                runs: list[list[int]] = []
+                for message in entry.conversation:
+                    n = numbers.get(id(message))
+                    if n is None:
+                        n = numbers[id(message)] = len(numbers)
+                        write({"msg": message})
+                    if runs and runs[-1][1] == n:
+                        runs[-1][1] = n + 1
+                    else:
+                        runs.append([n, n + 1])
+                write({"resp": entry.response, "owner": entry.owner,
+                       "created": entry.created, "conv": runs})
+                saved += 1
+        os.replace(tmp, target)
+        self._snapshot_path = target
+        return saved
+
+    def load(self, path: str | os.PathLike[str]) -> int:
+        """Restore what :meth:`save` wrote, minus what expired or was deleted
+        since; responses already in the store win. A missing file loads
+        nothing. Returns the number of responses restored."""
+        self._snapshot_path = os.fspath(path)
+        try:
+            f = open(path, encoding="utf-8")
+        except FileNotFoundError:
+            return 0
+        cutoff = self.clock() - self.ttl_s
+        messages: list[dict] = []
+        loaded: OrderedDict[str, StoredResponse] = OrderedDict()
+        with f:
+            header = json.loads(f.readline() or "{}")
+            if header.get("version") != RESPONSE_SNAPSHOT_VERSION or header.get("kind") != "responses":
+                raise ValueError(f"not a response store snapshot (version {header.get('version')!r})")
+            for raw in f:
+                line = json.loads(raw)
+                if "msg" in line:
+                    messages.append(line["msg"])
+                elif "deleted" in line:
+                    loaded.pop(line["deleted"], None)
+                elif line["created"] >= cutoff:
+                    turn = [m for start, end in line["conv"] for m in messages[start:end]]
+                    loaded[line["resp"]["id"]] = StoredResponse(
+                        line["owner"], line["resp"], turn, line["created"])
+        live = self._entries
+        for response_id in live:
+            loaded.pop(response_id, None)
+        restored = list(loaded)
+        loaded.update(live)  # live entries are the most recent
+        while len(loaded) > max(self.max_entries, 0):
+            loaded.popitem(last=False)
+        self._entries = loaded
+        return sum(response_id in loaded for response_id in restored)
+
+    def _forget_on_disk(self, response_id: str) -> None:
+        """Note a deletion in the last snapshot, so that a crash before the
+        next save cannot bring a deleted response back."""
+        if self._snapshot_path is None:
+            return
+        try:
+            fd = os.open(self._snapshot_path, os.O_WRONLY | os.O_APPEND)
+        except FileNotFoundError:  # nothing saved yet
+            return
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(json.dumps({"deleted": response_id}) + "\n")
