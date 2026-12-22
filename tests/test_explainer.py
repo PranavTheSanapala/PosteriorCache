@@ -1,6 +1,7 @@
-"""The browser demo must follow the Python cache."""
+"""Keep docs/index.html honest: its demo, its numbers and its links."""
 
 import json
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -10,6 +11,7 @@ import pytest
 from posteriorcache.gateway.response_cache import ResponseCache
 
 ROOT = Path(__file__).resolve().parent.parent
+PAGE = (ROOT / "docs" / "index.html").read_text(encoding="utf-8")
 
 REPLAY = """
 const { Cache, traffic, THRESHOLD, HORIZON } = require(process.argv[1]);
@@ -42,3 +44,24 @@ def test_browser_demo_matches_the_python_cache():
                 expected = "stored" if cache.put(key, {}, category) else "skipped"
             assert seen == expected, (key, now)
     assert caches[1].misses < caches[0].misses
+
+
+def test_results_match_the_files_they_cite():
+    block = re.search(r'<script type="application/json" id="data">(.*?)</script>', PAGE, re.S)
+    results = json.loads(block.group(1))
+    assert results
+    for r in results:
+        source = (ROOT / r["src"]).read_text(encoding="utf-8")
+        assert len(r["proof"]) == len(r["rows"])
+        for (_, value), proof in zip(r["rows"], r["proof"]):
+            assert proof in source, f"{r['title']}: {proof!r} is no longer in {r['src']}"
+            shown = {float(n.replace(",", "")) for n in re.findall(r"\d[\d,]*\.?\d*", proof)}
+            assert value in shown, f"{r['title']}: {value} is not in {proof!r}"
+
+
+def test_links_into_the_repo_exist():
+    paths = re.findall(r"PosteriorCache/blob/main/([\w./-]+)", PAGE)
+    assert paths
+    assert [p for p in paths if not (ROOT / p).exists()] == []
+    ids = set(re.findall(r'id="([\w-]+)"', PAGE))
+    assert set(re.findall(r'href="#([\w-]+)"', PAGE)) <= ids
