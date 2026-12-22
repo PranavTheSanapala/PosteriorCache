@@ -17,14 +17,17 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import os
 import re
 from collections import OrderedDict
 from typing import Protocol, Sequence
 
 from .backends import ChatRequest, ChatResponse
-from .response_cache import KEY_FIELDS
+from .response_cache import key_fields
+from .verified import VerifiedThreshold
 
 Vector = dict[int, float]
+SEMANTIC_SNAPSHOT_VERSION = 1
 
 
 class Embedder(Protocol):
@@ -54,7 +57,15 @@ class NgramEmbedder:
 def cosine(a: Vector, b: Vector) -> float:
     if len(a) > len(b):
         a, b = b, a
-    return sum(v * b.get(k, 0.0) for k, v in a.items())
+    # fsum is exactly rounded, so the result does not change with Python's
+    # sum() implementation (3.12+ compensates, 3.10/3.11 do not).
+    return math.fsum(v * b.get(k, 0.0) for k, v in a.items())
+
+
+def _scoped(parts: tuple[str, str] | None, namespace: str) -> tuple[str, str] | None:
+    if parts is None or not namespace:
+        return parts
+    return f"{namespace}\x00{parts[0]}", parts[1]
 
 
 def split_request(body: ChatRequest) -> tuple[str, str] | None:
@@ -65,7 +76,7 @@ def split_request(body: ChatRequest) -> tuple[str, str] | None:
     last = messages[-1].get("content")
     if not isinstance(last, str):
         return None
-    context = {k: body[k] for k in KEY_FIELDS if k in body and k != "messages"}
+    context = {k: v for k, v in key_fields(body).items() if k != "messages"}
     context["history"] = list(messages[:-1])
     key = hashlib.sha256(
         json.dumps(context, sort_keys=True, separators=(",", ":")).encode()
@@ -79,8 +90,18 @@ class SemanticCache:
         threshold: float = 0.9,
         max_entries: int = 5_000,
         embedder: Embedder | None = None,
+        verifier: VerifiedThreshold | None = None,
+        max_pending: int = 4_096,
     ):
+        """With a ``verifier``, ``threshold`` is ignored: candidates down to
+        ``verifier.min_sim`` are considered and the verifier decides which
+        are served (see verified.py)."""
         self.threshold = threshold
+        self.verifier = verifier
+        self.max_pending = max_pending
+        # request (scoped context, message) -> (category, sim, cached answer)
+        # waiting for the backend's answer to label the candidate
+        self._pending: OrderedDict[tuple[str, str], tuple[str, float, ChatResponse, str]] = OrderedDict()
         self.max_entries = max_entries
         self.embed = embedder or NgramEmbedder()
         # (context key, message) -> (vector, response), in LRU order
@@ -88,17 +109,24 @@ class SemanticCache:
         self._by_context: dict[str, set[tuple[str, str]]] = {}
         self.hits = 0
         self.misses = 0
+        self.verifier_bins_restored = 0
 
     def __len__(self) -> int:
         return len(self._entries)
 
-    def get(self, body: ChatRequest) -> tuple[ChatResponse, float] | None:
-        parts = split_request(body)
+    def get(
+        self, body: ChatRequest, namespace: str = "", category: str = "default"
+    ) -> tuple[ChatResponse, float] | None:
+        """``namespace`` (for example a tenant id) partitions the cache: a
+        lookup only matches entries stored under the same namespace.
+        ``category`` selects the verifier's posterior."""
+        parts = _scoped(split_request(body), namespace)
         if parts is None:
             return None
         context, message = parts
         query = self.embed(message)
-        best, best_sim = None, self.threshold
+        floor = self.verifier.min_sim if self.verifier is not None else self.threshold
+        best, best_sim = None, floor
         for entry_key in self._by_context.get(context, ()):
             vec, _ = self._entries[entry_key]
             sim = cosine(query, vec)
@@ -108,13 +136,35 @@ class SemanticCache:
             self.misses += 1
             return None
         self._entries.move_to_end(best)
+        cached = self._entries[best][1]
+        if self.verifier is not None and self.verifier.decide(category, best_sim) != "serve":
+            # treat as a miss; put() labels the candidate with the fresh answer
+            self._pending[parts] = (category, best_sim, cached, best[1])
+            self._pending.move_to_end(parts)
+            while len(self._pending) > self.max_pending:
+                self._pending.popitem(last=False)
+            self.misses += 1
+            return None
         self.hits += 1
-        return self._entries[best][1], best_sim
+        return cached, best_sim
 
-    def put(self, body: ChatRequest, response: ChatResponse) -> None:
-        parts = split_request(body)
+    def stats(self) -> dict:
+        out = {"entries": len(self._entries), "hits": self.hits, "misses": self.misses}
+        if self.verifier is not None:
+            out["verifier"] = self.verifier.stats()
+            out["pending"] = len(self._pending)
+        else:
+            out["threshold"] = self.threshold
+        return out
+
+    def put(self, body: ChatRequest, response: ChatResponse, namespace: str = "") -> None:
+        parts = _scoped(split_request(body), namespace)
         if parts is None:
             return
+        waiting = self._pending.pop(parts, None)
+        if waiting is not None and self.verifier is not None:
+            category, sim, cached, cached_prompt = waiting
+            self.verifier.observe(category, sim, cached, response, prompts=(cached_prompt, parts[1]))
         self._entries[parts] = (self.embed(parts[1]), response)
         self._entries.move_to_end(parts)
         self._by_context.setdefault(parts[0], set()).add(parts)
@@ -124,3 +174,61 @@ class SemanticCache:
             bucket.discard(old)
             if not bucket:
                 del self._by_context[old[0]]
+
+    def save(self, path: str | os.PathLike[str]) -> int:
+        """Write entries (LRU first) and the verifier's labels to ``path`` as
+        JSON lines, atomically. Vectors are not stored: they are recomputed
+        on load, so a new embedder applies to old entries. Pending (not yet
+        labelled) candidates are dropped. Returns the number of entries."""
+        tmp = f"{os.fspath(path)}.tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            header = {
+                "version": SEMANTIC_SNAPSHOT_VERSION,
+                "kind": "semantic",
+                "verifier": self.verifier.state_dict() if self.verifier is not None else None,
+            }
+            f.write(json.dumps(header) + "\n")
+            for (context, message), (_, response) in self._entries.items():
+                line = {"ctx": context, "msg": message, "resp": response}
+                f.write(json.dumps(line, separators=(",", ":")) + "\n")
+        os.replace(tmp, path)
+        return len(self._entries)
+
+    def load(self, path: str | os.PathLike[str], verifier_weight: float = 1.0) -> int:
+        """Restore what :meth:`save` wrote; entries already cached win. The
+        verifier's labels are added at ``verifier_weight`` (see
+        ``VerifiedThreshold.load_state``); labels saved on another bin grid
+        are skipped. A missing file loads nothing. Returns entries restored."""
+        try:
+            f = open(path, encoding="utf-8")
+        except FileNotFoundError:
+            return 0
+        with f:
+            header = json.loads(f.readline() or "{}")
+            if header.get("version") != SEMANTIC_SNAPSHOT_VERSION or header.get("kind") != "semantic":
+                raise ValueError(f"not a semantic cache snapshot (version {header.get('version')!r})")
+            loaded: OrderedDict[tuple[str, str], tuple[Vector, ChatResponse]] = OrderedDict()
+            for line in f:
+                if not line.strip():
+                    continue
+                entry = json.loads(line)
+                parts = (str(entry["ctx"]), str(entry["msg"]))
+                if parts not in self._entries:
+                    loaded[parts] = (self.embed(parts[1]), entry["resp"])
+            state = header.get("verifier")
+            if self.verifier is not None and state:
+                try:
+                    self.verifier_bins_restored = self.verifier.load_state(state, verifier_weight)
+                except ValueError:
+                    self.verifier_bins_restored = 0
+        live = list(self._entries.items())
+        restored = len(loaded)
+        self._entries = loaded
+        self._entries.update(live)  # live entries are the most recent
+        self._by_context = {}
+        while len(self._entries) > self.max_entries:
+            self._entries.popitem(last=False)  # oldest first: restored before live
+            restored = max(0, restored - 1)
+        for parts in self._entries:
+            self._by_context.setdefault(parts[0], set()).add(parts)
+        return restored

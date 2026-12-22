@@ -20,11 +20,31 @@ def test_key_ignores_field_order_and_irrelevant_fields():
     assert request_key(body("a")) != request_key(body("b"))
 
 
+def test_key_covers_every_option_that_can_change_the_answer():
+    base = request_key(body())
+    for option in (
+        {"max_completion_tokens": 5}, {"reasoning_effort": "high"}, {"logprobs": True},
+        {"presence_penalty": 1}, {"logit_bias": {"5": -100}}, {"some_future_option": 1},
+    ):
+        assert request_key(body(**option)) != base, option
+    for option in (
+        {"stream_options": {"include_usage": True}}, {"metadata": {"a": "b"}}, {"store": True},
+        {"prompt_cache_key": "k"}, {"stop": None},
+    ):
+        assert request_key(body(**option)) == base, option
+
+
+def test_max_tokens_spellings_share_a_key():
+    old, new = body(max_tokens=5), body(max_completion_tokens=5)
+    assert request_key(old) == request_key(new) != request_key(body(max_completion_tokens=6))
+
+
 def test_only_deterministic_requests_are_cacheable():
     assert is_cacheable(body())
     assert not is_cacheable({**body(), "temperature": 0.7})
     assert not is_cacheable({"messages": []})  # default temperature is 1
-    assert not is_cacheable({**body(), "stream": True})
+    assert is_cacheable({**body(), "stream": True})
+    assert request_key({**body(), "stream": True}) == request_key(body())
     assert not is_cacheable({**body(), "n": 2})
 
 
@@ -53,3 +73,28 @@ def test_admission_learns_to_skip_one_off_category():
                 c.put(key, {"k": key}, cat)
     assert c.get("faq", "chat") is not None
     assert c.rejected > 10
+
+
+def test_peek_is_read_only():
+    clock = FakeClock()
+    cache = ResponseCache(max_entries=2, ttl_s=10, clock=clock)
+    assert cache.peek("a") is None
+    cache.put("a", {"id": "1"})
+    cache.put("b", {"id": "2"})
+    clock.t = 3
+    assert cache.peek("a") == 3
+    assert cache.peek("a", max_age=2) is None
+    assert (cache.hits, cache.misses, cache.stale) == (0, 0, 0)
+    cache.put("c", {"id": "3"})  # peek did not refresh "a": it is still LRU
+    assert cache.peek("a") is None and cache.peek("b") == 3
+    clock.t = 11
+    assert cache.peek("b") is None and len(cache) == 2  # expired, not removed
+
+
+def test_mock_backend_honours_max_completion_tokens():
+    import asyncio
+
+    from posteriorcache.gateway.backends import MockBackend
+
+    out = asyncio.run(MockBackend(time_scale=0).complete(body(max_completion_tokens=7)))
+    assert out["usage"]["completion_tokens"] == 7

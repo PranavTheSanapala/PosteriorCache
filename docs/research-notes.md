@@ -166,4 +166,68 @@ multi-turn sessions, and it is the project's main positive result so far.
   [docs/results/posterior-eviction.md](results/posterior-eviction.md): ~LFU on stationary Zipf,
   best of all policies under popularity drift, where LFU falls below LRU.
 
+## Cache-aware replica routing (Dec 16, 2026)
+- SGLang's router keeps an approximate radix tree per worker of the prompts it routed there,
+  sends a request to the worker with the longest prefix match when it clears a cache threshold,
+  and switches to shortest-queue when load is imbalanced by absolute and relative thresholds
+  ([SGLang router docs](https://docs.sglang.ai/router/router.html)). Ray Serve
+  ([PrefixCacheAffinityRouter](https://docs.ray.io/en/latest/serve/llm/prefix-aware-request-router.html))
+  and NVIDIA Dynamo's KV router
+  ([design](https://docs.nvidia.com/dynamo/latest/components/router/configuration-and-tuning))
+  apply the same idea.
+- Implemented as `gateway.router.ReplicaRouter` with chained block hashes instead of a tree;
+  results in [docs/results/gateway-routing.md](results/gateway-routing.md): prefill halved,
+  p50 TTFT -36% vs. round robin on 4 replicas.
+
 Ideas brief from Kalyan, Dec 14, 2026; sources above checked the same day.
+
+## Adaptive draft length for speculative decoding (2026-12-17)
+- SmartSpec ([arXiv 2406.14066](https://arxiv.org/abs/2406.14066)) picks the speculation length per step by modelling goodput from estimated acceptance and batch cost; it turns speculation off under high load.
+- DISCO / dynamic speculation length ([arXiv 2405.04304](https://arxiv.org/abs/2405.04304)) learns when to stop drafting per iteration; SpecServe/AdaSpec ([arXiv 2503.05096](https://arxiv.org/abs/2503.05096)) adapts per request under SLOs.
+- Our take: a conjugate Beta posterior per request category over the i.i.d. acceptance rate (accepted drafts = successes, first rejection = one failure), plugged into the existing cost model to choose k in 0..8 per iteration ([results](results/adaptive-speculation.md)).
+
+## Per-request draft lengths in a batch (2026-12-17)
+
+- SpecServe/AdaSpec ([arXiv 2503.05096](https://arxiv.org/abs/2503.05096)) picks a draft length per request inside a batch to meet TPOT SLOs; CORE-DRAFT ([arXiv 2612.06332](https://arxiv.org/abs/2612.06332)) frames it as cost-reward routing, and Cadence ([arXiv 2612.04294](https://arxiv.org/abs/2612.04294)) points out that one request's long draft is an externality on the rest of the batch.
+- Our model: draft depth = max k_i, verify cost = sum k_i; the batch tokens/s ratio is solved per depth cap with Dinkelbach iteration (separable per category).
+- Result ([per-request-speculation.md](results/per-request-speculation.md)): -14% median TPOT under load, but creative rows +35% and E2E p99 a little worse, which is exactly the externality trade-off.
+
+## Model cascades (2026-12-18)
+
+- FrugalGPT ([arXiv 2305.05176](https://arxiv.org/abs/2305.05176)) chains cheaper to stronger LLMs and stops when a learned scorer trusts the answer; RouteLLM ([arXiv 2406.18665](https://arxiv.org/abs/2406.18665)) instead routes each query to one model up front using preference data.
+- Our take sits between them: a per-category Beta posterior over "the small answer is accepted" (mean token logprob as the verifier), and the small model is tried only when a Thompson sample beats the price ratio, i.e. when c_s + (1-p) c_l < c_l.
+- Result ([model-cascade.md](results/model-cascade.md)): same cost as an always-try cascade at a 10x price gap, but at a 2x gap 30% fewer small attempts, 82% to 74% cost and 10% lower p99.
+
+## Streaming cascades: deciding on a prefix (2026-12-18)
+
+- Gupta et al., "Language Model Cascades: Token-Level Uncertainty and Beyond" ([ICLR 2024](https://www.iclr.cc/virtual/2024/poster/18893)): sequence-level deferral should aggregate token uncertainties with care (quantiles beat a plain mean), and length biases naive averages.
+- "Learning to Partially Defer for Sequences" ([arXiv 2502.01459](https://arxiv.org/pdf/2502.01459)) defers only part of a generated sequence to the expert model, which supports deciding mid-generation rather than after the full reply.
+- Our use: commit to the small stream after N tokens whose mean logprob clears the bar, else abort and stream the large model. Result ([cascade-streaming.md](results/cascade-streaming.md)): N=8 gives TTFT p50 23 ms vs 251 ms buffered at the same cost and 99.9% quality. Next idea: a quantile/min aggregate over the prefix instead of the mean.
+
+## Hedged requests (2026-12-18)
+- Dean and Barroso, "The Tail at Scale" (CACM 2013, https://research.google/pubs/the-tail-at-scale/): send a second copy after the request has been outstanding longer than the 95th percentile; in their BigTable example this cut p99.9 latency from 1,800 ms to 74 ms for about 2% more requests.
+- Envoy ships the same idea as a route `hedge_policy` (hedge on per-try timeout, https://www.envoyproxy.io/docs/envoy/latest/api-v3/config/route/v3/route_components.proto). We add a hedge budget and a size-normalized delay because LLM latency scales with `max_tokens`, so one fixed delay over mixed lengths only ever hedges long generations (docs/results/gateway-hedging.md).
+
+## Cost-aware SLO routing (2026-12-18)
+- Angelopoulos and Bates, "A Gentle Introduction to Conformal Prediction" ([arXiv 2107.07511](https://arxiv.org/abs/2107.07511)): scale a point prediction by an empirical quantile of held-out residual ratios to get a bound with roughly the target coverage. We use it per replica as the latency margin instead of a hand-tuned headroom.
+- Our use: route each call to the cheapest replica whose bound meets its deadline. Result ([cost-routing.md](results/cost-routing.md)): 25-50% cheaper than least-loaded at a loose deadline; no gain at a tight one, because filling cheap batches slows their in-flight calls, which per-request prediction ignores.
+
+## Latency fits and errors-in-variables (2026-12-19)
+- Regression dilution ([Wikipedia: Regression dilution](https://en.wikipedia.org/wiki/Regression_dilution)): when a regressor is measured with noise, least squares shrinks its slope toward zero and other terms absorb the effect. The send-time in-flight count is such a noisy proxy for the batch a call runs in, so our fit learned spot replicas as 1.4-1.9 ms/token (true 1.0) and starved them at tight deadlines.
+- Fix: measure the regressor directly. The router integrates in-flight calls over time and fits on each call's mean concurrency; at 2 ms/token, 200 req/s, SLO 96.8% -> 99.3% and cost 0.77 -> 0.56 of all-fast ([cost-routing.md](results/cost-routing.md#why-the-tight-deadline-used-to-fail-a-biased-fit-not-the-margin)). This corrects the earlier note above: the batch externality was not the cause.
+
+## Embedding caches for RAG (2026-12-19)
+- OpenAI's embeddings API takes a string, list of strings or token arrays, with optional `dimensions` and `encoding_format` float|base64 ([API reference](https://platform.openai.com/docs/api-reference/embeddings/create)); vLLM serves the same `/v1/embeddings` for pooling models ([vLLM OpenAI server](https://docs.vllm.ai/en/latest/serving/openai_compatible_server.html)), so one gateway route covers both.
+- An embedding is a pure function of (model, dimensions, input), so the cache keys each input, not the request. Result ([embedding-cache.md](results/embedding-cache.md)): on a re-index with 5% edits per pass, per-input caching cuts backend compute 5.4x; whole-request caching 0.6%.
+
+## Verified semantic caching (2026-12-20)
+- vCache ([arXiv:2502.03771](https://arxiv.org/abs/2502.03771), ICLR 2026) shows a single static similarity threshold cannot bound a semantic cache's error rate; it learns per-embedding decision boundaries online and guarantees a user-set error rate, using backend answers to cached-near-miss prompts as labels.
+- Our version keeps a Beta posterior per (category, similarity bin), pools labels from bins at or above (correctness is monotone in similarity), and serves only when the lower credible bound clears 1 - max_error. Result ([verified-semantic-cache.md](results/verified-semantic-cache.md)): a 2% budget makes zero wrong hits and 41% fewer late-trace backend calls than a fixed 0.95 threshold; fixed 0.90 answers 22% of unit conversions wrongly.
+
+## Verifier judges under sampling (2026-12-21)
+- A learned semantic-cache threshold is only as good as its labels. With a sampled backend (temperature > 0) a word-overlap judge labels correct rewordings as wrong (54% label accuracy here), so the verifier never opens a bin and the cache serves nothing.
+- Fix: judge with the prompts. Anchors = words that tell the cached prompt from the new one (minus stopwords); answers must treat each anchor alike and their numbers must agree (subset rule). 99.7% label accuracy under sampling, 1.9x fewer 2nd-half backend calls, 0 wrong hits ([semantic-judges.md](results/semantic-judges.md)). Lexical anchors miss synonyms; that costs hits, not correctness.
+
+## Draining before shutdown (2026-12-21)
+- Learnkube, "Graceful shutdown in Kubernetes" (https://learnkube.com/graceful-shutdown): after SIGTERM an app should keep processing incoming traffic for a while (they suggest 15 s), because other components may still route to the pod; the kubelet force-kills after 30 s by default.
+- Our use: `--drain-delay` keeps accepting while `/readyz` fails, `--drain-timeout` bounds open streams so the snapshot is saved before the kill. Result ([rolling-restart.md](results/rolling-restart.md)): a rolling restart of two gateways drops 40 requests without the delay and 0 with 1.5 probe intervals.

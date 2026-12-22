@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="720" height="360" viewBox="0 0 720 360" font-family="sans-serif" font-size="12">
+<rect width="720" height="360" fill="white"/>
+<text x="360.0" y="20" text-anchor="middle" font-size="15" font-weight="bold">Chat goodput: colocated vs prefill/decode disaggregation (4 GPUs)</text>
+<text transform="translate(16 199.0) rotate(-90)" text-anchor="middle">goodput (req/s)</text>
+<line x1="64" x2="704" y1="304.0" y2="304.0" stroke="#ddd"/>
+<text x="58" y="308.0" text-anchor="end">0</text>
+<line x1="64" x2="704" y1="234.0" y2="234.0" stroke="#ddd"/>
+<text x="58" y="238.0" text-anchor="end">5</text>
+<line x1="64" x2="704" y1="164.0" y2="164.0" stroke="#ddd"/>
+<text x="58" y="168.0" text-anchor="end">10</text>
+<line x1="64" x2="704" y1="94.0" y2="94.0" stroke="#ddd"/>
+<text x="58" y="98.0" text-anchor="end">15</text>
+<text x="170.7" y="320" text-anchor="middle">8</text>
+<text x="384.0" y="320" text-anchor="middle">16</text>
+<text x="597.3" y="320" text-anchor="middle">24</text>
+<polyline points="170.7,193.5 384.0,127.5 597.3,268.4" fill="none" stroke="#0072B2" stroke-width="2"/>
+<circle cx="170.7" cy="193.5" r="3.5" fill="#0072B2"><title>colocated x4 @ 8: 7.89</title></circle>
+<circle cx="384.0" cy="127.5" r="3.5" fill="#0072B2"><title>colocated x4 @ 16: 12.61</title></circle>
+<circle cx="597.3" cy="268.4" r="3.5" fill="#0072B2"><title>colocated x4 @ 24: 2.54</title></circle>
+<polyline points="170.7,193.7 384.0,129.1 597.3,279.1" fill="none" stroke="#E69F00" stroke-width="2"/>
+<circle cx="170.7" cy="193.7" r="3.5" fill="#E69F00"><title>colocated x4 + chunked 512 @ 8: 7.88</title></circle>
+<circle cx="384.0" cy="129.1" r="3.5" fill="#E69F00"><title>colocated x4 + chunked 512 @ 16: 12.49</title></circle>
+<circle cx="597.3" cy="279.1" r="3.5" fill="#E69F00"><title>colocated x4 + chunked 512 @ 24: 1.78</title></circle>
+<polyline points="170.7,193.5 384.0,259.5 597.3,288.2" fill="none" stroke="#009E73" stroke-width="2"/>
+<circle cx="170.7" cy="193.5" r="3.5" fill="#009E73"><title>1P+3D @ 8: 7.89</title></circle>
+<circle cx="384.0" cy="259.5" r="3.5" fill="#009E73"><title>1P+3D @ 16: 3.18</title></circle>
+<circle cx="597.3" cy="288.2" r="3.5" fill="#009E73"><title>1P+3D @ 24: 1.13</title></circle>
+<polyline points="170.7,194.8 384.0,177.9 597.3,248.4" fill="none" stroke="#D55E00" stroke-width="2"/>
+<circle cx="170.7" cy="194.8" r="3.5" fill="#D55E00"><title>2P+2D @ 8: 7.8</title></circle>
+<circle cx="384.0" cy="177.9" r="3.5" fill="#D55E00"><title>2P+2D @ 16: 9.01</title></circle>
+<circle cx="597.3" cy="248.4" r="3.5" fill="#D55E00"><title>2P+2D @ 24: 3.97</title></circle>
+<polyline points="170.7,269.8 384.0,290.8 597.3,292.5" fill="none" stroke="#CC79A7" stroke-width="2"/>
+<circle cx="170.7" cy="269.8" r="3.5" fill="#CC79A7"><title>3P+1D @ 8: 2.44</title></circle>
+<circle cx="384.0" cy="290.8" r="3.5" fill="#CC79A7"><title>3P+1D @ 16: 0.94</title></circle>
+<circle cx="597.3" cy="292.5" r="3.5" fill="#CC79A7"><title>3P+1D @ 24: 0.82</title></circle>
+<rect x="64.0" y="27" width="10" height="10" fill="#0072B2"/>
+<text x="78.0" y="36">colocated x4</text>
+<rect x="384.0" y="27" width="10" height="10" fill="#E69F00"/>
+<text x="398.0" y="36">colocated x4 + chunked 512</text>
+<rect x="64.0" y="45" width="10" height="10" fill="#009E73"/>
+<text x="78.0" y="54">1P+3D</text>
+<rect x="384.0" y="45" width="10" height="10" fill="#D55E00"/>
+<text x="398.0" y="54">2P+2D</text>
+<rect x="64.0" y="63" width="10" height="10" fill="#CC79A7"/>
+<text x="78.0" y="72">3P+1D</text>
+<line x1="64" x2="704" y1="304" y2="304" stroke="#333"/>
+<text x="384.0" y="352" text-anchor="middle">offered load (req/s)</text>
+</svg>

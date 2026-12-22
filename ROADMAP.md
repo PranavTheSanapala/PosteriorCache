@@ -45,6 +45,9 @@ See [docs/research-notes.md](docs/research-notes.md) for the ideas behind these.
 - [x] Shortest-job-first and SLO-aware schedulers ([results](docs/results/sjf-slo-scheduling.md))
 - [x] Prefill/decode disaggregation model ([results](docs/results/pd-disaggregation.md))
 - [x] Speculative decoding cost model (draft acceptance rate vs. speedup) ([results](docs/results/speculative-decoding.md))
+- [x] Adaptive draft length: per-category Beta posterior over acceptance picks k each iteration ([results](docs/results/adaptive-speculation.md))
+- [x] Per-request draft lengths within a batch (long drafts for code, none for creative) ([results](docs/results/per-request-speculation.md))
+- [x] Fairness cap on per-request drafts (`max_slowdown` / `--spec-max-slowdown`: bound any category's TPOT slowdown vs batch-wide k) ([results](docs/results/per-request-speculation.md))
 - [x] Autoscaling simulation: replicas vs. cost under a p99 latency SLO ([results](docs/results/autoscaling.md))
 
 ## Phase 4 (week 3): Inference gateway product
@@ -58,10 +61,45 @@ See [docs/research-notes.md](docs/research-notes.md) for the ideas behind these.
 - [x] Gateway latency histograms and $ saved estimate in /metrics
 - [x] CLI entry point and Dockerfile
 - [x] Config file for gateway settings
+- [x] Deadline-aware upstream scheduler with load shedding (EDF queue, 429 + Retry-After) ([results](docs/results/gateway-scheduling.md))
+- [x] Batch priority class (`X-PosteriorCache-Priority: batch`, `--batch-reserve`): offline work fills idle capacity without hurting chat SLOs ([results](docs/results/batch-priority.md))
+- [x] OpenAI-compatible Files + Batch API (`/v1/files`, `/v1/batches`) on the batch class, and `GET /v1/models` ([results](docs/results/batch-api.md))
+- [x] Durable batches: journal finished lines and resume unfinished batches after a restart (`--batch-state-dir`) ([results](docs/results/batch-restart.md))
+- [x] Streaming (SSE) passthrough with cache replay, reassembly and TTFT metrics ([results](docs/results/gateway-streaming.md))
+- [x] Coalesce concurrent identical streamed misses (fan one upstream stream out to all waiters) ([results](docs/results/gateway-fanout.md))
+- [x] Cache-aware routing across several upstream replicas (prefix affinity with load-balance fallback) ([results](docs/results/gateway-routing.md))
+- [x] Replica health checks and failover (passive ejection, half-open probe, retry on another replica) ([results](docs/results/gateway-failover.md))
+- [x] Multi-tenant API keys, per-tenant rate limits and backend-token budgets (cache hits free) ([results](docs/results/gateway-tenants.md))
+- [x] Per-tenant cache isolation (`--cache-scope tenant`) and fair-share eviction by owner ([results](docs/results/gateway-cache-share.md))
+- [x] Warm restarts: cache snapshot at shutdown / periodically, restored with learned priors at startup ([results](docs/results/gateway-restart.md))
+- [x] Per-request cache control (`Cache-Control` no-cache / no-store / max-age, `X-PosteriorCache-TTL`, `Age` header) ([results](docs/results/cache-freshness.md))
+- [x] Model cascade routing: small model first, posterior per category decides when to skip straight to the large model ([results](docs/results/model-cascade.md))
+- [x] Early-commit streaming for the cascade: relay the small stream once its first N tokens look confident, cut it off otherwise ([results](docs/results/cascade-streaming.md))
+- [x] Hedged requests: copy a slow call to a second replica after a per-token latency quantile, first answer wins, with a hedge budget ([results](docs/results/gateway-hedging.md))
+- [x] Cost-aware SLO routing over a mixed fleet: cheapest replica whose learned latency bound meets the deadline (`--route cost_slo`) ([results](docs/results/cost-routing.md))
+- [x] Charge the batch slowdown a new call imposes on in-flight calls (`--delay-price`, `--protect-inflight`; negative result) ([results](docs/results/cost-routing.md#charging-the-batch-externality-negative-result))
+- [x] Fix the tight-deadline gap: fit latency on the mean concurrency each call ran under, not the send-time count (`--latency-feature`, `--explore-s` probes) ([results](docs/results/cost-routing.md#why-the-tight-deadline-used-to-fail-a-biased-fit-not-the-margin))
+- [x] `/v1/embeddings` with a per-input cache: only new chunks of a batch go upstream, concurrent inputs coalesce ([results](docs/results/embedding-cache.md))
+- [x] Embedding cache in warm-restart snapshots (18.5x less compute on the first re-index after a deploy) and `/v1/embeddings` through the model cascade ([results](docs/results/embedding-cache.md#surviving-a-restart))
+- [x] Verified semantic cache: learn per-category similarity thresholds from an error budget (`--semantic-max-error`) ([results](docs/results/verified-semantic-cache.md))
+- [x] Sampling-robust verifier labels: prompt-anchored judge with number checks (`--semantic-judge`), so the verified cache still learns when the backend rewords answers ([results](docs/results/semantic-judges.md))
+- [x] Semantic cache and verifier labels in warm-restart snapshots (`--semantic-restore-weight`): 2x fewer backend calls after a deploy than a cold semantic cache ([results](docs/results/verified-semantic-cache.md#surviving-a-restart))
+- [x] Anthropic Messages API (`/v1/messages`) translated onto the chat path: one cache for OpenAI and Anthropic SDK clients, streaming events, tool use ([docs](docs/anthropic-api.md))
+- [x] Anthropic `count_tokens` with a read-only cache-hit preview (`X-PosteriorCache-Preview`), so clients see which requests would be free before sending ([docs](docs/anthropic-api.md#counting-tokens-with-a-cost-preview))
+- [x] OpenAI Responses API (`/v1/responses`): streaming events, function tools and tenant-private stored conversations (`previous_response_id`) on any chat upstream ([docs](docs/responses-api.md))
+- [x] Cache correctness: streamed tool calls survive caching and replay; the key covers every option that can change an answer
+- [ ] Keep stored responses across restarts (snapshot alongside the response cache)
+- [x] Honest usage on cached replies: prompt reported as `cached_tokens`, billed vs saved tokens/dollars per reply (`--raw-usage` to opt out) ([docs](docs/usage-accounting.md))
+- [x] Per-tenant spend ledger (`GET /v1/usage`, per-model prices, billed vs saved dollars) and daily dollar caps (`--tenant-daily-dollars`, 429 `spend_cap`, cache hits stay free) ([docs](docs/usage-accounting.md#spend-ledger-and-daily-dollar-caps))
+- [x] Bill streams the client abandons mid-response (partial usage for uncacheable streams, full usage when a shared cacheable miss finishes), closing a spend-cap loophole ([docs](docs/usage-accounting.md#streams-the-client-abandons))
+- [x] Orphaned streamed misses: `--orphan-policy finish|cancel|posterior` stops decoding for clients that all left (-18% upstream work), and the posterior keeps the abandoned answers likely to repeat ([results](docs/results/orphan-streams.md))
+- [x] OpenAI-side cost preview: `POST /v1/chat/completions/quote` returns prompt tokens, hit/coalesced/miss and the billed dollar range against the tenant's cap, read-only ([docs](docs/usage-accounting.md#quoting-a-request-before-sending-it))
+- [x] Zero-downtime deploys: `/readyz` readiness and graceful drain on SIGTERM (`--drain-delay`, `--drain-timeout`), so a rolling restart drops no requests and always saves the snapshot ([results](docs/results/rolling-restart.md))
+- [x] Quickstart: `posteriorcache-demo` guided workload and a docker-compose stack with Prometheus ([guide](docs/quickstart.md))
 
 ## Phase 5 (week 4): Real-world grounding and release
 - [x] Replay the Qwen Bailian production trace (alibaba-edu/qwen-bailian-usagetraces-anon) through the simulator
 - [x] Posterior admission on the Bailian trace (per-session keys, per-type categories)
 - [x] `vllm bench` calibration script that fits CostModel constants on real hardware
 - [x] Optional adapter to benchmark a live OpenAI-compatible endpoint (`posteriorcache-loadgen`, docs/live-endpoint.md)
-- [ ] Plots and a results report in docs/
+- [x] Plots and a results report in docs/ (docs/report.md, docs/figures/, `benchmarks/make_figures.py`)

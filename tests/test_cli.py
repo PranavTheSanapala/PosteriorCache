@@ -57,3 +57,24 @@ def test_kv_capacity_flag():
     args = build_parser().parse_args(["--requests", "100", "--kv-capacity", "16384"])
     assert args.kv_capacity == 16384
     assert run(args)["continuous"].n == 100
+
+
+def test_spec_adaptive_flag_runs():
+    args = build_parser().parse_args(
+        ["--requests", "60", "--rate", "2", "--spec-adaptive", "--spec-k", "6"]
+    )
+    results = run(args)
+    assert results["continuous"].throughput_tok_s > 0
+
+
+def test_spec_per_request_flag_runs():
+    args = build_parser().parse_args(["--requests", "60", "--rate", "2", "--spec-per-request"])
+    assert run(args)["continuous"].throughput_tok_s > 0
+
+
+def test_spec_max_slowdown_flag_runs():
+    args = build_parser().parse_args(
+        ["--requests", "60", "--rate", "2", "--spec-per-request", "--spec-max-slowdown", "0.1"]
+    )
+    assert args.spec_max_slowdown == 0.1
+    assert run(args)["continuous"].throughput_tok_s > 0

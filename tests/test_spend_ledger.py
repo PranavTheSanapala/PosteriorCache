@@ -1,0 +1,119 @@
+import pytest
+
+from posteriorcache.gateway.ledger import SpendCapExceeded, SpendLedger
+
+
+class Clock:
+    def __init__(self, t: float = 0.0) -> None:
+        self.t = t
+
+    def __call__(self) -> float:
+        return self.t
+
+
+def usage(prompt: int, completion: int) -> dict:
+    return {"prompt_tokens": prompt, "completion_tokens": completion, "total_tokens": prompt + completion}
+
+
+def test_prices_per_model_with_prefix_match_and_default():
+    ledger = SpendLedger(prices={"gpt-4o": (2.5, 10.0), "gpt-4o-mini": (0.15, 0.6)}, default_price=(1.0, 1.0))
+    assert ledger.price_of("gpt-4o-2024-08-06") == (2.5, 10.0)
+    assert ledger.price_of("gpt-4o-mini-2024-07-18") == (0.15, 0.6)  # longest prefix wins
+    assert ledger.price_of("llama") == (1.0, 1.0)
+    assert ledger.cost("gpt-4o", 1_000_000, 100_000) == pytest.approx(3.5)
+
+
+def test_backend_answers_bill_and_cache_answers_save():
+    ledger = SpendLedger(prices={"m": (1.0, 4.0)}, clock=Clock(10))
+    miss = ledger.record("acme", "m", "miss", usage(1000, 500))
+    hit = ledger.record("acme", "m", "hit", usage(1000, 500))
+    assert miss.billed_dollars == pytest.approx(0.003)
+    assert (hit.billed_dollars, hit.saved_dollars, hit.saved_tokens) == (0.0, pytest.approx(0.003), 1500)
+    totals = ledger.query(tenant="acme")["totals"]
+    assert totals["requests"] == 2
+    assert totals["billed_input_tokens"] == 1000 and totals["billed_output_tokens"] == 500
+    assert totals["outcomes"] == {"hit": 1, "miss": 1}
+
+
+def test_query_groups_and_filters_by_time_bucket():
+    clock = Clock(0)
+    ledger = SpendLedger(default_price=(1.0, 1.0), bucket_s=60, cap_window_s=600, clock=clock)
+    ledger.record("a", "m1", "miss", usage(100, 0))
+    clock.t = 61
+    ledger.record("a", "m2", "miss", usage(200, 0))
+    ledger.record("b", "m1", "miss", usage(300, 0))
+    by_bucket = ledger.query(group_by=("bucket",))["data"]
+    assert [(r["bucket_start"], r["bucket_end"], r["requests"]) for r in by_bucket] == [(0, 60, 1), (60, 120, 2)]
+    by_tenant_model = ledger.query(group_by=("tenant", "model"))["data"]
+    assert [(r["tenant"], r["model"]) for r in by_tenant_model] == [("a", "m1"), ("a", "m2"), ("b", "m1")]
+    recent = ledger.query(start=60, group_by=())
+    assert recent["data"][0]["billed_input_tokens"] == 500
+    with pytest.raises(ValueError):
+        ledger.query(group_by=("day",))
+
+
+def test_cap_refuses_until_window_resets_and_cache_answers_do_not_count():
+    clock = Clock(100)
+    ledger = SpendLedger(default_price=(10.0, 10.0), bucket_s=100, cap_window_s=1000, default_cap=0.01,
+                         caps={"vip": 1.0}, clock=clock)
+    ledger.record("a", "m", "hit", usage(10_000, 0))  # $0.10 saved, nothing billed
+    ledger.check_cap("a")
+    ledger.record("a", "m", "miss", usage(1000, 0))  # exactly the $0.01 cap
+    with pytest.raises(SpendCapExceeded) as exc:
+        ledger.check_cap("a")
+    assert exc.value.retry_after == pytest.approx(900)
+    assert ledger.budget("a")["remaining_dollars"] == 0
+    ledger.record("vip", "m", "miss", usage(1000, 0))
+    ledger.check_cap("vip")  # per-tenant override
+    clock.t = 1000  # next window
+    ledger.check_cap("a")
+    assert ledger.spent("a") == 0
+    assert ledger.refused == 1
+
+
+def test_bucket_must_divide_window():
+    with pytest.raises(ValueError):
+        SpendLedger(bucket_s=7, cap_window_s=100)
+
+
+def test_save_and_load_round_trip(tmp_path):
+    path = str(tmp_path / "ledger.json")
+    ledger = SpendLedger(default_price=(1.0, 2.0), clock=Clock(5), path=path)
+    ledger.record("a", "m", "miss", usage(100, 50))
+    ledger.record("a", "m", "semantic", usage(100, 50))
+    assert ledger.save() == 1
+    again = SpendLedger(default_price=(1.0, 2.0), clock=Clock(5), path=path)
+    assert again.load() == 1
+    assert again.query()["totals"] == ledger.query()["totals"]
+    assert SpendLedger(path=str(tmp_path / "absent.json")).load() == 0
+    with pytest.raises(ValueError):
+        SpendLedger(bucket_s=60, cap_window_s=600).load(path)
+
+
+def test_quote_prices_a_request_without_booking_it():
+    ledger = SpendLedger(prices={"m": (1.0, 4.0)}, default_cap=0.01, clock=Clock(10))
+    q = ledger.quote("acme", "m", 1000, 500)
+    assert q["billed_dollars"] == {"min": pytest.approx(0.001), "max": pytest.approx(0.003)}
+    assert q["saved_dollars"] == {"min": 0.0, "max": 0.0}
+    assert q["refused"] is False and q["may_exceed_cap"] is False
+    assert q["budget"]["remaining_dollars"] == pytest.approx(0.01)
+    assert ledger.rows == {}  # a quote books nothing
+
+    hit = ledger.quote("acme", "m", 1000, 500, cached=True)
+    assert hit["billed_dollars"] == {"min": 0.0, "max": 0.0}
+    assert hit["saved_dollars"]["max"] == pytest.approx(0.003)
+    unbounded = ledger.quote("acme", "m", 1000, None)
+    assert unbounded["billed_dollars"]["max"] is None and unbounded["may_exceed_cap"] is None
+
+
+def test_quote_flags_cap_overrun_and_refusal():
+    ledger = SpendLedger(prices={"m": (1.0, 4.0)}, default_cap=0.005, clock=Clock(10))
+    ledger.record("acme", "m", "miss", usage(1000, 500))  # $0.003 spent
+    assert ledger.quote("acme", "m", 1000, 500)["may_exceed_cap"] is True  # could reach $0.006
+    assert ledger.quote("acme", "m", 1000, 100)["may_exceed_cap"] is False
+    assert ledger.quote("acme", "m", 1000, 500, cached=True)["may_exceed_cap"] is False
+    ledger.record("acme", "m", "miss", usage(1000, 500))  # $0.006 >= cap
+    q = ledger.quote("acme", "m", 10, 10)
+    assert q["refused"] is True and q["budget"]["remaining_dollars"] == 0
+    assert ledger.quote("acme", "m", 10, 10, cached=True)["refused"] is False  # hits stay free
+    assert ledger.quote("other", "m", 10, 10)["refused"] is False

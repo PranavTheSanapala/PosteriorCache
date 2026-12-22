@@ -1,0 +1,56 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="720" height="360" viewBox="0 0 720 360" font-family="sans-serif" font-size="12">
+<rect width="720" height="360" fill="white"/>
+<text x="360.0" y="20" text-anchor="middle" font-size="15" font-weight="bold">Speculative decoding speedup (k=4, alpha=0.7)</text>
+<text transform="translate(16 190.0) rotate(-90)" text-anchor="middle">decode speedup (x)</text>
+<line x1="64" x2="704" y1="304.0" y2="304.0" stroke="#ddd"/>
+<text x="58" y="308.0" text-anchor="end">0</text>
+<line x1="64" x2="704" y1="258.4" y2="258.4" stroke="#ddd"/>
+<text x="58" y="262.4" text-anchor="end">0.5</text>
+<line x1="64" x2="704" y1="212.8" y2="212.8" stroke="#ddd"/>
+<text x="58" y="216.8" text-anchor="end">1</text>
+<line x1="64" x2="704" y1="167.2" y2="167.2" stroke="#ddd"/>
+<text x="58" y="171.2" text-anchor="end">1.5</text>
+<line x1="64" x2="704" y1="121.6" y2="121.6" stroke="#ddd"/>
+<text x="58" y="125.6" text-anchor="end">2</text>
+<line x1="64" x2="704" y1="76.0" y2="76.0" stroke="#ddd"/>
+<text x="58" y="80.0" text-anchor="end">2.5</text>
+<text x="128.0" y="320" text-anchor="middle">1</text>
+<text x="256.0" y="320" text-anchor="middle">8</text>
+<text x="384.0" y="320" text-anchor="middle">32</text>
+<text x="512.0" y="320" text-anchor="middle">128</text>
+<text x="640.0" y="320" text-anchor="middle">256</text>
+<polyline points="128.0,118.9 256.0,152.6 384.0,197.3 512.0,229.2 640.0,236.5" fill="none" stroke="#0072B2" stroke-width="2"/>
+<circle cx="128.0" cy="118.9" r="3.5" fill="#0072B2"><title>128 ctx @ 1: 2.03</title></circle>
+<circle cx="256.0" cy="152.6" r="3.5" fill="#0072B2"><title>128 ctx @ 8: 1.66</title></circle>
+<circle cx="384.0" cy="197.3" r="3.5" fill="#0072B2"><title>128 ctx @ 32: 1.17</title></circle>
+<circle cx="512.0" cy="229.2" r="3.5" fill="#0072B2"><title>128 ctx @ 128: 0.82</title></circle>
+<circle cx="640.0" cy="236.5" r="3.5" fill="#0072B2"><title>128 ctx @ 256: 0.74</title></circle>
+<polyline points="128.0,118.9 256.0,147.1 384.0,176.3 512.0,193.6 640.0,197.3" fill="none" stroke="#E69F00" stroke-width="2"/>
+<circle cx="128.0" cy="118.9" r="3.5" fill="#E69F00"><title>1,000 ctx @ 1: 2.03</title></circle>
+<circle cx="256.0" cy="147.1" r="3.5" fill="#E69F00"><title>1,000 ctx @ 8: 1.72</title></circle>
+<circle cx="384.0" cy="176.3" r="3.5" fill="#E69F00"><title>1,000 ctx @ 32: 1.4</title></circle>
+<circle cx="512.0" cy="193.6" r="3.5" fill="#E69F00"><title>1,000 ctx @ 128: 1.21</title></circle>
+<circle cx="640.0" cy="197.3" r="3.5" fill="#E69F00"><title>1,000 ctx @ 256: 1.17</title></circle>
+<polyline points="128.0,118.0 256.0,129.8 384.0,134.4 512.0,136.2 640.0,136.2" fill="none" stroke="#009E73" stroke-width="2"/>
+<circle cx="128.0" cy="118.0" r="3.5" fill="#009E73"><title>8,000 ctx @ 1: 2.04</title></circle>
+<circle cx="256.0" cy="129.8" r="3.5" fill="#009E73"><title>8,000 ctx @ 8: 1.91</title></circle>
+<circle cx="384.0" cy="134.4" r="3.5" fill="#009E73"><title>8,000 ctx @ 32: 1.86</title></circle>
+<circle cx="512.0" cy="136.2" r="3.5" fill="#009E73"><title>8,000 ctx @ 128: 1.84</title></circle>
+<circle cx="640.0" cy="136.2" r="3.5" fill="#009E73"><title>8,000 ctx @ 256: 1.84</title></circle>
+<polyline points="128.0,116.1 256.0,118.9 384.0,118.9 512.0,118.9 640.0,118.9" fill="none" stroke="#D55E00" stroke-width="2"/>
+<circle cx="128.0" cy="116.1" r="3.5" fill="#D55E00"><title>32,000 ctx @ 1: 2.06</title></circle>
+<circle cx="256.0" cy="118.9" r="3.5" fill="#D55E00"><title>32,000 ctx @ 8: 2.03</title></circle>
+<circle cx="384.0" cy="118.9" r="3.5" fill="#D55E00"><title>32,000 ctx @ 32: 2.03</title></circle>
+<circle cx="512.0" cy="118.9" r="3.5" fill="#D55E00"><title>32,000 ctx @ 128: 2.03</title></circle>
+<circle cx="640.0" cy="118.9" r="3.5" fill="#D55E00"><title>32,000 ctx @ 256: 2.03</title></circle>
+<rect x="64.0" y="27" width="10" height="10" fill="#0072B2"/>
+<text x="78.0" y="36">128 ctx</text>
+<rect x="384.0" y="27" width="10" height="10" fill="#E69F00"/>
+<text x="398.0" y="36">1,000 ctx</text>
+<rect x="64.0" y="45" width="10" height="10" fill="#009E73"/>
+<text x="78.0" y="54">8,000 ctx</text>
+<rect x="384.0" y="45" width="10" height="10" fill="#D55E00"/>
+<text x="398.0" y="54">32,000 ctx</text>
+<line x1="64" x2="704" y1="304" y2="304" stroke="#333"/>
+<text x="384.0" y="352" text-anchor="middle">batch size</text>
+</svg>

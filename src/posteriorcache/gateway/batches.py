@@ -1,0 +1,468 @@
+"""OpenAI-compatible Batch API on top of the gateway's batch priority class.
+
+Clients upload a JSONL file (``POST /v1/files``, ``purpose=batch``), start a
+batch over it (``POST /v1/batches``) and later download the output file, the
+same flow as OpenAI's Batch API, so the official SDKs work unchanged. Each
+line is replayed through the gateway itself with
+``X-PosteriorCache-Priority: batch``: it gets the response cache, coalescing
+and tenant budgets like any request, and the deadline scheduler only serves it
+from spare capacity, so interactive traffic keeps its SLO. A line shed with
+429 is retried after its ``Retry-After``; the batch is the queue.
+
+By default state lives in memory. With ``state_dir`` files, batches and a
+per-batch journal of finished lines are written to disk, so a restarted gateway
+resumes unfinished batches where they stopped: only lines without a journaled
+result are sent again, and a batch past its 24 h window ends ``expired`` with
+the results it has (as OpenAI does). The state files hold the forwarded
+``Authorization`` header so resumed lines bill the same tenant; they are
+created with mode 0600.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import secrets
+import time
+from collections import Counter
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+BATCH_ENDPOINTS = ("/v1/chat/completions",)
+COMPLETION_WINDOWS = ("24h",)
+MAX_LINES = 50_000
+TERMINAL = ("completed", "failed", "cancelled", "expired")
+ACTIVE = ("validating", "in_progress", "finalizing", "cancelling")
+
+# (url, body, headers) -> (status, json body, response headers)
+Sender = Callable[[str, dict, dict[str, str]], Awaitable[tuple[int, Any, dict[str, str]]]]
+
+
+class BatchError(Exception):
+    """A client error on the files/batches API, rendered OpenAI style."""
+
+    def __init__(self, status: int, message: str, code: str | None = None):
+        super().__init__(message)
+        self.status, self.code = status, code
+
+
+def _id(prefix: str) -> str:
+    return f"{prefix}{secrets.token_hex(12)}"
+
+
+@dataclass
+class StoredFile:
+    id: str
+    purpose: str
+    filename: str
+    content: bytes
+    owner: str | None
+    created_at: int = field(default_factory=lambda: int(time.time()))
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "object": "file",
+            "bytes": len(self.content),
+            "created_at": self.created_at,
+            "filename": self.filename,
+            "purpose": self.purpose,
+        }
+
+
+def parse_batch_file(content: bytes, endpoint: str) -> tuple[list[dict], list[dict]]:
+    """Validate a batch input file. Returns (requests, errors); any error
+    fails the whole batch, as OpenAI does."""
+    requests, errors, seen = [], [], set()
+    lines = content.decode("utf-8", errors="replace").splitlines()
+    for n, raw in enumerate(lines, start=1):
+        if not raw.strip():
+            continue
+        try:
+            item = json.loads(raw)
+        except json.JSONDecodeError as exc:
+            errors.append({"code": "invalid_json_line", "message": str(exc), "line": n})
+            continue
+        if not isinstance(item, dict):
+            errors.append({"code": "invalid_request", "message": "not an object", "line": n})
+            continue
+        problem = None
+        if not isinstance(item.get("custom_id"), str):
+            problem = ("missing_required_parameter", "custom_id must be a string")
+        elif item["custom_id"] in seen:
+            problem = ("duplicate_custom_id", f"custom_id {item['custom_id']!r} repeats")
+        elif item.get("method", "POST") != "POST":
+            problem = ("invalid_method", "method must be POST")
+        elif item.get("url") != endpoint:
+            problem = ("mismatched_url", f"url must be the batch endpoint {endpoint}")
+        elif not isinstance(item.get("body"), dict):
+            problem = ("missing_required_parameter", "body must be an object")
+        if problem is not None:
+            errors.append({"code": problem[0], "message": problem[1], "line": n})
+            continue
+        seen.add(item["custom_id"])
+        requests.append(item)
+    if not requests and not errors:
+        errors.append({"code": "empty_file", "message": "the input file has no requests"})
+    if len(requests) > MAX_LINES:
+        errors.append({"code": "too_many_requests", "message": f"at most {MAX_LINES} lines"})
+    return requests, errors
+
+
+def _failed(result: dict) -> bool:
+    return result["error"] is not None or not 200 <= result["response"]["status_code"] < 300
+
+
+class BatchStore:
+    """Files and batches, and the tasks that run them through ``send``.
+
+    ``concurrency`` caps a batch's lines in flight (the scheduler's
+    ``batch_reserve`` is the real limit upstream); a 429 line waits for its
+    ``Retry-After`` (capped at ``max_retry_after``) and retries, up to
+    ``max_retries`` times.
+
+    ``state_dir`` makes files and batches durable (see the module docstring):
+    the constructor loads what is there, and :meth:`resume` (which needs a
+    running event loop) restarts the batches a previous process left active."""
+
+    def __init__(
+        self,
+        send: Sender,
+        concurrency: int = 16,
+        max_retries: int = 50,
+        max_retry_after: float = 5.0,
+        clock: Callable[[], float] = time.time,
+        state_dir: str | os.PathLike[str] | None = None,
+    ):
+        if concurrency < 1:
+            raise ValueError("concurrency must be >= 1")
+        self.send = send
+        self.concurrency = concurrency
+        self.max_retries = max_retries
+        self.max_retry_after = max_retry_after
+        self.clock = clock
+        self.files: dict[str, StoredFile] = {}
+        self.batches: dict[str, dict[str, Any]] = {}
+        self.tasks: dict[str, asyncio.Task] = {}
+        self.retries = 0
+        self.lines_by_status: Counter[str] = Counter()
+        self.state_dir = Path(state_dir) if state_dir is not None else None
+        self.resumed_batches = 0
+        self.resumed_lines = 0
+        self.skipped_lines = 0
+        if self.state_dir is not None:
+            (self.state_dir / "files").mkdir(parents=True, exist_ok=True)
+            (self.state_dir / "batches").mkdir(parents=True, exist_ok=True)
+            self._load()
+
+    # -- persistence ------------------------------------------------------
+    def _write(self, path: Path, data: bytes) -> None:
+        tmp = path.with_name(path.name + ".tmp")
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, path)
+
+    def _save_file(self, f: StoredFile) -> None:
+        if self.state_dir is None:
+            return
+        d = self.state_dir / "files"
+        self._write(d / f"{f.id}.bin", f.content)
+        meta = {"id": f.id, "purpose": f.purpose, "filename": f.filename,
+                "owner": f.owner, "created_at": f.created_at}
+        self._write(d / f"{f.id}.json", json.dumps(meta).encode())
+
+    def _save_batch(self, batch: dict[str, Any]) -> None:
+        if self.state_dir is not None:
+            path = self.state_dir / "batches" / f"{batch['id']}.json"
+            self._write(path, json.dumps(batch).encode())
+
+    def _journal_path(self, batch_id: str) -> Path:
+        assert self.state_dir is not None
+        return self.state_dir / "batches" / f"{batch_id}.done.jsonl"
+
+    def _journal(self, batch_id: str, i: int, result: dict) -> None:
+        if self.state_dir is None:
+            return
+        path = self._journal_path(batch_id)
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+        with os.fdopen(fd, "a") as fh:
+            fh.write(json.dumps({"i": i, "result": result}) + "\n")
+
+    def _read_journal(self, batch_id: str, n: int) -> list[dict | None]:
+        results: list[dict | None] = [None] * n
+        path = self._journal_path(batch_id)
+        if path.exists():
+            for raw in path.read_text().splitlines():
+                try:  # a crash can leave a torn last line; that line is re-sent
+                    rec = json.loads(raw)
+                    if 0 <= rec["i"] < n:
+                        results[rec["i"]] = rec["result"]
+                except (ValueError, KeyError, TypeError):
+                    continue
+        return results
+
+    def _load(self) -> None:
+        assert self.state_dir is not None
+        for meta_path in sorted((self.state_dir / "files").glob("*.json")):
+            try:
+                meta = json.loads(meta_path.read_text())
+                content = (meta_path.with_suffix(".bin")).read_bytes()
+            except (OSError, ValueError):
+                continue
+            self.files[meta["id"]] = StoredFile(
+                meta["id"], meta["purpose"], meta["filename"], content,
+                meta["owner"], meta["created_at"],
+            )
+        loaded = []
+        for path in (self.state_dir / "batches").glob("batch_*.json"):
+            try:
+                loaded.append(json.loads(path.read_text()))
+            except (OSError, ValueError):
+                continue
+        for batch in sorted(loaded, key=lambda b: (b["created_at"], b["id"])):
+            self.batches[batch["id"]] = batch
+
+    async def resume(self) -> list[str]:
+        """Restart batches a previous process left unfinished. Returns their ids.
+
+        Lines with a journaled result are kept, the rest are sent again; a
+        batch that was cancelling is finished as cancelled, and one past its
+        ``expires_at`` ends ``expired`` with the results it has."""
+        resumed = []
+        for batch in list(self.batches.values()):
+            if batch["status"] not in ACTIVE or batch["id"] in self.tasks:
+                continue
+            source = self.files.get(batch["input_file_id"])
+            requests = parse_batch_file(source.content, batch["endpoint"])[0] if source else []
+            results = self._read_journal(batch["id"], len(requests))
+            counts = batch["request_counts"]
+            counts["completed"] = counts["failed"] = 0
+            for r in results:
+                if r is not None:
+                    counts["failed" if _failed(r) else "completed"] += 1
+            done = sum(r is not None for r in results)
+            self.resumed_batches += 1
+            self.skipped_lines += done
+            resumed.append(batch["id"])
+            if source is None:
+                now = int(self.clock())
+                errors = [{"code": "input_file_missing", "message": "input file was lost"}]
+                batch.update(status="failed", failed_at=now, errors={"object": "list", "data": errors})
+                self._save_batch(batch)
+            elif batch["status"] == "cancelling" or self.clock() >= batch["expires_at"]:
+                if batch["status"] != "cancelling":
+                    batch["_expired"] = True
+                self._finish(batch, results)
+            else:
+                self.resumed_lines += len(requests) - done
+                headers = batch.get("_headers", {})
+                self.tasks[batch["id"]] = asyncio.create_task(
+                    self._run(batch, requests, headers, results)
+                )
+        return resumed
+
+    # -- files ------------------------------------------------------------
+    def add_file(self, content: bytes, purpose: str, filename: str, owner: str | None) -> dict:
+        if purpose not in ("batch", "batch_output"):
+            raise BatchError(400, f"purpose {purpose!r} is not supported; use 'batch'")
+        f = StoredFile(_id("file-"), purpose, filename, content, owner)
+        self.files[f.id] = f
+        self._save_file(f)
+        return f.as_dict()
+
+    def get_file(self, file_id: str, owner: str | None) -> StoredFile:
+        f = self.files.get(file_id)
+        if f is None or f.owner != owner:
+            raise BatchError(404, f"No such File object: {file_id}", "file_not_found")
+        return f
+
+    def delete_file(self, file_id: str, owner: str | None) -> dict:
+        self.get_file(file_id, owner)
+        del self.files[file_id]
+        if self.state_dir is not None:
+            for suffix in (".bin", ".json"):
+                (self.state_dir / "files" / f"{file_id}{suffix}").unlink(missing_ok=True)
+        return {"id": file_id, "object": "file", "deleted": True}
+
+    # -- batches ----------------------------------------------------------
+    def get_batch(self, batch_id: str, owner: str | None) -> dict[str, Any]:
+        b = self.batches.get(batch_id)
+        if b is None or b["_owner"] != owner:
+            raise BatchError(404, f"No such Batch object: {batch_id}", "batch_not_found")
+        return b
+
+    @staticmethod
+    def public(batch: dict[str, Any]) -> dict[str, Any]:
+        return {k: v for k, v in batch.items() if not k.startswith("_")}
+
+    def list_batches(self, owner: str | None, limit: int = 20) -> dict[str, Any]:
+        mine = [b for b in self.batches.values() if b["_owner"] == owner][::-1]
+        data = [self.public(b) for b in mine[:limit]]
+        return {
+            "object": "list",
+            "data": data,
+            "first_id": data[0]["id"] if data else None,
+            "last_id": data[-1]["id"] if data else None,
+            "has_more": len(mine) > limit,
+        }
+
+    def create_batch(
+        self, spec: dict[str, Any], owner: str | None, headers: dict[str, str]
+    ) -> dict[str, Any]:
+        endpoint = spec.get("endpoint")
+        if endpoint not in BATCH_ENDPOINTS:
+            raise BatchError(400, f"endpoint must be one of {', '.join(BATCH_ENDPOINTS)}")
+        window = spec.get("completion_window", "24h")
+        if window not in COMPLETION_WINDOWS:
+            raise BatchError(400, "completion_window must be '24h'")
+        source = self.get_file(str(spec.get("input_file_id")), owner)
+        if source.purpose != "batch":
+            raise BatchError(400, "input file must have purpose 'batch'")
+        now = int(self.clock())
+        batch: dict[str, Any] = {
+            "id": _id("batch_"),
+            "object": "batch",
+            "endpoint": endpoint,
+            "errors": None,
+            "input_file_id": source.id,
+            "completion_window": window,
+            "status": "validating",
+            "output_file_id": None,
+            "error_file_id": None,
+            "created_at": now,
+            "in_progress_at": None,
+            "expires_at": now + 24 * 3600,
+            "finalizing_at": None,
+            "completed_at": None,
+            "failed_at": None,
+            "cancelling_at": None,
+            "cancelled_at": None,
+            "expired_at": None,
+            "request_counts": {"total": 0, "completed": 0, "failed": 0},
+            "metadata": spec.get("metadata"),
+            "_owner": owner,
+            "_headers": headers,
+        }
+        requests, errors = parse_batch_file(source.content, endpoint)
+        if errors:
+            batch.update(status="failed", failed_at=now, errors={"object": "list", "data": errors})
+        else:
+            batch["request_counts"]["total"] = len(requests)
+            batch.update(status="in_progress", in_progress_at=now)
+            self.tasks[batch["id"]] = asyncio.create_task(self._run(batch, requests, headers))
+        self.batches[batch["id"]] = batch
+        self._save_batch(batch)
+        return self.public(batch)
+
+    def cancel(self, batch_id: str, owner: str | None) -> dict[str, Any]:
+        batch = self.get_batch(batch_id, owner)
+        if batch["status"] in ("validating", "in_progress", "finalizing"):
+            batch.update(status="cancelling", cancelling_at=int(self.clock()))
+            self._save_batch(batch)
+        return self.public(batch)
+
+    async def _call(self, item: dict, headers: dict[str, str]) -> tuple[int, Any, dict]:
+        for _ in range(self.max_retries + 1):
+            status, body, reply_headers = await self.send(item["url"], item["body"], headers)
+            if status != 429:
+                break
+            self.retries += 1
+            wait = float(reply_headers.get("retry-after", 0.05) or 0.05)
+            await asyncio.sleep(min(max(wait, 0.0), self.max_retry_after))
+        return status, body, reply_headers
+
+    async def _run(
+        self,
+        batch: dict,
+        requests: list[dict],
+        headers: dict[str, str],
+        results: list[dict | None] | None = None,
+    ) -> None:
+        results = results if results is not None else [None] * len(requests)
+        counts = batch["request_counts"]
+        sem = asyncio.Semaphore(self.concurrency)
+
+        async def one(i: int, item: dict) -> None:
+            async with sem:
+                if batch["status"] == "cancelling":
+                    return
+                try:
+                    status, body, reply_headers = await self._call(item, headers)
+                except Exception as exc:  # noqa: BLE001 - one bad line must not kill the batch
+                    error = {"code": "request_failed", "message": f"{type(exc).__name__}: {exc}"}
+                    results[i] = {"custom_id": item["custom_id"], "response": None, "error": error}
+                    counts["failed"] += 1
+                    self.lines_by_status["error"] += 1
+                    self._journal(batch["id"], i, results[i])
+                    return
+            counts["completed" if 200 <= status < 300 else "failed"] += 1
+            self.lines_by_status[str(status)] += 1
+            request_id = reply_headers.get("x-request-id") or _id("req_")
+            response = {"status_code": status, "request_id": request_id, "body": body}
+            results[i] = {"custom_id": item["custom_id"], "response": response, "error": None}
+            self._journal(batch["id"], i, results[i])
+
+        todo = [(i, item) for i, item in enumerate(requests) if results[i] is None]
+        try:
+            await asyncio.gather(*(one(i, item) for i, item in todo))
+        except asyncio.CancelledError:
+            # Shutting down: a durable batch stays active for resume().
+            if self.state_dir is None:
+                self._finish(batch, results)
+            else:
+                self.tasks.pop(batch["id"], None)
+            raise
+        self._finish(batch, results)
+
+    def _finish(self, batch: dict, results: list[dict | None]) -> None:
+        cancelled = batch["status"] == "cancelling"
+        expired = batch.pop("_expired", False)
+        if not cancelled and not expired:
+            batch.update(status="finalizing", finalizing_at=int(self.clock()))
+        ok, bad = [], []
+        for r in results:
+            if r is None:
+                continue
+            r = {"id": _id("batch_req_"), **r}
+            (bad if _failed(r) else ok).append(json.dumps(r))
+        owner = batch["_owner"]
+        for lines, key in ((ok, "output_file_id"), (bad, "error_file_id")):
+            if lines:
+                content = ("\n".join(lines) + "\n").encode()
+                name = f"{batch['id']}_{key.split('_')[0]}.jsonl"
+                batch[key] = self.add_file(content, "batch_output", name, owner)["id"]
+        now = int(self.clock())
+        if cancelled:
+            batch.update(status="cancelled", cancelled_at=now)
+        elif expired:
+            batch.update(status="expired", expired_at=now)
+        else:
+            batch.update(status="completed", completed_at=now)
+        self._save_batch(batch)
+        if self.state_dir is not None:
+            self._journal_path(batch["id"]).unlink(missing_ok=True)
+        self.tasks.pop(batch["id"], None)
+
+    async def aclose(self) -> None:
+        for task in list(self.tasks.values()):
+            task.cancel()
+        await asyncio.gather(*self.tasks.values(), return_exceptions=True)
+
+    def stats(self) -> dict[str, Any]:
+        by_status = Counter(b["status"] for b in self.batches.values())
+        return {
+            "files": len(self.files),
+            "batches": dict(by_status),
+            "lines": dict(self.lines_by_status),
+            "retries": self.retries,
+            "persistent": self.state_dir is not None,
+            "resumed_batches": self.resumed_batches,
+            "resumed_lines": self.resumed_lines,
+            "skipped_lines": self.skipped_lines,
+        }

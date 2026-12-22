@@ -71,8 +71,12 @@ def simulate(
     modelled as a separate pool.
 
     With ``speculative`` set, each decode iteration is a draft-then-verify
-    round: it costs :meth:`SpeculativeDecoding.step_time` and every decoding
-    request emits a sampled 1..k+1 tokens instead of one.
+    round: the policy picks a draft length per decoding request
+    (:meth:`SpeculativeDecoding.choose_ks`; fixed, batch-wide and learned by
+    :class:`AdaptiveSpeculation`, or per request with
+    :class:`PerRequestSpeculation`), the round costs ``step_time_ks``, each
+    decoding request emits a sampled 1..k_i+1 tokens instead of one, and the
+    acceptance outcome is fed back through ``observe``.
     """
     if kv_capacity_tokens is not None and kv_capacity_tokens < block_size:
         raise ValueError("kv_capacity_tokens must hold at least one block")
@@ -81,7 +85,7 @@ def simulate(
         return -(-(r.prompt_len + r.generated + extra) // block_size)
 
     # Tokens a decoding request can add per iteration (KV growth bound).
-    grow = 1 if speculative is None else speculative.k + 1
+    grow = 1 if speculative is None else speculative.max_k + 1
 
     cost = cost or CostModel()
     reqs = sorted((copy.copy(r) for r in requests), key=lambda r: r.arrival_time)
@@ -193,8 +197,10 @@ def simulate(
         decoding = [r for r in running if not r.done]
         batch = len(running) if scheduler.pads_batch else len(decoding)
         kv_tokens = sum(r.prompt_len + r.generated for r in running)
+        spec_ks: list[int] = []
         if speculative is not None and decoding:
-            decode_s = speculative.step_time(cost, batch, kv_tokens)
+            spec_ks = speculative.choose_ks(cost, batch, kv_tokens, decoding)
+            decode_s = speculative.step_time_ks(cost, batch, kv_tokens, spec_ks)
         else:
             decode_s = cost.decode_step_time(batch, kv_tokens)
         dt = cost.prefill_time(prefill_tokens, pairs) + decode_s + load_s
@@ -206,9 +212,12 @@ def simulate(
             stats.iterations += 1
             stats.prefill_tokens += prefill_tokens
 
-        for r in decoding:
+        for j, r in enumerate(decoding):
             if speculative is not None:
-                emitted = min(speculative.sample_tokens(), r.output_len - r.generated)
+                spec_k = spec_ks[j]
+                drawn = speculative.sample_for(r, spec_k)
+                speculative.observe(r, spec_k, drawn - 1)
+                emitted = min(drawn, r.output_len - r.generated)
                 if stats is not None:
                     stats.spec_steps += 1
                     stats.spec_tokens += emitted
