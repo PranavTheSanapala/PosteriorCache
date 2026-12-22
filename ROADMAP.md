@@ -89,6 +89,8 @@ See [docs/research-notes.md](docs/research-notes.md) for the ideas behind these.
 - [x] OpenAI Responses API (`/v1/responses`): streaming events, function tools and tenant-private stored conversations (`previous_response_id`) on any chat upstream ([docs](docs/responses-api.md))
 - [x] Cache correctness: streamed tool calls survive caching and replay; the key covers every option that can change an answer
 - [x] Keep stored responses across restarts (snapshot alongside the response cache, each message written once, deletions survive a crash) ([docs](docs/responses-api.md#across-restarts))
+- [x] Save snapshots on a worker thread: p99 token delay during a save of full caches falls from over 500 ms to about 3 ms ([results](docs/results/snapshot-pause.md))
+- [ ] Save the spend ledger periodically, not only at shutdown, so a crash cannot reset a tenant's daily cap
 - [x] Honest usage on cached replies: prompt reported as `cached_tokens`, billed vs saved tokens/dollars per reply (`--raw-usage` to opt out) ([docs](docs/usage-accounting.md))
 - [x] Per-tenant spend ledger (`GET /v1/usage`, per-model prices, billed vs saved dollars) and daily dollar caps (`--tenant-daily-dollars`, 429 `spend_cap`, cache hits stay free) ([docs](docs/usage-accounting.md#spend-ledger-and-daily-dollar-caps))
 - [x] Bill streams the client abandons mid-response (partial usage for uncacheable streams, full usage when a shared cacheable miss finishes), closing a spend-cap loophole ([docs](docs/usage-accounting.md#streams-the-client-abandons))

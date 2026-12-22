@@ -73,9 +73,8 @@ the 30 days. Without `--cache-snapshot` the store is memory only.
   | 20 | 30.6 MB | 153.8 MB | 0.23 s | 0.26 s |
   | 50 | 30.6 MB | 349.9 MB | 0.27 s | 0.23 s |
 
-* Saving blocks the event loop, so a full store pauses open streams for about
-  0.2 s per save. Raise `--snapshot-interval` or lower
-  `--response-store-size` if that matters.
+* Periodic saves are written on a worker thread, so open streams keep flowing
+  ([results](results/snapshot-pause.md)).
 * A crash loses the responses made since the last save, but never brings a
   deleted one back: `DELETE` is noted in the file at once. The deleted text
   itself leaves the file at the next save.

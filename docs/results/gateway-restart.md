@@ -27,7 +27,8 @@ in ~65 ms.
   `--admission-threshold` the posterior admission policy starts from what it
   learned instead of the uninformed prior.
 - Cost is small: one atomic file write every `--snapshot-interval` seconds
-  (default 300) plus one at shutdown, on the event loop. Entries keep their
+  (default 300), off the event loop ([results](snapshot-pause.md)), plus one
+  at shutdown. Entries keep their
   age, so TTLs still hold across the restart, and an unreadable snapshot is
   logged and skipped rather than blocking startup.
 - Mount the path on a volume in Docker or Kubernetes so it outlives the

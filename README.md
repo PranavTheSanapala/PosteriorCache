@@ -172,6 +172,8 @@ after a restart; [results](docs/results/gateway-restart.md)). The semantic
 cache and its verifier's learned thresholds are saved alongside, so a deploy
 does not restart the verifier's learning ([results](docs/results/verified-semantic-cache.md#surviving-a-restart)),
 and so are the Responses API's stored conversations ([docs](docs/responses-api.md#across-restarts)).
+Saves run off the event loop: writing 63 MB of caches delays open streams by
+about 3 ms at p99 instead of over 500 ms ([results](docs/results/snapshot-pause.md)).
 
 Zero-downtime deploys: on SIGTERM `/readyz` turns 503 while the gateway keeps
 serving for `--drain-delay` seconds, then open streams get `--drain-timeout`
