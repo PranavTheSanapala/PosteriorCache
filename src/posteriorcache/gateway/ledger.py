@@ -187,6 +187,8 @@ class SpendLedger:
         totals.setdefault(tenant, LedgerRow()).add(one)
         if self.changed is not None:
             self.changed.add(key)
+        if self.path is None:
+            self.compact()  # with a file, the journal decides when
         return one
 
     # budgets --------------------------------------------------------------

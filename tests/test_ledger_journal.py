@@ -176,3 +176,153 @@ def test_rejects_bad_settings_and_other_bucket_sizes(tmp_path):
     asyncio.run(run())
     with pytest.raises(ValueError):
         restart(tmp_path, bucket_s=60)
+
+
+DAY = 86_400
+
+
+class Uptime:
+    """A gateway that stays up for days: one request per tenant and hour."""
+
+    def __init__(self, tmp_path):
+        self.t = 0.0
+        self.ledger = SpendLedger(
+            default_price=(1.0, 1.0),
+            clock=lambda: self.t,
+            path=str(tmp_path / "ledger.json"),
+            hourly_days=2,
+        )
+        self.journal = LedgerJournal(self.ledger, interval_s=3600)
+
+    async def days(self, first, last):
+        for hour in range(first * 24, last * 24):
+            self.t = hour * 3600.0
+            for t in ("a", "b"):
+                self.ledger.record(t, "m", "miss", usage(1))
+            await self.journal.flush()
+            await self.journal.compact()
+
+
+def reopen(tmp_path):
+    up = Uptime(tmp_path)
+    up.t = 9 * DAY + 23 * 3600
+    asyncio.run(up.journal.start())
+    return up
+
+
+def test_long_uptime_keeps_memory_and_journal_bounded(tmp_path):
+    async def run():
+        up = Uptime(tmp_path)
+        await up.journal.start()
+        await up.days(0, 10)  # killed here
+        assert up.journal.folds == 7
+        assert len(up.ledger.rows) == 2 * (7 + 3 * 24)
+        # Only what was booked since the last fold is in the journal.
+        assert len((tmp_path / "ledger.json.journal").read_text().splitlines()) == 1 + 2 * 23
+        return up.ledger.query(group_by=("tenant", "bucket"))
+
+    before = asyncio.run(run())
+    assert reopen(tmp_path).ledger.query(group_by=("tenant", "bucket")) == before
+
+
+def test_crash_between_folding_and_dropping_the_journal_counts_nothing_twice(tmp_path):
+    async def run():
+        up = Uptime(tmp_path)
+        await up.journal.start()
+        await up.days(0, 3)
+        up.t = 9 * DAY
+        up.ledger.record("a", "m", "miss", usage(1))
+        await up.journal.flush()
+        up.journal._drop = lambda: None  # killed after the rename, before the unlink
+        assert await up.journal.compact() > 0
+
+    asyncio.run(run())
+    lines = (tmp_path / "ledger.json.journal").read_text().splitlines()
+    assert len(lines) > 100  # hours that the main file now holds as days
+    ledger = reopen(tmp_path).ledger
+    assert ledger.totals("a")["requests"] == 73 and ledger.totals("b")["requests"] == 72
+    assert len(ledger.rows) == 7
+
+
+def test_failed_fold_loses_nothing(tmp_path, monkeypatch):
+    import posteriorcache.gateway.ledger_journal as module
+
+    real = module.write_snapshot
+
+    def main_file_refused(path, *args, **kw):
+        if path.endswith("ledger.json"):
+            raise OSError(28, "No space left on device")
+        return real(path, *args, **kw)
+
+    async def run():
+        up = Uptime(tmp_path)
+        await up.journal.start()
+        await up.days(0, 2)
+        with monkeypatch.context() as m:
+            m.setattr(module, "write_snapshot", main_file_refused)
+            await up.days(2, 6)
+        assert up.journal.failures > 0 and up.journal.folds == 0
+        return up.ledger.totals("a")
+
+    before = asyncio.run(run())  # killed: only the journal was ever written
+    assert not (tmp_path / "ledger.json").exists()
+    up = reopen(tmp_path)
+    assert up.ledger.totals("a") == before and before["requests"] == 6 * 24
+    assert up.ledger.rolled_until == 5 * DAY
+
+
+def test_spend_booked_while_folding_is_kept(tmp_path, monkeypatch):
+    import posteriorcache.gateway.ledger_journal as module
+
+    real = module.write_snapshot
+
+    async def run():
+        up = Uptime(tmp_path)
+        await up.journal.start()
+        await up.days(0, 2)
+        up.t = 5 * DAY
+        up.ledger.record("a", "m", "miss", usage(1))
+
+        def slow(path, snapshot, **kw):
+            lines = iter(snapshot.lines)
+            first = next(lines)
+            up.ledger.record("a", "m", "miss", usage(1))  # after the capture
+            return real(path, module.Snapshot(snapshot.entries, [first, *lines]), **kw)
+
+        monkeypatch.setattr(module, "write_snapshot", slow)
+        await up.journal.compact()
+        monkeypatch.setattr(module, "write_snapshot", real)
+        saved = json.loads((tmp_path / "ledger.json").read_text())["rows"]
+        assert sum(r["requests"] for r in saved if r["tenant"] == "a") == 49
+        assert await up.journal.flush() == 1
+
+    asyncio.run(run())
+    assert reopen(tmp_path).ledger.totals("a")["requests"] == 50
+
+
+def test_ledger_without_a_file_folds_as_it_books():
+    t = 0.0
+    ledger = SpendLedger(clock=lambda: t, hourly_days=1)
+    for hour in range(240):
+        t = hour * 3600.0
+        ledger.record("a", "m", "miss", usage(1))
+    assert len(ledger.rows) == 8 + 48
+    assert ledger.totals("a")["requests"] == 240
+
+
+def test_cli_hourly_days(tmp_path):
+    from fastapi.testclient import TestClient
+
+    from posteriorcache.gateway.__main__ import build_app, parse_args
+
+    argv = ["--usage-ledger", str(tmp_path / "ledger.json")]
+    assert build_app(parse_args(argv)).state.ledger.hourly_days == 31
+    assert build_app(parse_args([*argv, "--ledger-hourly-days", "0"])).state.ledger.hourly_days is None
+    cfg = tmp_path / "g.toml"
+    cfg.write_text(f'[gateway]\nusage_ledger = "{tmp_path / "ledger.json"}"\nledger_hourly_days = 7\n')
+    app = build_app(parse_args(["--config", str(cfg)]))
+    assert app.state.ledger.hourly_days == 7
+    with TestClient(app) as client:
+        app.state.ledger.record("a", "m", "miss", usage(1))
+        assert client.get("/stats").json()["ledger_journal"]["ledger_rows"] == 1
+        assert "posteriorcache_ledger_rows 1\n" in client.get("/metrics").text

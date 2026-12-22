@@ -401,6 +401,14 @@ def build_parser() -> argparse.ArgumentParser:
         "most this much of a tenant's daily cap (0 = save on shutdown only)",
     )
     p.add_argument(
+        "--ledger-hourly-days",
+        type=int,
+        default=31,
+        metavar="DAYS",
+        help="keep spend per hour for this many days, then per UTC day, so the ledger "
+        "stays small and fast to load (0 = per hour forever)",
+    )
+    p.add_argument(
         "--model-prices",
         type=_model_prices,
         default=None,
@@ -585,6 +593,7 @@ def build_app(args: argparse.Namespace):
             caps=args.tenant_caps,
             default_cap=args.tenant_daily_dollars,
             path=args.usage_ledger or None,
+            hourly_days=args.ledger_hourly_days or None,
         )
         if any(f is not None for f in ledger_flags)
         else None

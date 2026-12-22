@@ -1382,6 +1382,9 @@ def render_prometheus(
             "# HELP posteriorcache_ledger_journal_failures_total Ledger or journal writes that failed (retried).",
             "# TYPE posteriorcache_ledger_journal_failures_total counter",
             f"posteriorcache_ledger_journal_failures_total {journal.failures}",
+            "# HELP posteriorcache_ledger_rows Spend rows held (per hour, or per day once folded).",
+            "# TYPE posteriorcache_ledger_rows gauge",
+            f"posteriorcache_ledger_rows {len(journal.ledger.rows)}",
         ]
     lines += [
         "# HELP posteriorcache_streams_total Streaming (SSE) responses, and those cut short.",

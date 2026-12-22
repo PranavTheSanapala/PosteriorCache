@@ -16,6 +16,11 @@ already in the main file, changes nothing. A crash loses at most the last
 * **Every** ``interval_s``: serialise the changed rows on the event loop (a
   handful) and append them, with an fsync, on a worker thread. Once most lines
   are superseded the journal is rewritten with the latest line per row.
+* **Once a day**, with :attr:`.SpendLedger.hourly_days` set: fold the rows that
+  aged out into daily ones, write the main file on a worker thread and start a
+  new journal, so neither memory nor the journal grows with uptime. A crash
+  between the two leaves lines for hours that are already inside a day; replay
+  ignores those.
 * **Shutdown**: write the main file and delete the journal.
 
 One gateway process per ledger path.
@@ -49,6 +54,7 @@ class LedgerJournal:
         self.interval_s = interval_s
         self.rewrite_slack = rewrite_slack
         self.replayed = self.flushes = self.rewrites = self.failures = 0
+        self.folds = 0  # times aged-out rows were folded while running
         self._latest: dict[Key, str] = {}  # last line per row since the main file was written
         self._lines = 0  # lines in the file, superseded ones included
         self._rewrite_next = False  # the file's tail or header can't be trusted
@@ -107,7 +113,8 @@ class LedgerJournal:
         latest = {**self._latest, **new}
         lines = self._lines + len(new)
         if self._rewrite_next or not self._lines or lines > 4 * len(latest) + self.rewrite_slack:
-            write_snapshot(self.path, Snapshot(len(latest), [self._header(), *latest.values()]))
+            lines_now = Snapshot(len(latest), [self._header(), *latest.values()])
+            write_snapshot(self.path, lines_now, fsync=True)
             self.rewrites += bool(self._lines)
             lines = len(latest)
         else:
@@ -132,20 +139,51 @@ class LedgerJournal:
         self.flushes += 1
         return len(new)
 
+    def _drop(self) -> None:
+        try:
+            os.unlink(self.path)
+        except FileNotFoundError:
+            pass
+
+    def _save_failed(self, exc: OSError) -> None:
+        log.warning("saving the spend ledger to %s failed: %s", self.ledger.path, exc)
+        self.failures += 1
+
     def _fold(self) -> bool:
         """Write the main file and drop the journal it now covers."""
         try:
             self.ledger.save()
-            try:
-                os.unlink(self.path)
-            except FileNotFoundError:
-                pass
+            self._drop()
         except OSError as exc:
-            log.warning("saving the spend ledger to %s failed: %s", self.ledger.path, exc)
-            self.failures += 1
+            self._save_failed(exc)
             return False
         self._latest, self._lines = {}, 0
         return True
+
+    async def compact(self) -> int:
+        """Fold aged-out rows into daily ones and move the files along; returns
+        how many rows that removed. If the main file can't be written, the old
+        one and the journal still describe everything up to the last flush."""
+        removed = self.ledger.compact()
+        if not removed:
+            return 0
+        pending, self.ledger.changed = self.ledger.changed or set(), set()
+        snapshot = self.ledger.snapshot()  # has the pending rows too
+
+        def write() -> None:
+            assert self.ledger.path is not None
+            write_snapshot(self.ledger.path, snapshot, fsync=True)
+            self._drop()
+
+        try:
+            await asyncio.to_thread(write)
+        except OSError as exc:
+            self._save_failed(exc)
+            self.ledger.changed |= pending
+            return removed
+        self._latest, self._lines = {}, 0
+        self.folds += 1
+        return removed
 
     # lifecycle ------------------------------------------------------------
     async def _run(self, stopping: asyncio.Event) -> None:
@@ -154,11 +192,12 @@ class LedgerJournal:
                 await asyncio.wait_for(stopping.wait(), self.interval_s)
             except asyncio.TimeoutError:
                 await self.flush()
+                await self.compact()
 
     async def start(self) -> None:
         self.ledger.load()
         self.replayed = self.replay()
-        if self._latest:
+        if self.ledger.compact() or self._latest:
             self._fold()
         self.ledger.changed = set()
         if self.interval_s is not None:
@@ -181,6 +220,8 @@ class LedgerJournal:
             "replayed_rows": self.replayed,
             "flushes": self.flushes,
             "rewrites": self.rewrites,
+            "folds": self.folds,
             "failures": self.failures,
             "lines": self._lines,
+            "ledger_rows": len(self.ledger.rows),
         }
