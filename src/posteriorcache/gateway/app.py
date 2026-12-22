@@ -1171,7 +1171,7 @@ def create_app(
             out["semantic"] = semantic.stats()
         if ledger is not None:
             out["ledger"] = {
-                t: {**ledger.query(tenant=t, group_by=())["totals"], "budget": ledger.budget(t)}
+                t: {**ledger.totals(t), "budget": ledger.budget(t)}
                 for t in ledger.tenants()
             } | {"refused": ledger.refused}
         if journal is not None:
@@ -1364,7 +1364,7 @@ def render_prometheus(
             "# TYPE posteriorcache_tenant_dollars_total counter",
         ]
         for t in ledger.tenants():
-            tot = ledger.query(tenant=t, group_by=())["totals"]
+            tot = ledger.totals(t)
             lines += [
                 f'posteriorcache_tenant_dollars_total{{tenant="{t}",kind="billed"}} {tot["billed_dollars"]}',
                 f'posteriorcache_tenant_dollars_total{{tenant="{t}",kind="saved"}} {tot["saved_dollars"]}',

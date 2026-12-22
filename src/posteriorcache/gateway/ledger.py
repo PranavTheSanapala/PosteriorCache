@@ -127,6 +127,9 @@ class SpendLedger:
         # scan the ledger's whole history. ``None`` means "recount".
         self._window_start: float | None = None
         self._window_spent: dict[str, float] = {}
+        # Running all-time totals per tenant, for /stats and /metrics
+        # (``None``: recount, as after loading rows).
+        self._totals: dict[str, LedgerRow] | None = {}
 
     # pricing --------------------------------------------------------------
     def price_of(self, model: str) -> Price:
@@ -155,10 +158,11 @@ class SpendLedger:
             one.billed_input_tokens, one.billed_output_tokens = prompt, completion
             one.billed_dollars = dollars
         now = self.clock()
-        spent = self._spent_in_window(now)
+        spent, totals = self._spent_in_window(now), self._all_time()
         key = (tenant, model, self._bucket(now))
         self.rows.setdefault(key, LedgerRow()).add(one)
         spent[tenant] = spent.get(tenant, 0.0) + one.billed_dollars
+        totals.setdefault(tenant, LedgerRow()).add(one)
         if self.changed is not None:
             self.changed.add(key)
         return one
@@ -258,8 +262,19 @@ class SpendLedger:
         }
 
     # queries --------------------------------------------------------------
+    def _all_time(self) -> dict[str, LedgerRow]:
+        if self._totals is None:
+            self._totals = {}
+            for (t, _, _), row in self.rows.items():
+                self._totals.setdefault(t, LedgerRow()).add(row)
+        return self._totals
+
     def tenants(self) -> list[str]:
-        return sorted({t for t, _, _ in self.rows})
+        return sorted(self._all_time())
+
+    def totals(self, tenant: str) -> dict:
+        """Everything ``tenant`` ever booked, without scanning the history."""
+        return self._all_time().get(tenant, LedgerRow()).as_dict()
 
     def query(
         self,
@@ -302,7 +317,7 @@ class SpendLedger:
         if mine is not None and mine.requests >= row.requests:
             return False
         self.rows[key] = row
-        self._window_start = None
+        self._window_start = self._totals = None
         return True
 
     def save(self, path: str | None = None) -> int:
@@ -336,5 +351,5 @@ class SpendLedger:
         for d in doc.get("rows", []):
             key = (str(d["tenant"]), str(d["model"]), float(d["bucket"]))
             self.rows.setdefault(key, LedgerRow()).add(LedgerRow.from_dict(d))
-        self._window_start = None
+        self._window_start = self._totals = None
         return len(doc.get("rows", []))

@@ -155,3 +155,49 @@ def test_cap_check_does_not_scan_history():
         ledger.check_cap("t")
         ledger.record("t", "m", "miss", usage(10, 10))
     assert CountingRows.scans == 1
+
+
+def test_running_totals_match_a_query_over_all_rows(tmp_path):
+    clock = Clock(0)
+    ledger = SpendLedger(default_price=(1.0, 2.0), clock=clock, path=str(tmp_path / "ledger.json"))
+    for i in range(40):
+        clock.t = i * 5000
+        ledger.record(f"t{i % 3}", f"m{i % 2}", "hit" if i % 4 == 0 else "miss", usage(1000 + i, 10))
+    ledger.save()
+
+    def check(tenant):
+        want = ledger.query(tenant=tenant, group_by=())["totals"]
+        got = ledger.totals(tenant)
+        for name in ("billed_dollars", "saved_dollars"):
+            assert got.pop(name) == pytest.approx(want.pop(name))
+        assert got == want
+
+    for t in ("t0", "t1", "t2", "absent"):
+        check(t)
+    ledger.load()  # merges on top
+    check("t1")
+    ledger.record("new", "m", "miss", usage(5, 5))
+    check("new")
+    assert ledger.tenants() == ["new", "t0", "t1", "t2"]
+
+
+def test_stats_and_metrics_do_not_scan_history():
+    from fastapi.testclient import TestClient
+
+    from posteriorcache.gateway.app import create_app
+    from posteriorcache.gateway.backends import MockBackend
+
+    ledger = SpendLedger(default_price=(1.0, 1.0), clock=Clock(10))
+    ledger.record("a", "m", "miss", usage(1_000_000, 0))
+    ledger.budget("a")  # counts the window once
+
+    class NoScan(dict):
+        def items(self):
+            raise AssertionError("scanned the ledger's history")
+
+        __iter__ = keys = values = items
+
+    ledger.rows = NoScan(ledger.rows)
+    client = TestClient(create_app(MockBackend(time_scale=0), ledger=ledger))
+    assert client.get("/stats").json()["ledger"]["a"]["billed_dollars"] == 1.0
+    assert 'posteriorcache_tenant_dollars_total{tenant="a",kind="billed"} 1.0' in client.get("/metrics").text
