@@ -11,8 +11,12 @@ When the gateway serves ``/v1/embeddings``, the per-input embedding cache is
 saved alongside (``<path>.embeddings`` by default): a re-index right after a
 deploy then sends only the changed chunks upstream instead of the corpus.
 
+Conversations stored for the Responses API go to ``<path>.responses``, so a
+``previous_response_id`` handed out before a deploy still works after it.
+
 Saving runs on the event loop (the cache is not thread-safe); serialising
-10,000 entries takes a few tens of milliseconds.
+10,000 cache entries takes a few tens of milliseconds, a full store of 10,000
+responses about 0.2 s.
 """
 
 from __future__ import annotations
@@ -26,6 +30,7 @@ from typing import Any
 from .embeddings import EmbeddingCache
 from .semantic import SemanticCache
 from .response_cache import ResponseCache
+from .responses import ResponseStore
 
 log = logging.getLogger(__name__)
 
@@ -58,6 +63,10 @@ class CacheSnapshotter:
         self.semantic_weight = 1.0
         self.semantic_restored = 0
         self.last_saved_semantic = 0
+        self.responses: ResponseStore | None = None
+        self.responses_path: str | os.PathLike[str] | None = None
+        self.responses_restored = 0
+        self.last_saved_responses = 0
         self._task: asyncio.Task[None] | None = None
         if embeddings is not None:
             self.attach_embeddings(embeddings, embeddings_path)
@@ -82,6 +91,14 @@ class CacheSnapshotter:
         self.semantic_path = path if path is not None else f"{os.fspath(self.path)}.semantic"
         self.semantic_weight = verifier_weight
 
+    def attach_responses(
+        self, store: ResponseStore, path: str | os.PathLike[str] | None = None
+    ) -> None:
+        """Persist the Responses API's conversations too, at ``path``
+        (default ``<path>.responses``)."""
+        self.responses = store
+        self.responses_path = path if path is not None else f"{os.fspath(self.path)}.responses"
+
     def restore(self) -> int:
         """Load the snapshot if there is one; a corrupt one is logged and skipped."""
         try:
@@ -104,6 +121,13 @@ class CacheSnapshotter:
                 log.warning("ignoring unreadable semantic snapshot %s: %s", self.semantic_path, exc)
                 self.failures += 1
                 self.semantic_restored = 0
+        if self.responses is not None:
+            try:
+                self.responses_restored = self.responses.load(self.responses_path)
+            except (ValueError, KeyError, TypeError, OSError) as exc:
+                log.warning("ignoring unreadable response store snapshot %s: %s", self.responses_path, exc)
+                self.failures += 1
+                self.responses_restored = 0
         return self.restored
 
     def save(self) -> int:
@@ -114,6 +138,8 @@ class CacheSnapshotter:
                 self.last_saved_embeddings = self.embeddings.save(self.embeddings_path)
             if self.semantic is not None:
                 self.last_saved_semantic = self.semantic.save(self.semantic_path)
+            if self.responses is not None:
+                self.last_saved_responses = self.responses.save(self.responses_path)
         except OSError as exc:
             log.warning("cache snapshot to %s failed: %s", self.path, exc)
             self.failures += 1
@@ -169,6 +195,15 @@ class CacheSnapshotter:
                     "last_saved_semantic": self.last_saved_semantic,
                 }
                 if self.semantic is not None and self.semantic_path is not None
+                else {}
+            ),
+            **(
+                {
+                    "responses_path": os.fspath(self.responses_path),
+                    "responses_restored": self.responses_restored,
+                    "last_saved_responses": self.last_saved_responses,
+                }
+                if self.responses is not None and self.responses_path is not None
                 else {}
             ),
         }

@@ -142,3 +142,39 @@ def test_restart_restores_semantic_cache_and_verifier(tmp_path):
     with TestClient(relearn) as client:
         near = client.post("/v1/chat/completions", json=body("how do I reset my password"))
     assert near.headers["x-posteriorcache"] == "miss"  # entry back, but its bin must be relearned
+
+
+def test_restart_keeps_stored_conversations(tmp_path):
+    from posteriorcache.gateway.__main__ import build_app, build_parser
+
+    argv = ["--cache-snapshot", str(tmp_path / "c.jsonl"), "--snapshot-interval", "0"]
+    ask = {"model": "m", "input": "hi", "temperature": 0}
+    with TestClient(build_app(build_parser().parse_args(argv))) as client:
+        kept, dropped = (client.post("/v1/responses", json=ask).json() for _ in range(2))
+        assert client.delete(f"/v1/responses/{dropped['id']}").status_code == 200
+
+    app = build_app(build_parser().parse_args(argv))
+    with TestClient(app) as client:
+        assert client.get(f"/v1/responses/{kept['id']}").json() == kept
+        assert client.get(f"/v1/responses/{dropped['id']}").status_code == 404
+        follow = client.post("/v1/responses", json={
+            **ask, "input": "and then?", "previous_response_id": kept["id"]})
+        stats = client.get("/stats").json()["snapshot"]
+        metrics = client.get("/metrics").text
+    assert follow.status_code == 200
+    conversation = app.state.responses.get(follow.json()["id"]).conversation
+    assert [m["role"] for m in conversation] == ["user", "assistant", "user", "assistant"]
+    assert stats["responses_restored"] == 1 and stats["last_saved_responses"] == 0
+    assert "posteriorcache_snapshot_restored_responses 1" in metrics
+
+
+def test_unreadable_or_disabled_response_store_does_not_stop_the_gateway(tmp_path):
+    from posteriorcache.gateway.__main__ import build_app, build_parser
+
+    (tmp_path / "c.jsonl.responses").write_text("not json\n")
+    argv = ["--cache-snapshot", str(tmp_path / "c.jsonl")]
+    with TestClient(build_app(build_parser().parse_args(argv))) as client:
+        assert client.get("/stats").json()["snapshot"]["failures"] == 1
+    off = build_app(build_parser().parse_args(argv + ["--response-store-size", "0"]))
+    with TestClient(off) as client:
+        assert "responses_restored" not in client.get("/stats").json()["snapshot"]

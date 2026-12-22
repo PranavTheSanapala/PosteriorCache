@@ -232,7 +232,8 @@ def build_parser() -> argparse.ArgumentParser:
         "--cache-snapshot",
         default=None,
         metavar="PATH",
-        help="persist the response cache here: restored at startup, saved periodically and on shutdown",
+        help="persist the caches and stored /v1/responses conversations here: "
+        "restored at startup, saved periodically and on shutdown",
     )
     p.add_argument(
         "--snapshot-interval",
@@ -303,7 +304,8 @@ def build_parser() -> argparse.ArgumentParser:
         "--response-store-size",
         type=int,
         default=10_000,
-        help="/v1/responses answers kept in memory for previous_response_id (0: keep none)",
+        help="/v1/responses answers kept for previous_response_id (0: keep none); "
+        "with --cache-snapshot they survive restarts",
     )
     p.add_argument(
         "--response-store-days",

@@ -254,7 +254,8 @@ def create_app(
 
     ``snapshot`` persists ``cache``: it is restored when the app starts, saved
     periodically, and saved again on shutdown (warm restarts). The embedding
-cache is persisted with it unless the snapshotter already names one.
+    cache, semantic cache and stored responses are persisted with it unless
+    the snapshotter already names them.
 
     ``models`` pins the ids ``GET /v1/models`` lists; by default the gateway
     asks the backend (replicas' and cascade models merged).
@@ -354,6 +355,8 @@ cache is persisted with it unless the snapshotter already names one.
         snapshot.attach_embeddings(embeddings.cache)
     if snapshot is not None and semantic is not None and snapshot.semantic is None:
         snapshot.attach_semantic(semantic)
+    if snapshot is not None and responses.max_entries > 0 and snapshot.responses is None:
+        snapshot.attach_responses(responses)
 
     def owner_of(request: Request) -> str:
         return getattr(request.state, "tenant", "default")
@@ -1388,6 +1391,9 @@ def render_prometheus(
             f'posteriorcache_snapshot_restored_semantic{{kind="entries"}} {snapshot.semantic_restored}',
             "posteriorcache_snapshot_restored_semantic{kind=\"verifier_bins\"} "
             f"{snapshot.semantic.verifier_bins_restored if snapshot.semantic is not None else 0}",
+            "# HELP posteriorcache_snapshot_restored_responses Stored /v1/responses conversations restored at startup.",
+            "# TYPE posteriorcache_snapshot_restored_responses gauge",
+            f"posteriorcache_snapshot_restored_responses {snapshot.responses_restored}",
         ]
     if batches is not None:
         bs = batches.stats()
