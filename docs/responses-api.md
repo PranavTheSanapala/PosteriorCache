@@ -50,12 +50,40 @@ Every reply gets its own id, cache hits included, so two clients that got the
 same cached answer can continue it independently. A response is visible only to
 the tenant whose key created it; to others it is a 404.
 
-The store is in memory (`--response-store-size`, default 10,000, least recently
-used out first, `0` to keep none). It does not survive a restart and is not
-shared between gateway instances: use sticky routing, or `store: false` and
-resend the history.
+The store holds `--response-store-size` responses (default 10,000, least
+recently used out first, `0` to keep none). It is not shared between gateway
+instances: use sticky routing, or `store: false` and resend the history.
 
-`/stats` reports `responses.stored`; `/metrics` counts requests as
+### Across restarts
+
+With `--cache-snapshot PATH` the conversations are saved to `PATH.responses`
+with the caches (every `--snapshot-interval` seconds and on shutdown) and
+restored at startup, so a `previous_response_id` handed out before a deploy
+still works after it. Age counts from creation, so a restart does not extend
+the 30 days. Without `--cache-snapshot` the store is memory only.
+
+* Each message is written once and later turns refer to it, so long
+  conversations do not cost more than short ones. A full default store (10,000
+  responses, about 210 words per turn), `python benchmarks/response_store_snapshot.py`:
+
+  | Turns per conversation | Snapshot | If every response carried its history | Save | Load |
+  | ---: | ---: | ---: | ---: | ---: |
+  | 1 | 30.6 MB | 29.7 MB | 0.22 s | 0.25 s |
+  | 5 | 30.6 MB | 55.8 MB | 0.22 s | 0.23 s |
+  | 20 | 30.6 MB | 153.8 MB | 0.23 s | 0.26 s |
+  | 50 | 30.6 MB | 349.9 MB | 0.27 s | 0.23 s |
+
+* Saving blocks the event loop, so a full store pauses open streams for about
+  0.2 s per save. Raise `--snapshot-interval` or lower
+  `--response-store-size` if that matters.
+* A crash loses the responses made since the last save, but never brings a
+  deleted one back: `DELETE` is noted in the file at once. The deleted text
+  itself leaves the file at the next save.
+* The file holds users' conversations in plain text and is readable by the
+  gateway's user only (mode 0600). Without an `--api-keys` table, tenants are
+  identified by their raw key, which is then in the file too.
+
+`/stats` reports `responses.stored` and `snapshot.responses_restored`; `/metrics` counts requests as
 `posteriorcache_api_requests_total{api="responses"}`.
 
 ## Limits

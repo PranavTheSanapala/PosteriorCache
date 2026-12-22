@@ -170,7 +170,8 @@ cache (and the admission policy's learned priors) at startup, saves it every
 hot prompt back to the GPUs (2.6x fewer backend calls and 6x lower p99 right
 after a restart; [results](docs/results/gateway-restart.md)). The semantic
 cache and its verifier's learned thresholds are saved alongside, so a deploy
-does not restart the verifier's learning ([results](docs/results/verified-semantic-cache.md#surviving-a-restart)).
+does not restart the verifier's learning ([results](docs/results/verified-semantic-cache.md#surviving-a-restart)),
+and so are the Responses API's stored conversations ([docs](docs/responses-api.md#across-restarts)).
 
 Zero-downtime deploys: on SIGTERM `/readyz` turns 503 while the gateway keeps
 serving for `--drain-delay` seconds, then open streams get `--drain-timeout`
