@@ -27,6 +27,10 @@ def test_python_still_matches_the_checked_traces(traces):
     assert traces.antt() == (VERIFIED / "src" / "Traces.antt").read_text(encoding="utf-8")
 
 
+def test_python_still_matches_the_rattle_trace(traces):
+    assert traces.rattle() == (VERIFIED / "rattle" / "src" / "trace.rt").read_text(encoding="utf-8")
+
+
 def test_traces_reach_the_hard_cases(traces):
     """A trace that never fills the cache or pins anything would say little."""
     steps = [(capacity, s) for seed, capacity, n in traces.CASES for s in traces.record(seed, capacity, n)]

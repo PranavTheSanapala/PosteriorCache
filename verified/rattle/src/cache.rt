@@ -1,0 +1,153 @@
+//! The block cache in Rattle, over arrays of a fixed size. It needs no allocator and no `std`.
+//!
+//! Each method follows the definition of the same name in `../../src/Model.antt`. Nothing proves
+//! that yet: the proofs are about the model, and this code is only tested against it.
+
+/// The most blocks that a cache can hold.
+pub const ROOM: usize = 32;
+
+/// The most blocks that one prompt can have.
+pub const PROMPT: usize = 32;
+
+/// Entries `0..used` are the cached blocks, least recently used first.
+#[derive(Drop)]
+pub struct BlockCache {
+    names: [u64; ROOM],
+    pins: [u32; ROOM],
+    used: usize,
+    capacity: usize,
+}
+
+impl BlockCache {
+    /// `capacity` is at most `ROOM`.
+    pub fn new(capacity: usize) -> BlockCache {
+        BlockCache { names: [0; ROOM], pins: [0; ROOM], used: 0, capacity }
+    }
+
+    pub fn len(&self) -> usize {
+        self.used
+    }
+
+    /// The name and pins of an entry, for tests.
+    pub fn entry(&self, index: usize) -> (u64, u32) {
+        (self.names[index], self.pins[index])
+    }
+
+    /// Where block `name` is, or `used` if it isn't cached.
+    fn find(&self, name: u64) -> usize {
+        let mut i = 0;
+        while i < self.used {
+            if self.names[i] == name {
+                return i;
+            }
+            i += 1;
+        }
+        i
+    }
+
+    /// Takes out an entry, and moves the later ones down.
+    fn remove(&mut self, index: usize) {
+        let mut i = index + 1;
+        while i < self.used {
+            self.names[i - 1] = self.names[i];
+            self.pins[i - 1] = self.pins[i];
+            i += 1;
+        }
+        self.used -= 1;
+    }
+
+    /// Adds an entry as the most recently used. There has to be room.
+    fn append(&mut self, name: u64, pins: u32) {
+        self.names[self.used] = name;
+        self.pins[self.used] = pins;
+        self.used += 1;
+    }
+
+    fn pin(&mut self, name: u64) {
+        let i = self.find(name);
+        if i < self.used {
+            self.pins[i] += 1;
+        }
+    }
+
+    pub fn unpin(&mut self, name: u64) {
+        let i = self.find(name);
+        if i < self.used && self.pins[i] > 0 {
+            self.pins[i] -= 1;
+        }
+    }
+
+    fn touch(&mut self, name: u64) {
+        let i = self.find(name);
+        if i < self.used {
+            let pins = self.pins[i];
+            self.remove(i);
+            self.append(name, pins);
+        }
+    }
+
+    /// Drops the least recently used block with no pins. It is false if there is none.
+    fn evict(&mut self) -> bool {
+        let mut i = 0;
+        while i < self.used {
+            if self.pins[i] == 0 {
+                self.remove(i);
+                return true;
+            }
+            i += 1;
+        }
+        false
+    }
+
+    /// Makes sure that a block is cached, and pins it. It is false if every block is pinned.
+    fn acquire(&mut self, name: u64) -> bool {
+        if self.find(name) < self.used {
+            self.pin(name);
+            return true;
+        }
+        if self.used >= self.capacity && !self.evict() {
+            return false;
+        }
+        self.append(name, 1);
+        true
+    }
+
+    /// Caches the first `count` blocks of a prompt. It returns how many fit.
+    pub fn insert_tokens(&mut self, blocks: &[u64; PROMPT], count: usize) -> usize {
+        let mut cached = 0;
+        while cached < count && self.acquire(blocks[cached]) {
+            cached += 1;
+        }
+        let mut i = 0;
+        while i < cached {
+            self.unpin(blocks[i]);
+            i += 1;
+        }
+        // The last block first, so that a prompt's end is evicted before its beginning.
+        while i > 0 {
+            i -= 1;
+            self.touch(blocks[i]);
+        }
+        cached
+    }
+
+    /// Caches a prompt and pins what fits, while its request runs. It returns how many blocks that is.
+    pub fn start(&mut self, blocks: &[u64; PROMPT], count: usize) -> usize {
+        let cached = self.insert_tokens(blocks, count);
+        let mut i = 0;
+        while i < cached {
+            self.pin(blocks[i]);
+            i += 1;
+        }
+        cached
+    }
+
+    /// How many of a prompt's first blocks are cached.
+    pub fn match_prefix(&self, blocks: &[u64; PROMPT], count: usize) -> usize {
+        let mut i = 0;
+        while i < count && self.find(blocks[i]) < self.used {
+            i += 1;
+        }
+        i
+    }
+}

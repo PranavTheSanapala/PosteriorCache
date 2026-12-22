@@ -1,0 +1,64 @@
+//! Replays a trace that Python wrote, and returns 0 if the cache agrees with Python after each step.
+
+mod cache;
+mod trace;
+
+use cache::{BlockCache, PROMPT};
+
+/// Reads a list, which is its length and then its items, into `blocks`.
+fn read(at: &mut usize, blocks: &mut [u64; PROMPT]) -> usize {
+    let count = trace::WORDS[*at] as usize;
+    *at += 1;
+    let mut i = 0;
+    while i < count {
+        blocks[i] = trace::WORDS[*at];
+        *at += 1;
+        i += 1;
+    }
+    count
+}
+
+/// Each step is 0 and a prompt, for `start`, or 1, the blocks to unpin and a prompt, for `finish`.
+/// Then come what `match_prefix` gave for that prompt before the step, and the entries after it.
+fn main() -> u8 {
+    let mut cache = BlockCache::new(trace::CAPACITY);
+    let mut at = 0;
+    while at < trace::WORDS.len() {
+        let is_finish = trace::WORDS[at] == 1;
+        at += 1;
+        let mut blocks = [0; PROMPT];
+        if is_finish {
+            let held = read(&mut at, &mut blocks);
+            let mut i = 0;
+            while i < held {
+                cache.unpin(blocks[i]);
+                i += 1;
+            }
+        }
+        let count = read(&mut at, &mut blocks);
+        if cache.match_prefix(&blocks, count) as u64 != trace::WORDS[at] {
+            return 1;
+        }
+        at += 1;
+        if is_finish {
+            cache.insert_tokens(&blocks, count);
+        } else {
+            cache.start(&blocks, count);
+        }
+
+        if cache.len() as u64 != trace::WORDS[at] {
+            return 2;
+        }
+        at += 1;
+        let mut i = 0;
+        while i < cache.len() {
+            let (name, pins) = cache.entry(i);
+            if name != trace::WORDS[at] || pins as u64 != trace::WORDS[at + 1] {
+                return 3;
+            }
+            at += 2;
+            i += 1;
+        }
+    }
+    0
+}
