@@ -26,11 +26,12 @@ import json
 import os
 import struct
 from collections import OrderedDict
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterator
 from dataclasses import dataclass
 from typing import Any, Union
 
 from .backends import approx_tokens
+from .snapshot_file import Snapshot, write_snapshot
 
 EmbedInput = Union[str, list[int]]
 EMBEDDING_SNAPSHOT_VERSION = 1
@@ -115,19 +116,24 @@ class EmbeddingCache:
             self._entries.popitem(last=False)
             self.evictions += 1
 
-    def save(self, path: str | os.PathLike[str]) -> int:
-        """Write every entry to ``path`` (JSON lines, LRU first, written
-        atomically). Vectors are stored as base64 float32, about a third of
-        the size of JSON floats. Returns the number of entries written."""
-        tmp = f"{os.fspath(path)}.tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            header = {"version": EMBEDDING_SNAPSHOT_VERSION, "kind": "embeddings"}
-            f.write(json.dumps(header) + "\n")
-            for key, (vector, tokens) in self._entries.items():
+    def snapshot(self) -> Snapshot:
+        """Every entry as of now (LRU first), ready to be written as JSON
+        lines. Vectors are stored as base64 float32, about a third of the
+        size of JSON floats."""
+        entries = list(self._entries.items())
+
+        def lines() -> Iterator[str]:
+            yield json.dumps({"version": EMBEDDING_SNAPSHOT_VERSION, "kind": "embeddings"})
+            for key, (vector, tokens) in entries:
                 line = {"key": key, "tokens": tokens, "vec": encode_base64(vector)}
-                f.write(json.dumps(line, separators=(",", ":")) + "\n")
-        os.replace(tmp, path)
-        return len(self._entries)
+                yield json.dumps(line, separators=(",", ":"))
+
+        return Snapshot(len(entries), lines())
+
+    def save(self, path: str | os.PathLike[str]) -> int:
+        """Write :meth:`snapshot` to ``path``, atomically. Returns the number
+        of entries written."""
+        return write_snapshot(path, self.snapshot())
 
     def load(self, path: str | os.PathLike[str]) -> int:
         """Restore entries written by :meth:`save`, keeping LRU order; entries

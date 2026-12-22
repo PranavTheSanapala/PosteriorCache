@@ -20,10 +20,11 @@ import math
 import os
 import re
 from collections import OrderedDict
-from typing import Protocol, Sequence
+from typing import Iterator, Protocol, Sequence
 
 from .backends import ChatRequest, ChatResponse
 from .response_cache import key_fields
+from .snapshot_file import Snapshot, write_snapshot
 from .verified import VerifiedThreshold
 
 Vector = dict[int, float]
@@ -175,24 +176,30 @@ class SemanticCache:
             if not bucket:
                 del self._by_context[old[0]]
 
-    def save(self, path: str | os.PathLike[str]) -> int:
-        """Write entries (LRU first) and the verifier's labels to ``path`` as
-        JSON lines, atomically. Vectors are not stored: they are recomputed
-        on load, so a new embedder applies to old entries. Pending (not yet
-        labelled) candidates are dropped. Returns the number of entries."""
-        tmp = f"{os.fspath(path)}.tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            header = {
-                "version": SEMANTIC_SNAPSHOT_VERSION,
-                "kind": "semantic",
-                "verifier": self.verifier.state_dict() if self.verifier is not None else None,
-            }
-            f.write(json.dumps(header) + "\n")
-            for (context, message), (_, response) in self._entries.items():
+    def snapshot(self) -> Snapshot:
+        """The entries (LRU first) and the verifier's labels as of now, ready
+        to be written as JSON lines. Vectors are not stored: they are
+        recomputed on load, so a new embedder applies to old entries. Pending
+        (not yet labelled) candidates are dropped."""
+        header = json.dumps({
+            "version": SEMANTIC_SNAPSHOT_VERSION,
+            "kind": "semantic",
+            "verifier": self.verifier.state_dict() if self.verifier is not None else None,
+        })
+        entries = list(self._entries.items())
+
+        def lines() -> Iterator[str]:
+            yield header
+            for (context, message), (_, response) in entries:
                 line = {"ctx": context, "msg": message, "resp": response}
-                f.write(json.dumps(line, separators=(",", ":")) + "\n")
-        os.replace(tmp, path)
-        return len(self._entries)
+                yield json.dumps(line, separators=(",", ":"))
+
+        return Snapshot(len(entries), lines())
+
+    def save(self, path: str | os.PathLike[str]) -> int:
+        """Write :meth:`snapshot` to ``path``, atomically. Returns the number
+        of entries."""
+        return write_snapshot(path, self.snapshot())
 
     def load(self, path: str | os.PathLike[str], verifier_weight: float = 1.0) -> int:
         """Restore what :meth:`save` wrote; entries already cached win. The

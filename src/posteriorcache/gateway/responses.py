@@ -21,11 +21,14 @@ from __future__ import annotations
 
 import json
 import os
+import threading
 import time
 import uuid
 from collections import OrderedDict
 from dataclasses import dataclass
-from typing import Any, Callable
+from typing import Any, Callable, Iterator
+
+from .snapshot_file import Snapshot, write_snapshot
 
 INCOMPLETE_REASONS = {"length": "max_output_tokens", "content_filter": "content_filter"}
 
@@ -423,6 +426,10 @@ class ResponseStream:
         return out
 
 
+def _line(value: dict) -> str:
+    return json.dumps(value, separators=(",", ":"))
+
+
 @dataclass
 class StoredResponse:
     owner: str
@@ -448,6 +455,10 @@ class ResponseStore:
         self.clock = clock
         self._entries: OrderedDict[str, StoredResponse] = OrderedDict()
         self._snapshot_path: str | None = None
+        # Deletions since a snapshot was captured, while it is being written.
+        self._deleted: list[str] | None = None
+        # A deletion must not fall between a snapshot's last line and its rename.
+        self._disk_lock = threading.Lock()
 
     def __len__(self) -> int:
         return len(self._entries)
@@ -478,45 +489,49 @@ class ResponseStore:
         return True
 
     # -- persistence ------------------------------------------------------
-    def save(self, path: str | os.PathLike[str]) -> int:
-        """Write the unexpired responses to ``path`` (least recently used
-        first, readable by the owner only) as JSON lines, atomically.
+    def snapshot(self) -> Snapshot:
+        """The unexpired responses as of now (least recently used first),
+        ready to be written as JSON lines.
 
         Each message is written once, before the first response that uses it,
         and a conversation is a list of ``[start, end)`` runs of message
         numbers. Writing every history out in full would make a chain of n
-        turns cost O(n^2) messages. Returns the number of responses."""
-        target = os.fspath(path)
-        tmp = f"{target}.tmp"
+        turns cost O(n^2) messages."""
         cutoff = self.clock() - self.ttl_s
-        numbers: dict[int, int] = {}  # id(message) -> its position in the file
-        saved = 0
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
+        # Holding the entries also keeps their messages alive, so an id()
+        # below cannot be reused by another message halfway through.
+        entries = [e for e in self._entries.values() if e.created >= cutoff]
+        deleted: list[str] = []
+        self._deleted = deleted
 
-            def write(line: dict) -> None:
-                f.write(json.dumps(line, separators=(",", ":")) + "\n")
-
-            write({"version": RESPONSE_SNAPSHOT_VERSION, "kind": "responses"})
-            for entry in self._entries.values():
-                if entry.created < cutoff:
-                    continue
+        def lines() -> Iterator[str]:
+            numbers: dict[int, int] = {}  # id(message) -> its position in the file
+            yield _line({"version": RESPONSE_SNAPSHOT_VERSION, "kind": "responses"})
+            for entry in entries:
                 runs: list[list[int]] = []
                 for message in entry.conversation:
                     n = numbers.get(id(message))
                     if n is None:
                         n = numbers[id(message)] = len(numbers)
-                        write({"msg": message})
+                        yield _line({"msg": message})
                     if runs and runs[-1][1] == n:
                         runs[-1][1] = n + 1
                     else:
                         runs.append([n, n + 1])
-                write({"resp": entry.response, "owner": entry.owner,
-                       "created": entry.created, "conv": runs})
-                saved += 1
-        os.replace(tmp, target)
-        self._snapshot_path = target
-        return saved
+                yield _line({"resp": entry.response, "owner": entry.owner,
+                             "created": entry.created, "conv": runs})
+
+        def finish(path: str) -> list[str]:
+            self._snapshot_path = path
+            self._deleted = None  # later ones go straight into the file
+            return [_line({"deleted": response_id}) for response_id in deleted]
+
+        return Snapshot(len(entries), lines(), finish, self._disk_lock)
+
+    def save(self, path: str | os.PathLike[str]) -> int:
+        """Write :meth:`snapshot` to ``path``, atomically and readable by the
+        owner only. Returns the number of responses."""
+        return write_snapshot(path, self.snapshot())
 
     def load(self, path: str | os.PathLike[str]) -> int:
         """Restore what :meth:`save` wrote, minus what expired or was deleted
@@ -556,12 +571,16 @@ class ResponseStore:
 
     def _forget_on_disk(self, response_id: str) -> None:
         """Note a deletion in the last snapshot, so that a crash before the
-        next save cannot bring a deleted response back."""
-        if self._snapshot_path is None:
-            return
-        try:
-            fd = os.open(self._snapshot_path, os.O_WRONLY | os.O_APPEND)
-        except FileNotFoundError:  # nothing saved yet
-            return
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            f.write(json.dumps({"deleted": response_id}) + "\n")
+        next save cannot bring a deleted response back, and for a snapshot
+        being written right now, which may already include the response."""
+        with self._disk_lock:
+            if self._deleted is not None:
+                self._deleted.append(response_id)
+            if self._snapshot_path is None:
+                return
+            try:
+                fd = os.open(self._snapshot_path, os.O_WRONLY | os.O_APPEND)
+            except FileNotFoundError:  # nothing saved yet
+                return
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(_line({"deleted": response_id}) + "\n")
