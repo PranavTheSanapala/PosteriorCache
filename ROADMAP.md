@@ -112,4 +112,6 @@ See [docs/research-notes.md](docs/research-notes.md) for the ideas behind these.
 - [x] Requests that join a queued call keep their own priority and deadline, and identical streams share a call that is still queued: chat over a batch job goes from 36% to 100% in SLO ([results](docs/results/queued-joins.md))
 - [x] Faithful errors: the model server's status and message reach the client, in streams too, without its address; malformed requests are a 400 ([docs](docs/errors.md))
 - [x] Lift the HTTP client's hidden limit of 100 calls per model server, and add `--upstream-timeout`
+- [x] Lossless streams: reasoning, thought signatures and other server-specific fields survive caching and replay; every streamed token is billed, and the usage chunk goes only to clients that ask ([docs](docs/usage-accounting.md#streams-without-a-usage-block))
+- [ ] Reasoning on the translated APIs: `/v1/messages` and `/v1/responses` drop the model's reasoning today
 - [ ] v1.0.0: tag and GitHub release once the release candidate has settled

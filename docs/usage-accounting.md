@@ -30,8 +30,11 @@ the default):
 - Dollar fields appear when the gateway runs with `--price-per-mtok`.
 - JSON replies also carry `X-PosteriorCache-Billed-Tokens` and
   `X-PosteriorCache-Saved-Tokens` headers, readable without parsing the body.
-- Streamed replies (`stream: true`) get the same
-  rewrite on their final usage chunk.
+- Streamed replies get the same rewrite on their final usage chunk. As with
+  OpenAI, that chunk is only sent to clients that set
+  `stream_options: {"include_usage": true}`: it has no `choices`, and code that
+  reads `choices[0]` of every chunk would crash on it. `/v1/messages` and
+  `/v1/responses` streams always end with usage.
 - The cache stores the backend's original response, so a hit never inherits a
   previous request's accounting.
 
@@ -100,6 +103,14 @@ sends 300 requests from one tenant with a $0.02/day cap at gpt-4o prices:
 Every row bills about the cap (the request that crosses it is charged after
 the fact, so spend can overshoot by one request). At 70% repeats the same
 $0.02 answers 27x more requests than with no repeats.
+
+### Streams without a usage block
+
+The gateway asks the model server for usage on every stream, whatever the
+client asked for, so `include_usage: false` does not make a stream free. If the
+server does not report it, the call is billed an estimate: the prompt, plus the
+reasoning, text and tool-call arguments it generated (per-token logprobs when
+present, else ~4 chars/token).
 
 ### Streams the client abandons
 

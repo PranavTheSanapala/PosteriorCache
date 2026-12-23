@@ -29,6 +29,18 @@ minor versions.
   500s. They are now 400s.
 - Fixed: at most 100 calls could be in flight to a model server, whatever
   `--max-concurrency` said.
+- Fixed: a reasoning model's `reasoning_content` (or `reasoning`) was lost when
+  a streamed answer was cached, and when a cached answer was streamed. So were
+  `system_fingerprint`, `stop_reason`, citations, Gemini's thought signatures on
+  tool calls, and the older `function_call`. Cached replies now keep them all.
+  Snapshots saved by an earlier version still hold the shortened answers until
+  they expire.
+- Changed: the final usage chunk of a chat stream is only sent when the client
+  sets `stream_options.include_usage`, as OpenAI does. It has no `choices`, which
+  crashed clients that read `choices[0]` of every chunk.
+- Fixed: a stream with `include_usage: false`, or from a server that reports no
+  usage, was free in the ledger and token budgets. An abandoned stream was billed
+  nothing for reasoning or tool-call arguments.
 - New flag: `--upstream-timeout` (default 120 s, as before). Connecting now
   gives up after 10 s.
 - New metric: `posteriorcache_batch_promoted_total`.
