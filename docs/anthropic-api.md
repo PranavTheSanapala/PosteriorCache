@@ -29,6 +29,7 @@ vice versa (covered by `tests/test_gateway_anthropic.py`).
 | `system` (string or text blocks) | leading `system` message |
 | text / image blocks (base64 or url) | text / `image_url` parts |
 | assistant `tool_use` blocks | `tool_calls` |
+| `thinking` blocks | `reasoning_content` / `reasoning` ([below](#thinking)) |
 | user `tool_result` blocks | `tool` messages (before the user's text) |
 | `tools[].input_schema`, `tool_choice` auto/any/none/tool | function tools, `auto`/`required`/`none`/named |
 | `stop_sequences`, `metadata.user_id` | `stop`, `user` |
@@ -37,7 +38,8 @@ vice versa (covered by `tests/test_gateway_anthropic.py`).
 | `usage.cache_read_input_tokens` | `prompt_tokens_details.cached_tokens` |
 
 `stream: true` returns the Messages event sequence (`message_start`, `ping`,
-`content_block_start/delta/stop` with `text_delta` or `input_json_delta`,
+`content_block_start/delta/stop` with `text_delta`, `thinking_delta`,
+`signature_delta` or `input_json_delta`,
 `message_delta` with stop reason and usage, `message_stop`). Cache hits are
 replayed as events too. Gateway headers (`X-PosteriorCache`, `Age`,
 `Retry-After`) pass through, and errors use Anthropic's shape
@@ -46,6 +48,31 @@ shedding reported as `overloaded_error`).
 
 `/stats` reports `gateway.requests_by_api` and `/metrics` exports
 `posteriorcache_api_requests_total{api="openai"|"anthropic"|"responses"}`.
+
+## Thinking
+
+What a reasoning model writes before its answer comes back as a `thinking`
+block ahead of the text, streamed as `thinking_delta` events. The request's
+`thinking` setting decides what the client sees:
+
+| `thinking` | reply |
+| --- | --- |
+| not set, `enabled`, `adaptive`, `between_tools` | `thinking` blocks with the text |
+| any of these with `display: "omitted"` | `thinking` blocks with empty text |
+| `{"type": "disabled"}` | no `thinking` blocks |
+
+Code that reads `content[0].text` should look for the `text` block instead, or
+set `disabled`. The setting is not part of the cache key: one cached answer
+serves clients that want the reasoning and clients that do not.
+
+In a tool loop, send the assistant's blocks back unchanged, as with Anthropic's
+own API. With `tools` in the request, their reasoning goes to the model server
+under both names in use: DeepSeek
+[refuses the request without it](https://api-docs.deepseek.com/guides/thinking_mode),
+and vLLM uses it for interleaved thinking. Without tools it is left out, so
+clients that keep the blocks and clients that drop them share cached answers.
+The `signature` proves nothing here. With `display: "omitted"` it carries the
+reasoning in base64, readable by the client, so that the loop still works.
 
 ## Counting tokens, with a cost preview
 
@@ -76,7 +103,11 @@ Tenant API keys apply as on `/v1/messages`. `/stats` reports
 * `top_k` has no chat-completions equivalent and is dropped.
 * A stop caused by one of `stop_sequences` is reported as `end_turn` with
   `stop_sequence: null`: the chat API does not say which sequence fired.
-* Extended-thinking blocks in earlier assistant turns are not replayed.
+* `thinking` only changes what is shown. It does not turn the model's reasoning
+  on or off, and `budget_tokens` is not enforced. Hidden reasoning is still
+  generated and billed.
+* `redacted_thinking` blocks, and blocks from Anthropic's API whose text was
+  omitted, cannot be read here and are dropped.
 * Token counts are estimates (about 4 characters per token), not the target
   model's tokenizer; images are not counted.
 * The Message Batches API is not translated (use the OpenAI-style

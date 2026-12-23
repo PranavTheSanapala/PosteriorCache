@@ -27,6 +27,7 @@ the default temperature is 1.
 | `input` string or items, `developer` role | `messages`, `system` role |
 | `input_text` / `input_image` (URL or data URL) | text / `image_url` |
 | `function_call`, `function_call_output` items | `tool_calls`, `tool` messages |
+| `reasoning` items | `reasoning_content` / `reasoning` ([below](#reasoning)) |
 | function `tools`, `tool_choice` | same, nested under `function` |
 | `text.format`, `text.verbosity`, `reasoning.effort` | `response_format`, `verbosity`, `reasoning_effort` |
 | `max_output_tokens` | `max_completion_tokens` |
@@ -35,6 +36,20 @@ the default temperature is 1.
 `stream: true` gives the `response.*` event sequence, for cache hits too. If the
 upstream dies mid-stream the client gets `response.failed`, not a truncated
 answer marked complete.
+
+## Reasoning
+
+What a reasoning model writes before its answer comes back as a `reasoning`
+item ahead of the message or function calls, with the text in `content`
+(`reasoning_text`) and streamed as `response.reasoning_text.delta` events.
+`output_text` in the SDK is the answer alone, as before.
+
+Reasoning is kept with a stored conversation. A client that resends the history
+itself should include the `reasoning` items. When the request has `tools`, the
+earlier reasoning goes to the model server with it, which some servers
+[require](https://api-docs.deepseek.com/guides/thinking_mode); without tools it
+is left out. There is no `summary` and no `encrypted_content`, and items that
+hold only those, such as OpenAI's own, are accepted and dropped.
 
 ## Stored conversations
 
@@ -89,7 +104,6 @@ the 30 days. Without `--cache-snapshot` the store is memory only.
 
 Refused with a 400 naming the field, not silently dropped: hosted tools (web
 search, file search, code interpreter, MCP), `background`, `conversation`,
-`prompt` templates, `input_file` and `item_reference`. Earlier `reasoning` items
-are accepted and dropped, since chat completions has nowhere to put them.
+`prompt` templates, `input_file` and `item_reference`.
 `/v1/responses/{id}/input_items` is not served, and `/v1/batches` takes chat
 completion lines only.

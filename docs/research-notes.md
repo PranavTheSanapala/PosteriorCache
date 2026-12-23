@@ -231,3 +231,8 @@ Ideas brief from Kalyan, Dec 14, 2026; sources above checked the same day.
 ## Draining before shutdown (2026-12-21)
 - Learnkube, "Graceful shutdown in Kubernetes" (https://learnkube.com/graceful-shutdown): after SIGTERM an app should keep processing incoming traffic for a while (they suggest 15 s), because other components may still route to the pod; the kubelet force-kills after 30 s by default.
 - Our use: `--drain-delay` keeps accepting while `/readyz` fails, `--drain-timeout` bounds open streams so the snapshot is saved before the kill. Result ([rolling-restart.md](results/rolling-restart.md)): a rolling restart of two gateways drops 40 requests without the delay and 0 with 1.5 probe intervals.
+
+## Reasoning in tool loops (2026-12-23)
+- DeepSeek ([thinking mode](https://api-docs.deepseek.com/guides/thinking_mode)): with `tools` in the request, every earlier turn's `reasoning_content` must be sent back or the API answers 400; without `tools` it is ignored.
+- vLLM ([reasoning outputs](https://docs.vllm.ai/en/latest/features/reasoning_outputs/), [chat utils](https://docs.vllm.ai/en/latest/api/vllm/renderers/chat_utils/)) renamed the field to `reasoning` and reads it on input for interleaved thinking; `reasoning_content` is deprecated there.
+- Our use: the translated APIs send reasoning back under both names exactly when the request has tools. Leaving it out otherwise costs nothing and keeps the cache key equal for clients that dropped it.

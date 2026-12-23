@@ -35,6 +35,12 @@ minor versions.
   tool calls, and the older `function_call`. Cached replies now keep them all.
   Snapshots saved by an earlier version still hold the shortened answers until
   they expire.
+- Fixed: `/v1/messages` and `/v1/responses` dropped the model's reasoning. It is
+  now a `thinking` block or a `reasoning` item, streamed too, and goes back to
+  the model server between tool calls, where DeepSeek refuses requests without
+  it. On `/v1/messages`, `thinking: {"type": "disabled"}` leaves it out; clients
+  that read `content[0].text` from a reasoning model need that or a check of the
+  block's type.
 - Changed: the final usage chunk of a chat stream is only sent when the client
   sets `stream_options.include_usage`, as OpenAI does. It has no `choices`, which
   crashed clients that read `choices[0]` of every chunk.
