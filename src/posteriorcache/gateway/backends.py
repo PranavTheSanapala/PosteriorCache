@@ -263,14 +263,17 @@ class OpenAICompatibleBackend:
         return resp.json()
 
     async def stream(self, body: ChatRequest) -> AsyncIterator[dict[str, Any]]:
-        """Relay the upstream SSE stream chunk by chunk. Asks for a final usage
-        chunk (``stream_options.include_usage``) unless the client set it. An
-        error event in the stream is raised, not relayed as a chunk."""
+        """Relay the upstream SSE stream chunk by chunk. Always asks for the
+        final usage chunk, which billing needs; the gateway passes it on only
+        to clients that asked. An error event in the stream is raised, not
+        relayed as a chunk."""
         from .errors import UpstreamStreamError
         from .streaming import parse_sse_line
 
         body = {**body, "stream": True}
-        body.setdefault("stream_options", {"include_usage": True})
+        options = body.get("stream_options") or {}
+        if isinstance(options, dict):  # anything else is for the upstream to refuse
+            body["stream_options"] = {**options, "include_usage": True}
         async with self.client.stream("POST", "/chat/completions", json=body) as resp:
             if resp.is_error:
                 await resp.aread()  # the error keeps the body, which says what is wrong

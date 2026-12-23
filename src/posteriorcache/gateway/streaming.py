@@ -217,6 +217,18 @@ class StreamAccumulator:
         out.update(self.message_extras)
         return out
 
+    def generated_text(self) -> str:
+        """Everything the model wrote so far, for estimating its tokens: the
+        reasoning, the answer and the arguments of its calls. Servers that
+        send the reasoning under two names are counted once."""
+        reasoning = [v for k, v in self.message_extras.items() if is_reasoning(k) and isinstance(v, str)]
+        calls = [c["function"] for c in self.tool_calls.values()]
+        calls.append(self.message_extras.get("function_call") or {})
+        return "".join([
+            max(reasoning, key=len, default=""), *self.parts, *self.refusal,
+            *(c.get("name", "") + c.get("arguments", "") for c in calls),
+        ])
+
     @property
     def complete(self) -> bool:
         """True once the stream reached a finish reason."""

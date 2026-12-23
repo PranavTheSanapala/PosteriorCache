@@ -103,6 +103,10 @@ def test_openai_backend_relays_sse_stream():
     assert _collect(backend.stream(BODY)) == chunks
     assert seen["body"]["stream"] is True
     assert seen["body"]["stream_options"] == {"include_usage": True}
+    # billing needs the usage, whatever the client asked for
+    quiet = {"include_usage": False, "include_obfuscation": False}
+    _collect(backend.stream({**BODY, "stream_options": quiet}))
+    assert seen["body"]["stream_options"] == {"include_usage": True, "include_obfuscation": False}
 
 
 def test_prefix_blocks_are_chained():

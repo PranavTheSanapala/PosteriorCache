@@ -289,7 +289,8 @@ class CascadeBackend:
             async for chunk in backend.stream(body):
                 usage = chunk.get("usage") or usage
                 generated += sum(
-                    1 for c in chunk.get("choices") or [] if (c.get("delta") or {}).get("content")
+                    any(v for k, v in (c.get("delta") or {}).items() if k != "role")
+                    for c in chunk.get("choices") or []
                 )
                 yield chunk
         finally:

@@ -35,10 +35,18 @@ def usage_totals(usage: dict | None) -> tuple[int, int, int]:
     return prompt, completion, total
 
 
-def partial_usage(prompt_tokens: int, text: str, generated: int | None = None) -> dict[str, Any]:
-    """Usage block for a stream the client abandoned before its final chunk.
+def wants_usage(body: dict[str, Any]) -> bool:
+    """Whether a streaming client asked for the final usage chunk. It has no
+    ``choices``, so OpenAI only sends it to clients that expect one."""
+    options = body.get("stream_options")
+    return isinstance(options, dict) and bool(options.get("include_usage"))
 
-    The upstream never sent ``usage``, so the prompt is counted from the
+
+def partial_usage(prompt_tokens: int, text: str, generated: int | None = None) -> dict[str, Any]:
+    """Usage block for a stream that ended without one: the client left before
+    the final chunk, or the model server does not report usage.
+
+    So the prompt is counted from the
     request and the completion from what was relayed: ``generated`` when the
     stream reported per-token logprobs, else about four characters a token.
     ``estimated`` marks the block so ledgers can tell it from a real one.

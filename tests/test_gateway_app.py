@@ -301,7 +301,7 @@ def _sse_text(resp) -> tuple[str, list[dict]]:
 def test_streamed_miss_is_cached_and_replayed_to_both_client_kinds():
     backend = MockBackend(time_scale=0)
     client = TestClient(create_app(backend))
-    req = {**body("stream me"), "stream": True}
+    req = {**body("stream me"), "stream": True, "stream_options": {"include_usage": True}}
     r1 = client.post("/v1/chat/completions", json=req)
     assert r1.headers["x-posteriorcache"] == "miss"
     assert r1.headers["content-type"].startswith("text/event-stream")

@@ -113,7 +113,7 @@ from .streaming import (
     sse,
 )
 from .tenants import RateLimited, TenantLimiter, UnknownKey
-from .usage import partial_usage, served_response, served_usage, usage_headers
+from .usage import partial_usage, served_response, served_usage, usage_headers, wants_usage
 
 CATEGORY_HEADER = "x-posteriorcache-category"
 DEADLINE_HEADER = "x-posteriorcache-deadline-ms"
@@ -527,10 +527,16 @@ def create_app(
         await scheduler.acquire(deadline_for(request), priority)
         return lambda: scheduler.release(priority)
 
-    def stream_reply(chunks, outcome: str, from_backend: bool = False, on_complete=None,
-                     release=lambda: None, request: Request | None = None,
+    def streamed_usage(body: dict, acc: StreamAccumulator) -> dict[str, Any]:
+        """What a streamed call used: the server's own count, else an estimate."""
+        return acc.usage or partial_usage(
+            prompt_tokens(body), acc.generated_text(), len(acc.logprobs) or None
+        )
+
+    def stream_reply(chunks, outcome: str, body: dict, from_backend: bool = False,
+                     on_complete=None, release=lambda: None, request: Request | None = None,
                      age: float | None = None, on_abort=None) -> StreamingResponse:
-        """SSE response over an async or plain iterator of chunks.
+        """SSE response to ``body`` over an async or plain iterator of chunks.
 
         ``on_abort(accumulator)`` runs when the client disconnects before the
         end (not when the upstream fails), so backend work is still billed.
@@ -540,6 +546,7 @@ def create_app(
         metrics.streams += 1
         start = time.perf_counter()
         source = chunks if hasattr(chunks, "__aiter__") else _aiter(chunks)
+        show_usage = wants_usage(body)
 
         async def events():
             acc = StreamAccumulator()
@@ -561,6 +568,8 @@ def create_app(
                             time.perf_counter() - start
                         )
                     acc.add(chunk)
+                    if not show_usage and chunk.get("usage") and not chunk.get("choices"):
+                        continue  # clients that did not ask read choices[0] of every chunk
                     if honest_usage and chunk.get("usage") is not None:
                         chunk = {**chunk, "usage": served_usage(chunk["usage"], outcome, rate)}
                     yield sse(chunk)
@@ -586,7 +595,8 @@ def create_app(
                 on_complete(acc.response())
             if outcome in ("hit", "semantic", "coalesced"):
                 metrics.saved_tokens += (acc.usage or {}).get("total_tokens", 0)
-            charge(request, outcome, acc.usage, model)
+            usage = streamed_usage(body, acc) if acc.complete else acc.usage
+            charge(request, outcome, usage, model)
 
         return UpstreamStreamingResponse(
             events(),
@@ -603,13 +613,11 @@ def create_app(
 
             def bill_partial(acc: StreamAccumulator) -> None:
                 # the upstream stops with the client: bill what it generated
-                usage = acc.usage or partial_usage(
-                    prompt_tokens(body), "".join(acc.parts), len(acc.logprobs) or None
-                )
+                usage = streamed_usage(body, acc)
                 bill_aborted(request, "bypass", usage, acc.meta.get("model") or body.get("model"))
 
             return stream_reply(
-                backend.stream(body), "bypass", from_backend=True, release=release,
+                backend.stream(body), "bypass", body, from_backend=True, release=release,
                 request=request, on_abort=bill_partial,
             )
         category = request.headers.get(CATEGORY_HEADER, "default")
@@ -618,11 +626,13 @@ def create_app(
         cc = directives(request)
         found = lookup(key, category, cc)
         if found is not None:
-            return stream_reply(response_to_chunks(found[0]), "hit", request=request, age=found[1])
+            return stream_reply(
+                response_to_chunks(found[0]), "hit", body, request=request, age=found[1]
+            )
         if semantic is not None and cc.semantic_lookup:
             near = semantic.get(body, namespace, category)
             if near is not None:
-                return stream_reply(response_to_chunks(near[0]), "semantic", request=request)
+                return stream_reply(response_to_chunks(near[0]), "semantic", body, request=request)
 
         async def fanout_reply(
             fanout: StreamFanout, claim: Claim | None, first: bool
@@ -635,10 +645,7 @@ def create_app(
                 # what was generated if the call was cancelled as an orphan
                 def settle(done: StreamFanout) -> None:
                     if done.error is None or done.orphaned:
-                        usage = done.accumulator.usage or partial_usage(
-                            prompt_tokens(body), "".join(done.accumulator.parts),
-                            len(done.accumulator.logprobs) or None,
-                        )
+                        usage = streamed_usage(body, done.accumulator)
                         bill_aborted(request, "miss", usage, done.accumulator.meta.get("model"))
 
                 fanout.add_done_callback(settle)
@@ -652,7 +659,7 @@ def create_app(
                 raise
             pays = first if claim is None else claim.pays
             return stream_reply(
-                fanout.subscribe(), "miss" if pays else "coalesced", request=request,
+                fanout.subscribe(), "miss" if pays else "coalesced", body, request=request,
                 on_abort=bill_on_finish if pays else None,
             )
 
@@ -667,7 +674,8 @@ def create_app(
                     await claim.wait()
                 pays = claim is not None and claim.pays
                 return stream_reply(
-                    _replay(asyncio.shield(call)), "miss" if pays else "coalesced", request=request,
+                    _replay(asyncio.shield(call)), "miss" if pays else "coalesced", body,
+                    request=request,
                     on_abort=lambda _acc: pays and call.add_done_callback(
                         lambda done: bill_cancelled(request, done)
                     ),
@@ -911,6 +919,8 @@ def create_app(
         """The same HTTP request re-addressed to the chat route with a chat
         body. Anthropic's ``x-api-key`` becomes a bearer token so tenant keys
         work unchanged; every gateway header passes through."""
+        if chat_body.get("stream"):  # these APIs always report usage at the end
+            chat_body = {**chat_body, "stream_options": {"include_usage": True}}
         raw = json.dumps(chat_body).encode()
         drop = {b"content-length", b"x-api-key"}
         headers = [(k, v) for k, v in request.scope["headers"] if k not in drop]
