@@ -197,3 +197,39 @@ def test_sdks_raise_their_own_exceptions():
     )
     with pytest.raises(anthropic.APIStatusError, match="could not reach the upstream"):
         list(client.messages.create(**chat, max_tokens=5, stream=True))
+
+
+@pytest.mark.parametrize(
+    "path", ["/v1/chat/completions", "/v1/embeddings", "/v1/lint", "/v1/batches"]
+)
+@pytest.mark.parametrize("raw", [b"{not json", b"[]", b"\xff"])
+def test_malformed_bodies_are_a_400_and_never_reach_the_backend(path, raw):
+    backend = MockBackend(time_scale=0)
+    r = TestClient(create_app(backend)).post(path, content=raw)
+    assert r.status_code == 400
+    assert r.json()["error"]["type"] == "invalid_request_error"
+    assert backend.calls == backend.embed_calls == 0
+
+
+@pytest.mark.parametrize("messages", [None, "hi", ["hi"]])
+def test_unreadable_messages_are_a_400(messages):
+    r = TestClient(create_app(MockBackend(time_scale=0))).post(
+        "/v1/chat/completions", json={"model": "m", "messages": messages}
+    )
+    assert r.status_code == 400 and "'messages'" in r.json()["error"]["message"]
+
+
+@pytest.mark.parametrize("deadline", ["soon", "nan", "inf"])
+@pytest.mark.parametrize(
+    "path, body",
+    [
+        ("/v1/chat/completions", {"messages": [{"role": "user", "content": "hi"}]}),
+        ("/v1/embeddings", {"input": "hi"}),
+        ("/v1/messages", {"max_tokens": 5, "messages": [{"role": "user", "content": "hi"}]}),
+    ],
+)
+def test_bad_deadline_header_is_a_400(path, body, deadline):
+    client = TestClient(create_app(MockBackend(time_scale=0)))
+    headers = {"X-PosteriorCache-Deadline-Ms": deadline}
+    r = client.post(path, json={"model": "m"} | body, headers=headers)
+    assert r.status_code == 400 and "deadline-ms" in r.json()["error"]["message"]

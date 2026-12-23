@@ -32,6 +32,14 @@ UPSTREAM_ERRORS = (httpx.HTTPError, OSError, TimeoutError)
 CREDENTIAL_STATUSES = (401, 403, 407)
 
 
+class BadRequest(ValueError):
+    """The request is malformed in a way no upstream needs to see (400)."""
+
+    def __init__(self, message: str, code: str = "invalid_request"):
+        super().__init__(message)
+        self.code = code
+
+
 class UpstreamStreamError(httpx.HTTPError):
     """An upstream that answered 200 and then reported an error in-band, as a
     ``data: {"error": ...}`` event. ``response`` is the equivalent plain error

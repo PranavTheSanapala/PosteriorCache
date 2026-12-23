@@ -83,6 +83,7 @@ from .drain import DrainMiddleware, DrainState
 from .embeddings import BadEmbeddingRequest, EmbeddingService
 from .errors import (
     UPSTREAM_ERRORS,
+    BadRequest,
     UpstreamStreamingResponse,
     describe_failure,
     log_failure,
@@ -208,6 +209,27 @@ class GatewayMetrics:
     @property
     def saved_dollars(self) -> float:
         return self.saved_tokens * self.dollars_per_mtok / 1e6
+
+
+async def json_object(request: Request) -> dict[str, Any]:
+    """The request body, or :class:`BadRequest` if it is not a JSON object."""
+    try:
+        body = await request.json()
+    except ValueError as exc:  # bad JSON or bad UTF-8
+        raise BadRequest(f"the request body is not valid JSON: {exc}", "invalid_json") from exc
+    if not isinstance(body, dict):
+        raise BadRequest("the request body must be a JSON object")
+    return body
+
+
+async def chat_request(request: Request) -> dict[str, Any]:
+    """A chat request whose ``messages`` the gateway can read. Everything else
+    is left for the upstream to judge."""
+    body = await json_object(request)
+    messages = body.get("messages")
+    if not isinstance(messages, list) or not all(isinstance(m, dict) for m in messages):
+        raise BadRequest("'messages' must be a list of message objects")
+    return body
 
 
 async def _aiter(items):
@@ -440,7 +462,13 @@ def create_app(
         interactive requests (batch work has no deadline unless it asks)."""
         raw = request.headers.get(DEADLINE_HEADER)
         if raw is not None:
-            return float(raw) / 1000
+            try:
+                budget_ms = float(raw)
+            except ValueError:
+                budget_ms = math.nan
+            if not math.isfinite(budget_ms):
+                raise BadRequest(f"{DEADLINE_HEADER} must be a number of milliseconds")
+            return budget_ms / 1000
         return None if priority_of(request) == "batch" else default_slo_s
 
     def deadline_for(request: Request) -> float | None:
@@ -719,6 +747,11 @@ def create_app(
         error = {"message": str(exc), "type": "invalid_request_error", "code": "invalid_priority"}
         return JSONResponse({"error": error}, status_code=400)
 
+    @app.exception_handler(BadRequest)
+    async def bad_request(request: Request, exc: BadRequest) -> JSONResponse:
+        error = {"message": str(exc), "type": "invalid_request_error", "code": exc.code}
+        return JSONResponse({"error": error}, status_code=400)
+
     @app.exception_handler(SpendCapExceeded)
     async def over_cap(request: Request, exc: SpendCapExceeded) -> JSONResponse:
         metrics.by_outcome["throttled"] += 1
@@ -820,7 +853,7 @@ def create_app(
         if tenants is not None:
             request.state.tenant = tenants.identify(request.headers)
             tenants.admit(request.state.tenant)
-        body = await request.json()
+        body = await chat_request(request)
         current_category.set(request.headers.get(CATEGORY_HEADER, "default"))
         budget = budget_for(request)
         # On time.monotonic, the replica router's default clock (cost_slo routing).
@@ -1165,9 +1198,8 @@ def create_app(
         if tenants is not None:
             request.state.tenant = tenants.identify(request.headers)
             tenants.admit(request.state.tenant)
-        body = await request.json()
-        if not isinstance(body, dict):
-            raise BadEmbeddingRequest("request body must be a JSON object")
+        body = await json_object(request)
+        budget_for(request)  # a bad deadline header is refused before anything is queued
         cc = directives(request)
         use_cache = cc.lookup and not cc.no_store
 
@@ -1206,7 +1238,7 @@ def create_app(
     @app.post("/v1/lint")
     async def lint(request: Request) -> dict[str, Any]:
         """Check a chat request's layout for prefix-cache busters."""
-        findings = lint_request(await request.json())
+        findings = lint_request(await chat_request(request))
         return {"findings": [f.as_dict() for f in findings], "cache_friendly": not findings}
 
     @app.get("/metrics", response_class=PlainTextResponse)
@@ -1746,7 +1778,7 @@ def register_batch_routes(app: FastAPI, store: BatchStore, tenants: TenantLimite
 
     @app.post("/v1/batches")
     async def create_batch(request: Request) -> dict[str, Any]:
-        spec = await request.json()
+        spec = await json_object(request)
         headers = {h: request.headers[h] for h in forwarded if h in request.headers}
         headers[PRIORITY_HEADER] = "batch"
         return store.create_batch(spec, owner(request), headers)
