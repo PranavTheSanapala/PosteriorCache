@@ -18,6 +18,16 @@ jobs:
       - run: pip install -e ".[dev]"
       - run: pytest -q
 
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install "$(grep -o 'ruff==[0-9.]*' pyproject.toml)"  # the version in the dev extra
+      - run: ruff check --output-format github .
+
   package:
     runs-on: ubuntu-latest
     steps:

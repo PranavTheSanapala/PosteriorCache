@@ -5,6 +5,15 @@ stable surface is the gateway's HTTP API, its command-line flags and TOML keys,
 and the `/metrics` names. The simulator's Python API may still change between
 minor versions.
 
+## Unreleased
+
+- Fixed: requests that joined an identical in-flight call waited forever if the
+  first caller was cancelled (a timeout wrapped around the app, for example).
+  The call now runs on, its joined requests get the answer, and for chat the
+  first caller is still billed.
+- Fixed: an embeddings reply with malformed `usage` left joined requests hanging.
+- CI runs `ruff check` with a pinned version; `pip install -e ".[dev]"` installs it.
+
 ## 1.0.0rc1 (2026-12-22)
 
 First release candidate. The feature set for 1.0 is complete; what remains is
