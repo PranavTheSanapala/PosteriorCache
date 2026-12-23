@@ -78,6 +78,12 @@ class Claim:
             if self.priority != "batch":
                 scheduler.wait_seconds += scheduler.clock() - start
 
+    @property
+    def pays(self) -> bool:
+        """Whether the shared call is billed to this client: the first one
+        that was not shed. The others share the answer for free."""
+        return self.ticket.payer is self
+
 
 class Ticket:
     """A place in the queue for one backend call, shared by its clients.
@@ -88,6 +94,7 @@ class Ticket:
     def __init__(self, scheduler: DeadlineScheduler) -> None:
         self.scheduler = scheduler
         self.claims: list[Claim] = []
+        self.payer: Claim | None = None
         self.priority = "batch"  # that of the most urgent claim; fixed once started
         self.due = math.inf
         self.state = "queued"  # then started, shed or withdrawn
@@ -203,6 +210,7 @@ class DeadlineScheduler:
         ticket = Ticket(self)
         claim = Claim(ticket, due, priority)
         ticket.claims.append(claim)
+        ticket.payer = claim
         ticket._refresh()
         if can_start:
             self._start(ticket)
@@ -287,6 +295,8 @@ class DeadlineScheduler:
             self._settle(ticket, "shed")
             _fail(ticket._granted, Overloaded("deadline"))
             return
+        if ticket.payer in expired:
+            ticket.payer = ticket.claims[0]
         before = (ticket.priority, ticket.due)
         ticket._refresh()
         if (ticket.priority, ticket.due) == before:

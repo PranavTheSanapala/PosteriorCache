@@ -93,7 +93,7 @@ from .responses import (
     responses_to_chat,
 )
 from .responses import error_body as responses_error
-from .scheduler import PRIORITIES, DeadlineScheduler, Overloaded
+from .scheduler import PRIORITIES, Claim, DeadlineScheduler, Overloaded, Ticket
 from .semantic import SemanticCache
 from .snapshot import CacheSnapshotter
 from .streaming import (
@@ -334,7 +334,8 @@ def create_app(
     app.state.drain = drain
     metrics = GatewayMetrics(dollars_per_mtok)
     rate = dollars_per_mtok
-    inflight: dict[str, asyncio.Task[ChatResponse]] = {}
+    # key -> the shared upstream call and its place in the scheduler queue
+    inflight: dict[str, tuple[asyncio.Task[ChatResponse], Ticket | None]] = {}
     stream_inflight: dict[str, StreamFanout] = {}
     app.state.cache, app.state.metrics, app.state.backend = cache, metrics, backend
     app.state.semantic, app.state.scheduler = semantic, scheduler
@@ -451,6 +452,33 @@ def create_app(
         async with scheduler.slot(deadline_for(request), priority_of(request)):
             return await _timed_backend(body)
 
+    def enqueue(request: Request) -> Claim | None:
+        """Queue a backend call others may join (None without a scheduler)."""
+        if scheduler is None:
+            return None
+        return scheduler.enqueue(deadline_for(request), priority_of(request))
+
+    def joinable(ticket: Ticket | None) -> bool:
+        """False in the instant between a call being shed and its removal."""
+        return ticket is None or ticket.state != "shed"
+
+    def join(ticket: Ticket | None, request: Request) -> Claim | None:
+        """Join a shared call with this request's own deadline and priority,
+        so it neither waits at, nor is shed by, the first caller's."""
+        if ticket is None:
+            return None
+        return ticket.join(deadline_for(request), priority_of(request))
+
+    async def run_shared(call, ticket: Ticket | None):
+        """Run ``call()`` once ``ticket`` has its slot, then free the slot."""
+        if ticket is None:
+            return await call()
+        await ticket.granted()
+        try:
+            return await call()
+        finally:
+            scheduler.release(ticket.priority)
+
     async def _timed_backend(body: dict) -> ChatResponse:
         start = time.perf_counter()
         try:
@@ -564,8 +592,17 @@ def create_app(
             if fanout is not None:
                 return stream_reply(fanout.subscribe(), "coalesced", request=request)
             pending = inflight.get(key)
-            if pending is not None:
-                return stream_reply(_replay(asyncio.shield(pending)), "coalesced", request=request)
+            if pending is not None and joinable(pending[1]):
+                call, claim = pending[0], join(pending[1], request)
+                if claim is not None:  # shed with a 429 before any bytes are sent
+                    await claim.wait()
+                pays = claim is not None and claim.pays
+                return stream_reply(
+                    _replay(asyncio.shield(call)), "miss" if pays else "coalesced", request=request,
+                    on_abort=lambda _acc: pays and call.add_done_callback(
+                        lambda done: bill_cancelled(request, done)
+                    ),
+                )
 
         check_budget(request)
         release = await open_slot(request)
@@ -711,6 +748,24 @@ def create_app(
         except UPSTREAM_ERRORS as exc:  # a stream's errors surface later, mid-body
             return upstream_failed(exc)
 
+    async def shared_reply(
+        call: asyncio.Task[ChatResponse], claim: Claim | None, first: bool, request: Request
+    ) -> JSONResponse:
+        """Answer from a call other requests may share. The request that
+        started it pays, unless it was shed: then the next one in line does."""
+
+        def pays() -> bool:
+            return first if claim is None else claim.pays
+
+        try:
+            if claim is not None:
+                await claim.wait()
+            response = await asyncio.shield(call)
+        except asyncio.CancelledError:
+            call.add_done_callback(lambda done: pays() and bill_cancelled(request, done))
+            raise
+        return reply(response, "miss" if pays() else "coalesced", request)
+
     async def _chat_completions(request: Request) -> JSONResponse | StreamingResponse:
         request.state.arrival = scheduler.clock() if scheduler is not None else 0.0
         priority = request.headers.get(PRIORITY_HEADER, "interactive").strip().lower()
@@ -748,30 +803,28 @@ def create_app(
                 return reply(near[0], "semantic", request)
 
         pending = inflight.get(key)
-        if pending is not None:
-            return reply(await asyncio.shield(pending), "coalesced", request)
+        if pending is not None and joinable(pending[1]):
+            return await shared_reply(pending[0], join(pending[1], request), False, request)
         fanout = stream_inflight.get(key)
         if fanout is not None:
             return reply(await fanout.result(), "coalesced", request)
 
         check_budget(request)
+        claim = enqueue(request)
+        ticket = None if claim is None else claim.ticket
 
         def finish(done: asyncio.Task[ChatResponse]) -> None:
-            inflight.pop(key, None)
+            if key in inflight and inflight[key][0] is done:
+                del inflight[key]
             if not done.cancelled() and done.exception() is None:
                 store(key, body, done.result(), category, owner, namespace, cc)
 
         # A task of its own: if this request is cancelled (a timeout around
         # it, say), the requests that joined the call still get the answer.
-        call = asyncio.create_task(call_backend(body, request))
-        inflight[key] = call
+        call = asyncio.create_task(run_shared(lambda: _timed_backend(body), ticket))
+        inflight[key] = (call, ticket)
         call.add_done_callback(finish)
-        try:
-            response = await asyncio.shield(call)
-        except asyncio.CancelledError:
-            call.add_done_callback(lambda done: bill_cancelled(request, done))
-            raise
-        return reply(response, "miss", request)
+        return await shared_reply(call, claim, True, request)
 
     def as_chat_request(request: Request, chat_body: dict) -> Request:
         """The same HTTP request re-addressed to the chat route with a chat
@@ -1053,16 +1106,18 @@ def create_app(
         cc = directives(request)
         use_cache = cc.lookup and not cc.no_store
 
-        async def upstream(up_body: dict) -> dict:
+        def admit() -> Claim | None:
             check_budget(request)
-            if scheduler is None:
-                return await _timed_embed(up_body)
-            async with scheduler.slot(deadline_for(request), priority_of(request)):
-                return await _timed_embed(up_body)
+            return enqueue(request)
+
+        async def upstream(up_body: dict, ticket: Ticket | None) -> dict:
+            return await run_shared(lambda: _timed_embed(up_body), ticket)
 
         namespace = owner_of(request) if cache_scope == "tenant" else ""
         try:
-            resp, out = await embeddings.embed(body, namespace, use_cache, upstream)
+            resp, out = await embeddings.embed(
+                body, namespace, use_cache, upstream, admit, lambda ticket: join(ticket, request)
+            )
         except UPSTREAM_ERRORS as exc:
             return upstream_failed(exc)
         label = out.label if use_cache else "bypass"
@@ -1297,6 +1352,9 @@ def render_prometheus(
             "# HELP posteriorcache_batch_queue_depth Batch requests waiting for spare capacity.",
             "# TYPE posteriorcache_batch_queue_depth gauge",
             f"posteriorcache_batch_queue_depth {st['batch_queue_depth']}",
+            "# HELP posteriorcache_batch_promoted_total Queued batch calls an interactive request joined.",
+            "# TYPE posteriorcache_batch_promoted_total counter",
+            f"posteriorcache_batch_promoted_total {st['promoted']}",
         ]
     if router is not None:  # a ReplicaRouter's stats() method
         rs = router()

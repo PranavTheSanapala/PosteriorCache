@@ -31,11 +31,13 @@ from dataclasses import dataclass
 from typing import Any
 
 from .backends import approx_tokens
+from .scheduler import Claim, Ticket
 from .snapshot_file import Snapshot, write_snapshot
 
 EmbedInput = str | list[int]
 EMBEDDING_SNAPSHOT_VERSION = 1
 EmbedFn = Callable[[dict[str, Any]], Awaitable[dict[str, Any]]]
+QueuedEmbedFn = Callable[[dict[str, Any], Ticket | None], Awaitable[dict[str, Any]]]
 
 
 class BadEmbeddingRequest(ValueError):
@@ -184,6 +186,20 @@ class EmbedOutcome:
         return "miss" if self.upstream + self.duplicates == self.inputs else "partial"
 
 
+@dataclass
+class _Pending:
+    """An input some request's upstream call is computing."""
+
+    vector: asyncio.Future[tuple[list[float], int]]
+    ticket: Ticket | None  # the call's place in the scheduler queue
+    out: EmbedOutcome  # of the request that started the call
+
+    @property
+    def joinable(self) -> bool:
+        """False in the instant between the call being shed and its removal."""
+        return self.ticket is None or self.ticket.state != "shed"
+
+
 class EmbeddingService:
     """Serves embedding requests from an :class:`EmbeddingCache`, sending only
     the inputs nobody has (or is) embedding to ``embed`` (the backend)."""
@@ -191,7 +207,7 @@ class EmbeddingService:
     def __init__(self, embed: EmbedFn, cache: EmbeddingCache | None = None):
         self._embed = embed
         self.cache = cache if cache is not None else EmbeddingCache()
-        self._inflight: dict[str, asyncio.Future[tuple[list[float], int]]] = {}
+        self._inflight: dict[str, _Pending] = {}
         self.requests = 0
         self.upstream_calls = 0
         self.totals = EmbedOutcome()
@@ -201,13 +217,19 @@ class EmbeddingService:
         body: dict[str, Any],
         namespace: str = "",
         use_cache: bool = True,
-        upstream: EmbedFn | None = None,
+        upstream: QueuedEmbedFn | None = None,
+        admit: Callable[[], Claim | None] | None = None,
+        join: Callable[[Ticket], Claim] | None = None,
     ) -> tuple[dict[str, Any], EmbedOutcome]:
         """Serve one request. ``namespace`` partitions the cache (per tenant);
         ``use_cache=False`` sends every input upstream and stores nothing;
-        ``upstream`` replaces the backend call for this request (the gateway
-        wraps it in budget checks and a scheduler slot), and is only called
-        when some input is missing."""
+        ``upstream`` replaces the backend call for this request.
+
+        The gateway queues calls for a scheduler slot: ``admit`` checks the
+        budget and queues this request's own call (only when some input is
+        missing; what it raises reaches this request alone), its ticket is
+        passed to ``upstream``, and ``join`` adds this request to the ticket
+        of another call that is already computing one of the inputs."""
         items = normalize_inputs(body.get("input"))
         model = str(body.get("model", ""))
         dims = body.get("dimensions")
@@ -218,7 +240,7 @@ class EmbeddingService:
         out = EmbedOutcome(inputs=len(items))
         keys = [input_key(model, dims, item, namespace) for item in items]
         found: dict[str, tuple[list[float], int]] = {}
-        waits: dict[str, asyncio.Future[tuple[list[float], int]]] = {}
+        waits: dict[str, _Pending] = {}
         missing: dict[str, EmbedInput] = {}
         for key, item in zip(keys, items, strict=True):
             if key in found or key in waits or key in missing:
@@ -228,23 +250,46 @@ class EmbeddingService:
             if entry is not None:
                 found[key] = entry
                 out.hits += 1
-            elif use_cache and key in self._inflight:
+            elif use_cache and key in self._inflight and self._inflight[key].joinable:
                 waits[key] = self._inflight[key]
                 out.coalesced += 1
             else:
                 missing[key] = item
+        # one claim per queued call of another request, however many inputs it shares
+        joined: dict[int, tuple[Claim, _Pending]] = {}
+        for pending in waits.values():
+            if join is not None and pending.ticket is not None and id(pending.ticket) not in joined:
+                joined[id(pending.ticket)] = (join(pending.ticket), pending)
+        claims = [claim for claim, _ in joined.values()]
         if missing:
-            fetch = upstream or self._embed
+            own = admit() if admit is not None else None
+            ticket = None if own is None else own.ticket
+            if own is not None:
+                claims.append(own)
             loop = asyncio.get_running_loop()
             futures = {k: loop.create_future() for k in missing}
             if use_cache:  # before the task starts, so the next request sees them
-                self._inflight.update(futures)
+                self._inflight.update({k: _Pending(fut, ticket, out) for k, fut in futures.items()})
             # A task of its own: if this request is cancelled, the requests
             # waiting on its inputs still get their vectors.
-            call = asyncio.create_task(self._fetch(fetch, body, missing, futures, out, use_cache))
+            call = asyncio.create_task(
+                self._fetch(upstream, ticket, body, missing, futures, out, use_cache)
+            )
+            # if this request is shed below, nobody awaits the call: its error
+            # has already reached the futures
+            call.add_done_callback(lambda done: done.cancelled() or done.exception())
+        for claim in claims:
+            await claim.wait()
+        if missing:
             found.update(await (asyncio.shield(call) if use_cache else call))
-        for key, fut in waits.items():
-            found[key] = await asyncio.shield(fut)
+        for key, pending in waits.items():
+            found[key] = await asyncio.shield(pending.vector)
+        for claim, pending in joined.values():
+            if claim.pays:  # the request that started the call was shed
+                shared = sum(1 for p in waits.values() if p.ticket is claim.ticket)
+                out.coalesced -= shared
+                out.upstream += shared
+                out.upstream_tokens += pending.out.upstream_tokens
         model_out = body.get("model", model)
         data = []
         for i, key in enumerate(keys):
@@ -268,7 +313,8 @@ class EmbeddingService:
 
     async def _fetch(
         self,
-        fetch: EmbedFn,
+        upstream: QueuedEmbedFn | None,
+        ticket: Ticket | None,
         body: dict[str, Any],
         missing: dict[str, EmbedInput],
         futures: dict[str, asyncio.Future[tuple[list[float], int]]],
@@ -277,7 +323,10 @@ class EmbeddingService:
     ) -> dict[str, tuple[list[float], int]]:
         upstream_body = {**body, "input": list(missing.values()), "encoding_format": "float"}
         try:
-            resp = await fetch(upstream_body)
+            if upstream is None:
+                resp = await self._embed(upstream_body)
+            else:
+                resp = await upstream(upstream_body, ticket)
             vectors = _vectors(resp, len(missing))
             usage = (resp.get("usage") or {}).get("prompt_tokens")
             approx = [item_tokens(item) for item in missing.values()]
@@ -289,9 +338,12 @@ class EmbeddingService:
             raise
         finally:
             if use_cache:
-                for k in missing:
-                    self._inflight.pop(k, None)
+                for k, fut in futures.items():
+                    if k in self._inflight and self._inflight[k].vector is fut:
+                        del self._inflight[k]
         self.upstream_calls += 1
+        out.upstream = len(missing)  # before the futures: a joined request may read these
+        out.upstream_tokens = total
         scale = total / max(1, sum(approx))
         result = {}
         for (key, _), vector, est in zip(missing.items(), vectors, approx, strict=True):
@@ -300,8 +352,6 @@ class EmbeddingService:
             futures[key].set_result(entry)
             if use_cache:
                 self.cache.put(key, vector, entry[1])
-        out.upstream = len(missing)
-        out.upstream_tokens = total
         return result
 
     def _tally(self, out: EmbedOutcome) -> None:

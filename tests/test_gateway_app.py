@@ -626,3 +626,78 @@ def test_waiters_get_the_answer_when_the_first_caller_is_cancelled(waiter_stream
     assert backend.calls == 1
     spent = sum(row.billed_input_tokens + row.billed_output_tokens for row in ledger.rows.values())
     assert spent == later.json()["usage"]["total_tokens"]  # the cancelled caller still pays, once
+
+
+BATCH = {"X-PosteriorCache-Priority": "batch"}
+
+
+@pytest.mark.parametrize("joiner_streams", [False, True])
+def test_interactive_joiner_lifts_a_queued_batch_call(joiner_streams):
+    """A chat request identical to a queued batch line must not wait behind
+    the rest of the batch job."""
+    from posteriorcache.gateway.scheduler import DeadlineScheduler
+
+    backend, gate = _gated_backend()
+    order, inner = [], backend.complete
+
+    async def record(b):
+        order.append(b["messages"][0]["content"])
+        return await inner(b)
+
+    backend.complete = record
+    app = create_app(backend, scheduler=DeadlineScheduler(1))
+    url = "/v1/chat/completions"
+
+    async def scenario():
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://gw") as client:
+            calls = []
+            for text, headers in [("running", {}), ("bulk", BATCH), ("shared", BATCH)]:
+                calls.append(asyncio.create_task(client.post(url, json=body(text), headers=headers)))
+                await asyncio.sleep(0.02)
+            chat = body("shared") | {"stream": joiner_streams}
+            calls.append(asyncio.create_task(client.post(url, json=chat)))
+            await asyncio.sleep(0.02)
+            gate.set()
+            return await asyncio.wait_for(asyncio.gather(*calls), 5)
+
+    responses = asyncio.run(scenario())
+    assert [r.status_code for r in responses] == [200] * 4
+    assert order == ["running", "shared", "bulk"]
+    assert responses[3].headers["x-posteriorcache"] == "coalesced"
+    text = TestClient(app).get("/metrics").text
+    assert "posteriorcache_batch_promoted_total 1" in text
+
+
+@pytest.mark.parametrize("joiner_streams", [False, True])
+def test_joiner_is_not_shed_on_the_first_callers_deadline_and_pays_instead(joiner_streams):
+    from posteriorcache.gateway.scheduler import DeadlineScheduler
+
+    backend, gate = _gated_backend()
+    ledger = SpendLedger(prices={"m": (1.0, 2.0)})
+    app = create_app(backend, scheduler=DeadlineScheduler(1), ledger=ledger)
+    url = "/v1/chat/completions"
+
+    async def scenario():
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://gw") as client:
+            running = asyncio.create_task(client.post(url, json=body("running")))
+            await asyncio.sleep(0.02)
+            hurried = {"X-PosteriorCache-Deadline-Ms": "50"}
+            first = asyncio.create_task(client.post(url, json=body("same"), headers=hurried))
+            await asyncio.sleep(0.02)
+            patient = body("same") | {"stream": joiner_streams}
+            joined = asyncio.create_task(client.post(url, json=patient))
+            await asyncio.sleep(0.1)
+            gate.set()
+            return await asyncio.wait_for(asyncio.gather(running, first, joined), 5)
+
+    running, first, joined = asyncio.run(scenario())
+    assert (running.status_code, first.status_code, joined.status_code) == (200, 429, 200)
+    assert joined.headers["x-posteriorcache"] == "miss"
+    assert backend.calls == 2
+    billed = sum(row.billed_input_tokens + row.billed_output_tokens for row in ledger.rows.values())
+    again = TestClient(app).post(url, json=body("same"))
+    assert again.headers["x-posteriorcache"] == "hit"
+    both = running.json()["usage"]["total_tokens"] + again.json()["usage"]["total_tokens"]
+    assert billed == both

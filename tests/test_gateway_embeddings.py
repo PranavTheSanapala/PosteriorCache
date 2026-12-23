@@ -315,3 +315,59 @@ def test_malformed_usage_fails_waiters_instead_of_hanging_them():
         return await asyncio.wait_for(asyncio.gather(*calls, return_exceptions=True), 2)
 
     assert [type(r) for r in run(main())] == [ValueError, ValueError]
+
+
+def _embedding_race(first_headers, joiner_input):
+    """One slot, held by a chat call; ``first`` queues an embedding and a
+    patient interactive request joins it, then a batch-only rival is behind."""
+    import httpx
+
+    from posteriorcache.gateway.ledger import SpendLedger
+    from posteriorcache.gateway.scheduler import DeadlineScheduler
+
+    backend = MockBackend(time_scale=0)
+    gate, order = asyncio.Event(), []
+    inner = backend.embed
+
+    async def slow_embed(b):
+        order.append(b["input"])
+        await gate.wait()
+        return await inner(b)
+
+    backend.embed = slow_embed
+    ledger = SpendLedger(prices={"m": (1.0, 0.0)})
+    app = create_app(backend, scheduler=DeadlineScheduler(1), ledger=ledger)
+    batch = {"X-PosteriorCache-Priority": "batch"}
+
+    async def scenario():
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://gw") as client:
+            calls = []
+            for text, headers in [
+                ("running", {}), ("bulk", batch), (["x", "y"], first_headers), (joiner_input, {}),
+            ]:
+                post = client.post("/v1/embeddings", json={"model": "m", "input": text}, headers=headers)
+                calls.append(asyncio.create_task(post))
+                await asyncio.sleep(0.02)
+            await asyncio.sleep(0.1)
+            gate.set()
+            return await asyncio.wait_for(asyncio.gather(*calls), 5)
+
+    return run(scenario()), order, ledger, app
+
+
+def test_interactive_embedding_joiner_lifts_a_queued_batch_call():
+    replies, order, _, _ = _embedding_race({"X-PosteriorCache-Priority": "batch"}, ["y"])
+    assert [r.status_code for r in replies] == [200] * 4
+    assert order == [["running"], ["x", "y"], ["bulk"]]
+    assert replies[3].headers["x-posteriorcache"] == "coalesced"
+
+
+def test_embedding_joiner_outlives_a_shed_first_caller_and_pays():
+    replies, order, ledger, app = _embedding_race({"X-PosteriorCache-Deadline-Ms": "50"}, ["y"])
+    assert [r.status_code for r in replies] == [200, 200, 429, 200]
+    assert order == [["running"], ["x", "y"], ["bulk"]]
+    assert replies[3].headers["x-posteriorcache"] == "miss"
+    billed = sum(row.billed_input_tokens for row in ledger.rows.values())
+    assert billed == app.state.embeddings.totals.upstream_tokens
+    assert app.state.embeddings._inflight == {}
