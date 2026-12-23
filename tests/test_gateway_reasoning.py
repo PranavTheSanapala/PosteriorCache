@@ -16,7 +16,12 @@ from posteriorcache.gateway.anthropic import (
 )
 from posteriorcache.gateway.app import create_app
 from posteriorcache.gateway.backends import MockBackend, prompt_tokens
-from posteriorcache.gateway.reasoning import REASONING_FIELDS, history_for_upstream
+from posteriorcache.gateway.reasoning import (
+    DIALECTS,
+    REASONING_FIELDS,
+    history_for_upstream,
+    reasoning_controls,
+)
 from posteriorcache.gateway.responses import (
     BadResponsesRequest,
     ResponseStream,
@@ -166,6 +171,52 @@ def test_anthropic_sdk_runs_a_tool_loop_with_thinking():
     last = sdk.messages.create(messages=turns, **ask)
     assert [b.type for b in last.content] == ["thinking", "text"]
     assert backend.bodies[-1]["messages"][1]["reasoning"] == WHY
+
+
+def controls(dialect, **settings):
+    body = {"model": "m", "max_tokens": 4096, "messages": [{"role": "user", "content": "hi"}]}
+    chat = messages_to_chat({**body, **settings}, dialect)
+    return {k: v for k, v in chat.items() if k not in body}
+
+
+BUDGET = {"type": "enabled", "budget_tokens": 2048}
+NONE = {"reasoning_effort": "none"}
+OFF = {"thinking": {"type": "disabled"}}
+
+
+@pytest.mark.parametrize(("settings", "openai", "vllm", "deepseek"), [
+    ({}, {}, {}, {}),
+    ({"thinking": {"type": "disabled"}}, NONE, NONE, OFF),
+    ({"thinking": {"type": "between_tools"}}, NONE, NONE, OFF),
+    ({"thinking": {"type": "adaptive"}}, {}, {}, {"thinking": {"type": "enabled"}}),
+    ({"thinking": BUDGET}, {}, {"thinking_token_budget": 2048}, {"thinking": {"type": "enabled"}}),
+    ({"output_config": {"effort": "low"}}, *[{"reasoning_effort": "low"}] * 3),
+    # off wins over an effort
+    ({"thinking": {"type": "disabled"}, "output_config": {"effort": "high"}}, NONE, NONE, OFF),
+])
+def test_reasoning_settings_in_each_servers_words(settings, openai, vllm, deepseek):
+    assert controls("off", **settings) == {}
+    assert controls("openai", **settings) == openai
+    assert controls("vllm", **settings) == vllm
+    assert controls("deepseek", **settings) == deepseek
+
+
+@pytest.mark.parametrize("dialect", DIALECTS)
+@pytest.mark.parametrize(("settings", "names"), [
+    ({"thinking": {"type": "enable"}}, "thinking.type"),
+    ({"thinking": {"type": "enabled", "budget_tokens": 100}}, "budget_tokens"),
+    ({"thinking": {"type": "enabled", "budget_tokens": "2048"}}, "budget_tokens"),
+    ({"output_config": {"effort": "ultra"}}, "effort"),
+    ({"output_config": "low"}, "output_config"),
+])
+def test_bad_reasoning_settings_are_refused_whatever_the_server(dialect, settings, names):
+    with pytest.raises(BadMessagesRequest, match=names):
+        controls(dialect, **settings)
+
+
+def test_unknown_dialect():
+    with pytest.raises(ValueError, match="deepseek"):
+        reasoning_controls("sglang")
 
 
 # --- /v1/responses ----------------------------------------------------------

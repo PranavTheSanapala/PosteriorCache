@@ -21,7 +21,9 @@ Three translations live here:
 Known gaps: ``top_k`` has no OpenAI equivalent and is dropped, and a stop
 caused by one of ``stop_sequences`` is reported as ``end_turn`` because the
 chat API does not say which sequence fired. ``thinking`` decides what the
-client is shown; it does not change how much the model reasons.
+client is shown. It also decides how much the model reasons, together with
+``output_config.effort``, once the gateway knows which words the model servers
+understand (``reasoning_control``, see :mod:`.reasoning`).
 """
 
 from __future__ import annotations
@@ -31,7 +33,7 @@ import binascii
 import json
 from typing import Any
 
-from .reasoning import ReasoningReader, history_for_upstream, reasoning_of
+from .reasoning import ReasoningReader, history_for_upstream, reasoning_controls, reasoning_of
 
 ANTHROPIC_VERSION = "2023-06-01"
 
@@ -47,6 +49,10 @@ STOP_REASONS = {
     "function_call": "tool_use",
     "content_filter": "refusal",
 }
+
+THINKING_TYPES = ("enabled", "adaptive", "between_tools", "disabled")
+EFFORTS = ("low", "medium", "high", "xhigh", "max")
+MIN_THINKING_BUDGET = 1024
 
 ERROR_TYPES = {
     400: "invalid_request_error",
@@ -115,15 +121,49 @@ def _user_messages(content: Any) -> list[dict]:
     return out
 
 
+def _thinking(body: dict) -> dict | None:
+    thinking = body.get("thinking")
+    if thinking is None:
+        return None
+    if not isinstance(thinking, dict):
+        raise BadMessagesRequest("thinking must be an object")
+    if thinking.get("type") not in THINKING_TYPES:
+        raise BadMessagesRequest(f"thinking.type must be one of {', '.join(THINKING_TYPES)}")
+    return thinking
+
+
+def _reasoning_fields(body: dict, dialect: str) -> dict:
+    """``thinking`` and ``output_config.effort`` in the model servers' words.
+
+    ``between_tools`` (no reasoning before the first answer) is ``disabled``
+    here, as in vLLM: chat servers have no such mode. ``adaptive`` leaves the
+    depth to the model, so it asks for nothing but reasoning itself."""
+    config = body.get("output_config")
+    if config is not None and not isinstance(config, dict):
+        raise BadMessagesRequest("output_config must be an object")
+    effort = (config or {}).get("effort")
+    if effort is not None and effort not in EFFORTS:
+        raise BadMessagesRequest(f"output_config.effort must be one of {', '.join(EFFORTS)}")
+    thinking = _thinking(body)
+    if thinking is None:
+        return reasoning_controls(dialect, effort=effort)
+    kind, budget = thinking["type"], None
+    if kind == "enabled":
+        budget = thinking.get("budget_tokens")
+        if budget is not None and (type(budget) is not int or budget < MIN_THINKING_BUDGET):
+            raise BadMessagesRequest(
+                f"thinking.budget_tokens must be a whole number of at least {MIN_THINKING_BUDGET}"
+            )
+    return reasoning_controls(dialect, kind in ("enabled", "adaptive"), effort, budget)
+
+
 def thinking_display(body: dict) -> str:
     """``shown``, ``omitted`` (empty blocks, reasoning in the signature) or
     ``hidden`` (no blocks). A request that does not mention ``thinking`` is
     shown what the model does by default; ``disabled`` hides it."""
-    thinking = body.get("thinking")
+    thinking = _thinking(body)
     if thinking is None:
         return "shown"
-    if not isinstance(thinking, dict):
-        raise BadMessagesRequest("thinking must be an object")
     if thinking.get("type") == "disabled":
         return "hidden"
     return "omitted" if thinking.get("display") == "omitted" else "shown"
@@ -195,8 +235,9 @@ def _tool_choice(choice: dict) -> Any:
     raise BadMessagesRequest(f"unsupported tool_choice type {kind!r}")
 
 
-def messages_to_chat(body: dict) -> dict:
-    """Translate a Messages request body into a chat completion body."""
+def messages_to_chat(body: dict, reasoning_control: str = "off") -> dict:
+    """Translate a Messages request body into a chat completion body.
+    ``reasoning_control`` is the dialect for ``thinking`` and effort."""
     if not isinstance(body, dict):
         raise BadMessagesRequest("body must be a JSON object")
     for field in ("model", "messages", "max_tokens"):
@@ -244,6 +285,7 @@ def messages_to_chat(body: dict) -> dict:
         ]
     if body.get("tool_choice"):
         chat["tool_choice"] = _tool_choice(body["tool_choice"])
+    chat.update(_reasoning_fields(body, reasoning_control))
     return chat
 
 
