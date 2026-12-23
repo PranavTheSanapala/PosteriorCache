@@ -32,9 +32,10 @@ header via :data:`current_category`, which the app sets per request.
 from __future__ import annotations
 
 import random
+from collections.abc import AsyncIterator, Callable
 from contextvars import ContextVar
 from dataclasses import dataclass
-from typing import Any, AsyncIterator, Callable
+from typing import Any
 
 from .backends import (
     Backend,

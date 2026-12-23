@@ -77,9 +77,11 @@ from .backends import Backend, ChatResponse, list_models, prompt_tokens
 from .batches import BatchError, BatchStore
 from .cache_control import CacheDirectives, parse_cache_control
 from .cascade import current_category
+from .costroute import current_deadline
 from .drain import DrainMiddleware, DrainState
 from .embeddings import BadEmbeddingRequest, EmbeddingService
-from .costroute import current_deadline
+from .ledger import SpendCapExceeded, SpendLedger
+from .ledger_journal import LedgerJournal
 from .lint import lint_request
 from .response_cache import ResponseCache, is_cacheable, request_key
 from .responses import (
@@ -102,8 +104,6 @@ from .streaming import (
     response_to_chunks,
     sse,
 )
-from .ledger import SpendCapExceeded, SpendLedger
-from .ledger_journal import LedgerJournal
 from .tenants import RateLimited, TenantLimiter, UnknownKey
 from .usage import partial_usage, served_response, served_usage, usage_headers
 
@@ -1544,7 +1544,7 @@ def render_prometheus(
 def _histogram(name: str, help_text: str, by_outcome: dict[str, LatencyHistogram]) -> list[str]:
     lines = [f"# HELP {name} {help_text}", f"# TYPE {name} histogram"]
     for outcome, h in sorted(by_outcome.items()):
-        for bound, count in zip(h.buckets, h.counts):
+        for bound, count in zip(h.buckets, h.counts, strict=True):
             lines.append(f'{name}_bucket{{outcome="{outcome}",le="{bound}"}} {count}')
         lines += [
             f'{name}_bucket{{outcome="{outcome}",le="+Inf"}} {h.total}',

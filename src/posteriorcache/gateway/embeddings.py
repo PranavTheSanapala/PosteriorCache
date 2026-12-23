@@ -28,12 +28,12 @@ import struct
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable, Iterator
 from dataclasses import dataclass
-from typing import Any, Union
+from typing import Any
 
 from .backends import approx_tokens
 from .snapshot_file import Snapshot, write_snapshot
 
-EmbedInput = Union[str, list[int]]
+EmbedInput = str | list[int]
 EMBEDDING_SNAPSHOT_VERSION = 1
 EmbedFn = Callable[[dict[str, Any]], Awaitable[dict[str, Any]]]
 
@@ -220,7 +220,7 @@ class EmbeddingService:
         found: dict[str, tuple[list[float], int]] = {}
         waits: dict[str, asyncio.Future[tuple[list[float], int]]] = {}
         missing: dict[str, EmbedInput] = {}
-        for key, item in zip(keys, items):
+        for key, item in zip(keys, items, strict=True):
             if key in found or key in waits or key in missing:
                 out.duplicates += 1
                 continue
@@ -294,7 +294,7 @@ class EmbeddingService:
         self.upstream_calls += 1
         scale = total / max(1, sum(approx))
         result = {}
-        for (key, _), vector, est in zip(missing.items(), vectors, approx):
+        for (key, _), vector, est in zip(missing.items(), vectors, approx, strict=True):
             entry = (vector, max(1, round(est * scale)))
             result[key] = entry
             futures[key].set_result(entry)

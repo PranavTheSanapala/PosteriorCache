@@ -154,7 +154,6 @@ from fastapi.testclient import TestClient  # noqa: E402
 
 from posteriorcache.gateway.app import create_app  # noqa: E402
 from posteriorcache.gateway.backends import MockBackend  # noqa: E402
-from posteriorcache.gateway.scheduler import DeadlineScheduler  # noqa: E402
 from posteriorcache.gateway.tenants import TenantLimiter  # noqa: E402
 
 

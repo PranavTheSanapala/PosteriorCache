@@ -20,7 +20,8 @@ import math
 import os
 import re
 from collections import OrderedDict
-from typing import Iterator, Protocol, Sequence
+from collections.abc import Iterator, Sequence
+from typing import Protocol
 
 from .backends import ChatRequest, ChatResponse
 from .response_cache import key_fields

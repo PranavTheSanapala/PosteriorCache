@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import argparse
 import dataclasses
-from typing import Callable
+from collections.abc import Callable
 
 from .cache import (
     BlockHashCache,
@@ -86,8 +86,8 @@ def token_policies(args: argparse.Namespace) -> dict[str, Policy]:
 def format_table(rows: dict[str, Summary]) -> str:
     headers = ["policy", *next(iter(rows.values())).as_row().keys()]
     lines = [[name, *(f"{v:,.2f}" for v in s.as_row().values())] for name, s in rows.items()]
-    widths = [max(len(str(x)) for x in col) for col in zip(headers, *lines)]
-    fmt = lambda cells: " | ".join(str(c).rjust(w) for c, w in zip(cells, widths))  # noqa: E731
+    widths = [max(len(str(x)) for x in col) for col in zip(headers, *lines, strict=True)]
+    fmt = lambda cells: " | ".join(str(c).rjust(w) for c, w in zip(cells, widths, strict=True))
     sep = "-+-".join("-" * w for w in widths)
     return "\n".join([fmt(headers), sep, *(fmt(line) for line in lines)])
 

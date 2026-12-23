@@ -262,7 +262,6 @@ def print_restart(args) -> None:
     ]
     for label, r in rows:
         late = r["faq"]["late"] + r["units"]["late"]
-        sem = r["faq"]["semantic"] + r["units"]["semantic"]
         wrong = r["faq"]["wrong"] + r["units"]["wrong"]
         th = r["thresholds"]
         th_s = " / ".join(str(th.get(c) or "none") for c in ("faq", "units"))

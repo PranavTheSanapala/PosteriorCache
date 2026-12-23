@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import copy
 from collections import deque
+from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Protocol, Sequence
+from typing import Protocol
 
 from .costmodel import CostModel, attn_pairs
 from .schedulers import Scheduler

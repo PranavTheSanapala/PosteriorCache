@@ -18,8 +18,9 @@ import json
 import random
 import statistics
 import time
+from collections.abc import Sequence
 from dataclasses import dataclass, field
-from typing import Any, Sequence
+from typing import Any
 
 from .entrypoints import add_version_flag
 
@@ -181,7 +182,7 @@ async def run_load(
         delays.append(t)
     start = time.perf_counter()
     try:
-        await asyncio.gather(*(one(d, p) for d, p in zip(delays, prompts)))
+        await asyncio.gather(*(one(d, p) for d, p in zip(delays, prompts, strict=True)))
     finally:
         if own:
             await client.aclose()

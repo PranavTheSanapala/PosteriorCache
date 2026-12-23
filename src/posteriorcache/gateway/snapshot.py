@@ -30,9 +30,9 @@ from collections.abc import Iterator
 from typing import Any
 
 from .embeddings import EmbeddingCache
-from .semantic import SemanticCache
 from .response_cache import ResponseCache
 from .responses import ResponseStore
+from .semantic import SemanticCache
 from .snapshot_file import write_snapshot_async
 
 log = logging.getLogger(__name__)

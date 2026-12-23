@@ -36,8 +36,8 @@ import json
 import math
 import os
 import time
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
-from typing import Callable, Iterable, Iterator, Mapping
 
 from .snapshot_file import Snapshot, write_snapshot
 from .usage import FREE_OUTCOMES, usage_totals
@@ -65,7 +65,7 @@ class LedgerRow:
     saved_dollars: float = 0.0
     outcomes: dict[str, int] = field(default_factory=dict)
 
-    def add(self, other: "LedgerRow") -> None:
+    def add(self, other: LedgerRow) -> None:
         self.requests += other.requests
         self.billed_input_tokens += other.billed_input_tokens
         self.billed_output_tokens += other.billed_output_tokens
@@ -87,7 +87,7 @@ class LedgerRow:
         }
 
     @classmethod
-    def from_dict(cls, d: Mapping) -> "LedgerRow":
+    def from_dict(cls, d: Mapping) -> LedgerRow:
         return cls(
             requests=int(d.get("requests", 0)),
             billed_input_tokens=int(d.get("billed_input_tokens", 0)),
@@ -327,7 +327,7 @@ class SpendLedger:
             total.add(row)
         data = []
         for key in sorted(groups):
-            labels = dict(zip(group, key))
+            labels = dict(zip(group, key, strict=True))
             if "bucket" in labels:
                 labels["bucket_start"] = labels.pop("bucket")
                 labels["bucket_end"] = labels["bucket_start"] + (

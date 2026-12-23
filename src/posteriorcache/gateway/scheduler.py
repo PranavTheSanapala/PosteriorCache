@@ -28,9 +28,9 @@ import heapq
 import itertools
 import math
 import time
-from contextlib import asynccontextmanager
 from collections import deque
-from typing import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
 
 PRIORITIES = ("interactive", "batch")
 

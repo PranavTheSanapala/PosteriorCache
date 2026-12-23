@@ -17,7 +17,8 @@ from __future__ import annotations
 
 import asyncio
 import json
-from typing import Any, AsyncIterator, Callable, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator
+from typing import Any
 
 from .backends import ChatResponse
 
@@ -195,8 +196,8 @@ class StreamFanout:
     def __init__(
         self,
         source: AsyncIterator[Chunk],
-        on_done: Callable[["StreamFanout"], None] | None = None,
-        on_orphan: Callable[["StreamFanout"], bool] | None = None,
+        on_done: Callable[[StreamFanout], None] | None = None,
+        on_orphan: Callable[[StreamFanout], bool] | None = None,
     ) -> None:
         self.chunks: list[Chunk] = []
         self.accumulator = StreamAccumulator()
@@ -208,7 +209,7 @@ class StreamFanout:
         self._on_orphan = on_orphan
         self._changed = asyncio.Condition()
         self._on_done = on_done
-        self._callbacks: list[Callable[["StreamFanout"], None]] = []
+        self._callbacks: list[Callable[[StreamFanout], None]] = []
         self.task = asyncio.create_task(self._pump(source))
 
     async def _pump(self, source: AsyncIterator[Chunk]) -> None:
@@ -234,7 +235,7 @@ class StreamFanout:
             for fn in callbacks:
                 fn(self)
 
-    def add_done_callback(self, fn: Callable[["StreamFanout"], None]) -> None:
+    def add_done_callback(self, fn: Callable[[StreamFanout], None]) -> None:
         """Run ``fn(self)`` once the upstream ends (at once if it already has).
 
         Lets a subscriber that leaves early still settle up when the shared
@@ -259,7 +260,7 @@ class StreamFanout:
                 if self.done:
                     break
                 async with self._changed:
-                    await self._changed.wait_for(lambda: self.done or len(self.chunks) > sent)
+                    await self._changed.wait_for(lambda n=sent: self.done or len(self.chunks) > n)
         finally:
             self._leave()
         if self.error is not None:

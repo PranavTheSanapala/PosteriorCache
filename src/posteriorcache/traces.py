@@ -18,8 +18,8 @@ matched id as ``block_size`` tokens.
 from __future__ import annotations
 
 import json
+from collections.abc import Iterator
 from pathlib import Path
-from typing import Iterator
 
 from .workload import Request
 

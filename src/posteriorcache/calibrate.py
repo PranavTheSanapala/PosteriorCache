@@ -20,9 +20,9 @@ from __future__ import annotations
 
 import dataclasses
 import json
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Iterable, Sequence
 
 from .costmodel import CostModel, attn_pairs
 from .entrypoints import add_version_flag
@@ -86,7 +86,7 @@ def nonneg_lstsq(rows: Sequence[Sequence[float]], y: Sequence[float]) -> list[fl
             [sum(r[i] * r[j] for r in rows) / (norms[i] * norms[j]) for j in active]
             for i in active
         ]
-        aty = [sum(r[i] * yy for r, yy in zip(rows, y)) / norms[i] for i in active]
+        aty = [sum(r[i] * yy for r, yy in zip(rows, y, strict=True)) / norms[i] for i in active]
         sol = _solve(ata, aty)
         x = [0.0] * k
         for idx, j in enumerate(active):
@@ -101,7 +101,7 @@ def nonneg_lstsq(rows: Sequence[Sequence[float]], y: Sequence[float]) -> list[fl
 def _rmse(rows, y, x) -> float:
     if not rows:
         return 0.0
-    err = [sum(a * b for a, b in zip(r, x)) - yy for r, yy in zip(rows, y)]
+    err = [sum(a * b for a, b in zip(r, x, strict=True)) - yy for r, yy in zip(rows, y, strict=True)]
     return (sum(e * e for e in err) / len(err)) ** 0.5
 
 

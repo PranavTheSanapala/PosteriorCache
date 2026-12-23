@@ -1,3 +1,5 @@
+from itertools import pairwise
+
 import pytest
 
 from posteriorcache.gateway.ledger import SpendCapExceeded, SpendLedger
@@ -239,7 +241,7 @@ def test_compact_folds_old_hours_into_days_and_keeps_every_sum(tmp_path):
     data = ledger.query(tenant="a", group_by=("bucket",))["data"]
     widths = [d["bucket_end"] - d["bucket_start"] for d in data]
     assert widths == [DAY] * 6 + [3600] * 96
-    assert all(a["bucket_end"] == b["bucket_start"] for a, b in zip(data, data[1:]))
+    assert all(a["bucket_end"] == b["bucket_start"] for a, b in pairwise(data))
     assert ledger.compact() == 0  # until the next day
     clock.t += DAY
     assert ledger.compact() == 2 * 23

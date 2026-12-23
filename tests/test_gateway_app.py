@@ -1,7 +1,7 @@
-import pytest
 import asyncio
 
 import httpx
+import pytest
 from fastapi.testclient import TestClient
 
 from posteriorcache.gateway.app import create_app
@@ -287,9 +287,9 @@ def test_scheduler_metrics_and_cli_flags():
 def _sse_text(resp) -> tuple[str, list[dict]]:
     import json
 
-    lines = [l for l in resp.text.splitlines() if l.startswith("data: ")]
+    lines = [ln for ln in resp.text.splitlines() if ln.startswith("data: ")]
     assert lines[-1] == "data: [DONE]"
-    chunks = [json.loads(l[6:]) for l in lines[:-1]]
+    chunks = [json.loads(ln[6:]) for ln in lines[:-1]]
     text = "".join(
         c["choices"][0]["delta"].get("content", "") for c in chunks if c["choices"]
     )

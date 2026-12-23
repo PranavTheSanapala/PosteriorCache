@@ -24,7 +24,7 @@ from __future__ import annotations
 
 import itertools
 import math
-from typing import Callable, Hashable
+from collections.abc import Callable, Hashable
 
 from ..workload import Request
 from .posterior import ReuseModel, prefix_key

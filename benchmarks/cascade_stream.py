@@ -91,7 +91,7 @@ class SimBackend:
 
 def requests(seed: int = 0):
     rng = random.Random(seed)
-    cats, weights = zip(*MIX.items())
+    cats, weights = zip(*MIX.items(), strict=True)
     for i in range(N):
         cat = rng.choices(cats, weights)[0]
         q = f"[{cat}] question {i}: " + "context " * rng.randint(20, 200)

@@ -58,8 +58,8 @@ from .backends import (
     Backend,
     ChatRequest,
     ChatResponse,
-    max_output_tokens,
     list_models,
+    max_output_tokens,
     prefix_blocks,
     prompt_text,
 )
@@ -562,7 +562,7 @@ class ReplicaRouter:
                 continue
             try:
                 ids += await list_models(backend)
-            except Exception:  # noqa: BLE001, S112 - a down replica must not hide the others
+            except Exception:  # a down replica must not hide the others
                 continue
         return list(dict.fromkeys(ids))
 

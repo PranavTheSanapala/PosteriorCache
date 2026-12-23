@@ -394,7 +394,7 @@ class BatchStore:
                     return
                 try:
                     status, body, reply_headers = await self._call(item, headers)
-                except Exception as exc:  # noqa: BLE001 - one bad line must not kill the batch
+                except Exception as exc:  # one bad line must not kill the batch
                     error = {"code": "request_failed", "message": f"{type(exc).__name__}: {exc}"}
                     results[i] = {"custom_id": item["custom_id"], "response": None, "error": error}
                     counts["failed"] += 1

@@ -12,7 +12,8 @@ import json
 import os
 import time
 from collections import OrderedDict
-from typing import Any, Callable, Iterator
+from collections.abc import Callable, Iterator
+from typing import Any
 
 from ..cache.posterior import BetaPosterior, ReuseModel
 from .backends import ChatRequest, ChatResponse

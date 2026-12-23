@@ -7,7 +7,8 @@ import hashlib
 import json
 import time
 from collections import OrderedDict
-from typing import Any, AsyncIterator, Callable, Protocol
+from collections.abc import AsyncIterator, Callable
+from typing import Any, Protocol
 
 from ..costmodel import CostModel
 
