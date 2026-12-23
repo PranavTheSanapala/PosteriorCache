@@ -71,6 +71,7 @@ from .anthropic import (
     chat_error_to_message,
     chat_to_message,
     error_body,
+    event,
     messages_to_chat,
 )
 from .backends import Backend, ChatResponse, list_models, prompt_tokens
@@ -80,6 +81,12 @@ from .cascade import current_category
 from .costroute import current_deadline
 from .drain import DrainMiddleware, DrainState
 from .embeddings import BadEmbeddingRequest, EmbeddingService
+from .errors import (
+    UPSTREAM_ERRORS,
+    UpstreamStreamingResponse,
+    describe_failure,
+    log_failure,
+)
 from .ledger import SpendCapExceeded, SpendLedger
 from .ledger_journal import LedgerJournal
 from .lint import lint_request
@@ -201,10 +208,6 @@ class GatewayMetrics:
     @property
     def saved_dollars(self) -> float:
         return self.saved_tokens * self.dollars_per_mtok / 1e6
-
-
-# Errors that mean the upstream (every replica tried) failed the request.
-UPSTREAM_ERRORS = (httpx.HTTPError, OSError, TimeoutError)
 
 
 async def _aiter(items):
@@ -503,8 +506,9 @@ def create_app(
 
         ``on_abort(accumulator)`` runs when the client disconnects before the
         end (not when the upstream fails), so backend work is still billed.
+        An upstream that fails before its first chunk gets a plain error reply
+        and counts as ``upstream_error``, like a request that is not streamed.
         """
-        metrics.by_outcome[outcome] += 1
         metrics.streams += 1
         start = time.perf_counter()
         source = chunks if hasattr(chunks, "__aiter__") else _aiter(chunks)
@@ -512,7 +516,7 @@ def create_app(
         async def events():
             acc = StreamAccumulator()
             model = None
-            upstream_failed = False
+            broke = False
             try:
                 while True:
                     try:
@@ -520,10 +524,11 @@ def create_app(
                     except StopAsyncIteration:
                         break
                     except Exception:
-                        upstream_failed = True
+                        broke = True
                         raise
                     model = chunk.get("model") or model
                     if not acc.chunks:
+                        metrics.by_outcome[outcome] += 1
                         metrics.ttft.setdefault(outcome, LatencyHistogram()).observe(
                             time.perf_counter() - start
                         )
@@ -534,11 +539,13 @@ def create_app(
                 yield DONE
             except BaseException:  # client went away or upstream failed
                 metrics.streams_aborted += 1
-                if on_abort is not None and not upstream_failed:
+                if on_abort is not None and not broke:
                     # the client left: settle what the backend did for it
                     on_abort(acc)
                 raise
             finally:
+                if not acc.chunks and not broke:  # left, or empty stream
+                    metrics.by_outcome[outcome] += 1
                 aclose = getattr(source, "aclose", None)
                 if aclose is not None:  # stop the upstream (or leave the fanout) now, not at GC
                     with anyio.CancelScope(shield=True):
@@ -553,8 +560,10 @@ def create_app(
                 metrics.saved_tokens += (acc.usage or {}).get("total_tokens", 0)
             charge(request, outcome, acc.usage, model)
 
-        return StreamingResponse(
+        return UpstreamStreamingResponse(
             events(),
+            refused=upstream_failed,
+            broken=lambda exc: sse({"error": upstream_broke(exc)}),
             media_type="text/event-stream",
             headers=reply_headers(outcome, age) | {"Cache-Control": "no-cache"},
         )
@@ -734,17 +743,21 @@ def create_app(
         return JSONResponse({"error": error}, status_code=401)
 
     def upstream_failed(exc: Exception) -> JSONResponse:
-        """Every replica we tried failed: answer like an OpenAI server would,
-        passing an upstream HTTP status through and using 502 otherwise."""
+        """Every replica we tried failed: answer like an OpenAI server would
+        (see :mod:`.errors`), and keep the details for the log."""
         metrics.by_outcome["upstream_error"] += 1
-        status = getattr(getattr(exc, "response", None), "status_code", None) or 502
-        error = {
-            "message": f"upstream failed: {type(exc).__name__}: {exc}",
-            "type": "upstream_error",
-        }
+        log_failure("upstream failed", exc)
+        failure = describe_failure(exc)
         return JSONResponse(
-            {"error": error}, status_code=status, headers={"X-PosteriorCache": "upstream_error"}
+            {"error": failure.error},
+            status_code=failure.status,
+            headers={"X-PosteriorCache": "upstream_error"} | failure.headers,
         )
+
+    def upstream_broke(exc: Exception) -> dict[str, Any]:
+        """The error to report inside a stream that has already begun."""
+        log_failure("upstream failed mid-stream", exc)
+        return describe_failure(exc).error
 
     def reply(
         response: ChatResponse, outcome: str, request: Request | None = None, age: float | None = None
@@ -776,7 +789,7 @@ def create_app(
             metrics.by_api["openai"] += 1
         try:
             return await _chat_completions(request)
-        except UPSTREAM_ERRORS as exc:  # a stream's errors surface later, mid-body
+        except UPSTREAM_ERRORS as exc:  # a stream's errors surface later, in its response
             return upstream_failed(exc)
 
     async def shared_reply(
@@ -918,6 +931,13 @@ def create_app(
         for item in stream.finish():
             yield item
 
+    def message_refused(exc: Exception) -> JSONResponse:
+        failed = upstream_failed(exc)
+        return JSONResponse(
+            chat_error_to_message(failed.status_code, json.loads(failed.body)),
+            status_code=failed.status_code, headers=passthrough_headers(failed),
+        )
+
     @app.post("/v1/messages", response_model=None)
     async def create_message(request: Request) -> Response:
         """Anthropic Messages API: translated to a chat completion, served
@@ -932,8 +952,12 @@ def create_app(
         response = await handled(as_chat_request(request, chat_body))
         headers = passthrough_headers(response) | {"anthropic-version": ANTHROPIC_VERSION}
         if isinstance(response, StreamingResponse):
-            return StreamingResponse(
+            return UpstreamStreamingResponse(
                 message_events(response.body_iterator, model),
+                refused=message_refused,
+                broken=lambda exc: event("error", chat_error_to_message(
+                    describe_failure(exc).status, {"error": upstream_broke(exc)}
+                )),
                 media_type="text/event-stream", headers=headers,
             )
         data = json.loads(response.body)
@@ -944,12 +968,16 @@ def create_app(
         return JSONResponse(out, status_code=response.status_code, headers=headers)
 
     async def response_events(body_iterator, stream: ResponseStream, keep) -> AsyncIterator[bytes]:
+        started = False
         try:
             async for chunk in sse_chunks(body_iterator):
                 for item in stream.feed(chunk):
+                    started = True
                     yield item
-        except UPSTREAM_ERRORS as exc:  # the status line is long gone: say it in-band
-            for item in stream.fail(f"upstream failed: {type(exc).__name__}"):
+        except UPSTREAM_ERRORS as exc:
+            if not started:  # nothing sent yet: still time for an error status
+                raise
+            for item in stream.fail(upstream_broke(exc)["message"]):
                 yield item
             return
         last = stream.finish()
@@ -994,8 +1022,10 @@ def create_app(
         reply = await handled(as_chat_request(request, chat_body))
         headers = passthrough_headers(reply)
         if isinstance(reply, StreamingResponse):
-            return StreamingResponse(
+            return UpstreamStreamingResponse(
                 response_events(reply.body_iterator, ResponseStream(body, response_id, created), keep),
+                refused=upstream_failed,
+                broken=lambda exc: sse({"error": upstream_broke(exc)}),
                 media_type="text/event-stream", headers=headers,
             )
         data = json.loads(reply.body)

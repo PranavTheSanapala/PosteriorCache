@@ -247,17 +247,24 @@ class OpenAICompatibleBackend:
 
     async def stream(self, body: ChatRequest) -> AsyncIterator[dict[str, Any]]:
         """Relay the upstream SSE stream chunk by chunk. Asks for a final usage
-        chunk (``stream_options.include_usage``) unless the client set it."""
+        chunk (``stream_options.include_usage``) unless the client set it. An
+        error event in the stream is raised, not relayed as a chunk."""
+        from .errors import UpstreamStreamError
         from .streaming import parse_sse_line
 
         body = {**body, "stream": True}
         body.setdefault("stream_options", {"include_usage": True})
         async with self.client.stream("POST", "/chat/completions", json=body) as resp:
+            if resp.is_error:
+                await resp.aread()  # the error keeps the body, which says what is wrong
             resp.raise_for_status()
             async for line in resp.aiter_lines():
                 chunk = parse_sse_line(line)
-                if chunk is not None:
-                    yield chunk
+                if chunk is None:
+                    continue
+                if chunk.get("error"):
+                    raise UpstreamStreamError(chunk["error"])
+                yield chunk
 
     async def embed(self, body: dict[str, Any]) -> dict[str, Any]:
         resp = await self.client.post("/embeddings", json=body)
