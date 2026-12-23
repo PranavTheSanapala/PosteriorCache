@@ -336,7 +336,7 @@ def create_app(
     rate = dollars_per_mtok
     # key -> the shared upstream call and its place in the scheduler queue
     inflight: dict[str, tuple[asyncio.Task[ChatResponse], Ticket | None]] = {}
-    stream_inflight: dict[str, StreamFanout] = {}
+    stream_inflight: dict[str, tuple[StreamFanout, Ticket | None]] = {}
     app.state.cache, app.state.metrics, app.state.backend = cache, metrics, backend
     app.state.semantic, app.state.scheduler = semantic, scheduler
     app.state.tenants, app.state.ledger = tenants, ledger
@@ -587,10 +587,42 @@ def create_app(
             if near is not None:
                 return stream_reply(response_to_chunks(near[0]), "semantic", request=request)
 
+        async def fanout_reply(
+            fanout: StreamFanout, claim: Claim | None, first: bool
+        ) -> StreamingResponse:
+            """Relay a stream other requests may share, once it has a slot."""
+
+            def bill_on_finish(_acc: StreamAccumulator | None = None) -> None:
+                # the shared upstream call runs on (and is cached) without this
+                # client, so it owes the full usage once the call finishes, or
+                # what was generated if the call was cancelled as an orphan
+                def settle(done: StreamFanout) -> None:
+                    if done.error is None or done.orphaned:
+                        usage = done.accumulator.usage or partial_usage(
+                            prompt_tokens(body), "".join(done.accumulator.parts),
+                            len(done.accumulator.logprobs) or None,
+                        )
+                        bill_aborted(request, "miss", usage, done.accumulator.meta.get("model"))
+
+                fanout.add_done_callback(settle)
+
+            try:
+                if claim is not None:  # shed with a 429 before any bytes are sent
+                    await claim.wait()
+            except asyncio.CancelledError:
+                if claim.pays:
+                    bill_on_finish()
+                raise
+            pays = first if claim is None else claim.pays
+            return stream_reply(
+                fanout.subscribe(), "miss" if pays else "coalesced", request=request,
+                on_abort=bill_on_finish if pays else None,
+            )
+
         if coalesce_streams:
-            fanout = stream_inflight.get(key)
-            if fanout is not None:
-                return stream_reply(fanout.subscribe(), "coalesced", request=request)
+            shared = stream_inflight.get(key)
+            if shared is not None and joinable(shared[1]):
+                return await fanout_reply(shared[0], join(shared[1], request), False)
             pending = inflight.get(key)
             if pending is not None and joinable(pending[1]):
                 call, claim = pending[0], join(pending[1], request)
@@ -605,15 +637,27 @@ def create_app(
                 )
 
         check_budget(request)
-        release = await open_slot(request)
+        claim = enqueue(request)
+        ticket = None if claim is None else claim.ticket
         start = time.perf_counter()
 
+        async def upstream():
+            nonlocal start
+            if ticket is not None:
+                await ticket.granted()
+            start = time.perf_counter()
+            async for chunk in backend.stream(body):
+                yield chunk
+
         def finish(done: StreamFanout) -> None:
-            if stream_inflight.get(key) is done:
+            if key in stream_inflight and stream_inflight[key][0] is done:
                 del stream_inflight[key]
+            if ticket is not None and ticket.state != "started":
+                return  # every client was shed while the call was queued
             metrics.backend_calls += 1
             metrics.backend_seconds += time.perf_counter() - start
-            release()
+            if ticket is not None:
+                scheduler.release(ticket.priority)
             if done.error is None and done.accumulator.complete:
                 store(key, body, done.accumulator.response(), category, owner, namespace, cc)
 
@@ -627,25 +671,12 @@ def create_app(
             metrics.orphans["finished" if run_on else "cancelled"] += 1
             return not run_on
 
-        fanout = StreamFanout(backend.stream(body), on_done=finish, on_orphan=keep_orphan)
+        # registered while still queued, so identical requests join it there
+        fanout = StreamFanout(upstream(), on_done=finish, on_orphan=keep_orphan)
         if coalesce_streams:
-            stream_inflight[key] = fanout
+            stream_inflight[key] = (fanout, ticket)
 
-        def bill_on_finish(_acc: StreamAccumulator) -> None:
-            # the shared upstream call runs on (and is cached) without this
-            # client, so it owes the full usage once the call finishes, or
-            # what was generated if the call was cancelled as an orphan
-            def settle(done: StreamFanout) -> None:
-                if done.error is None or done.orphaned:
-                    usage = done.accumulator.usage or partial_usage(
-                        prompt_tokens(body), "".join(done.accumulator.parts),
-                        len(done.accumulator.logprobs) or None,
-                    )
-                    bill_aborted(request, "miss", usage, done.accumulator.meta.get("model"))
-
-            fanout.add_done_callback(settle)
-
-        return stream_reply(fanout.subscribe(), "miss", request=request, on_abort=bill_on_finish)
+        return await fanout_reply(fanout, claim, True)
 
     @app.exception_handler(Overloaded)
     async def shed(request: Request, exc: Overloaded) -> JSONResponse:
@@ -805,9 +836,13 @@ def create_app(
         pending = inflight.get(key)
         if pending is not None and joinable(pending[1]):
             return await shared_reply(pending[0], join(pending[1], request), False, request)
-        fanout = stream_inflight.get(key)
-        if fanout is not None:
-            return reply(await fanout.result(), "coalesced", request)
+        shared = stream_inflight.get(key)
+        if shared is not None and joinable(shared[1]):
+            fanout, claim = shared[0], join(shared[1], request)
+            if claim is not None:
+                await claim.wait()
+            pays = claim is not None and claim.pays
+            return reply(await fanout.result(), "miss" if pays else "coalesced", request)
 
         check_budget(request)
         claim = enqueue(request)

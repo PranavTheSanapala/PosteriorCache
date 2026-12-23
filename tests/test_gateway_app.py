@@ -701,3 +701,55 @@ def test_joiner_is_not_shed_on_the_first_callers_deadline_and_pays_instead(joine
     assert again.headers["x-posteriorcache"] == "hit"
     both = running.json()["usage"]["total_tokens"] + again.json()["usage"]["total_tokens"]
     assert billed == both
+
+
+def _queued_stream_race(first_headers, joiners):
+    """One slot, held by another request; a stream queues behind it, then
+    ``joiners`` (stream flags) ask for the same answer before it starts."""
+    from posteriorcache.gateway.scheduler import DeadlineScheduler
+
+    backend, gate = _gated_backend()
+    ledger = SpendLedger(prices={"m": (1.0, 2.0)})
+    app = create_app(backend, scheduler=DeadlineScheduler(1), ledger=ledger)
+    url = "/v1/chat/completions"
+
+    async def scenario():
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://gw") as client:
+            requests = [("running", False, {}), ("bulk", False, BATCH), ("same", True, first_headers)]
+            requests += [("same", streams, {}) for streams in joiners]
+            calls = []
+            for text, streams, headers in requests:
+                post = client.post(url, json=body(text) | {"stream": streams}, headers=headers)
+                calls.append(asyncio.create_task(post))
+                await asyncio.sleep(0.02)
+            await asyncio.sleep(0.1)
+            gate.set()
+            return await asyncio.wait_for(asyncio.gather(*calls), 5)
+
+    replies = asyncio.run(scenario())
+    client = TestClient(app)
+    again = client.post(url, json=body("same"))
+    assert again.headers["x-posteriorcache"] == "hit"
+    billed = sum(row.billed_input_tokens + row.billed_output_tokens for row in ledger.rows.values())
+    owed = sum(r.json()["usage"]["total_tokens"] for r in (*replies[:2], again))
+    assert billed == owed  # each upstream call is paid for exactly once
+    scheduler = client.get("/stats").json()["scheduler"]
+    assert (scheduler["active"], scheduler["active_batch"]) == (0, 0)
+    return replies, backend
+
+
+def test_identical_streams_share_a_call_that_is_still_queued():
+    replies, backend = _queued_stream_race({}, [True, False, True])
+    assert [r.status_code for r in replies] == [200] * 6
+    outcomes = [r.headers["x-posteriorcache"] for r in replies[2:]]
+    assert outcomes == ["miss", "coalesced", "coalesced", "coalesced"]
+    assert backend.calls == 3
+
+
+@pytest.mark.parametrize("joiner_streams", [False, True])
+def test_queued_stream_outlives_its_shed_first_caller(joiner_streams):
+    replies, backend = _queued_stream_race({"X-PosteriorCache-Deadline-Ms": "50"}, [joiner_streams])
+    assert [r.status_code for r in replies] == [200, 200, 429, 200]
+    assert replies[3].headers["x-posteriorcache"] == "miss"
+    assert backend.calls == 3
