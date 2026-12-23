@@ -11,6 +11,7 @@ from collections.abc import AsyncIterator, Callable
 from typing import Any, Protocol
 
 from ..costmodel import CostModel
+from .reasoning import reasoning_of
 
 ChatRequest = dict[str, Any]
 ChatResponse = dict[str, Any]
@@ -50,10 +51,12 @@ def prompt_text(body: ChatRequest) -> str:
 
 def prompt_tokens(body: ChatRequest) -> int:
     """Approximate input tokens of a chat request: the conversation plus any
-    tool definitions (sent to the model as part of the prompt)."""
+    tool definitions (sent to the model as part of the prompt) and, with
+    tools, the reasoning of earlier turns (ignored by servers otherwise)."""
     n = approx_tokens(prompt_text(body))
     tools = body.get("tools")
     if tools:
+        n += sum(len(reasoning_of(m)) for m in body.get("messages", [])) // 4
         n += approx_tokens(json.dumps(tools, separators=(",", ":"), sort_keys=True))
     return n
 

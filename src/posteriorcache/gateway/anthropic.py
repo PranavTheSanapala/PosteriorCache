@@ -11,8 +11,8 @@ client is a hit for an Anthropic client asking the same thing.
 Three translations live here:
 
 * ``messages_to_chat``: request body (system, text/image blocks, tool use and
-  tool results, tools, tool_choice, stop_sequences, sampling knobs),
-* ``chat_to_message``: complete response (text and tool_use blocks,
+  tool results, thinking, tools, tool_choice, stop_sequences, sampling knobs),
+* ``chat_to_message``: complete response (thinking, text and tool_use blocks,
   stop_reason, usage),
 * ``MessageStream``: OpenAI ``chat.completion.chunk`` objects to the
   Messages SSE event sequence (message_start, content_block_*, message_delta,
@@ -20,15 +20,25 @@ Three translations live here:
 
 Known gaps: ``top_k`` has no OpenAI equivalent and is dropped, and a stop
 caused by one of ``stop_sequences`` is reported as ``end_turn`` because the
-chat API does not say which sequence fired.
+chat API does not say which sequence fired. ``thinking`` decides what the
+client is shown; it does not change how much the model reasons.
 """
 
 from __future__ import annotations
 
+import base64
+import binascii
 import json
 from typing import Any
 
+from .reasoning import ReasoningReader, history_for_upstream, reasoning_of
+
 ANTHROPIC_VERSION = "2023-06-01"
+
+# Starts the signature of every thinking block made here. With
+# ``display: omitted`` the block's text is empty and the reasoning follows
+# this prefix in base64, so a tool loop still gets it back.
+SIGNATURE_PREFIX = "posteriorcache.1."
 
 STOP_REASONS = {
     "stop": "end_turn",
@@ -105,10 +115,43 @@ def _user_messages(content: Any) -> list[dict]:
     return out
 
 
+def thinking_display(body: dict) -> str:
+    """``shown``, ``omitted`` (empty blocks, reasoning in the signature) or
+    ``hidden`` (no blocks). A request that does not mention ``thinking`` is
+    shown what the model does by default; ``disabled`` hides it."""
+    thinking = body.get("thinking")
+    if thinking is None:
+        return "shown"
+    if not isinstance(thinking, dict):
+        raise BadMessagesRequest("thinking must be an object")
+    if thinking.get("type") == "disabled":
+        return "hidden"
+    return "omitted" if thinking.get("display") == "omitted" else "shown"
+
+
+def _signature(reasoning: str, display: str) -> str:
+    hidden = reasoning if display == "omitted" else ""
+    return SIGNATURE_PREFIX + base64.b64encode(hidden.encode()).decode()
+
+
+def _thinking_text(block: dict) -> str:
+    text = block.get("thinking") or ""
+    if not isinstance(text, str):
+        raise BadMessagesRequest("thinking blocks must hold a string")
+    signature = block.get("signature")
+    if text or not isinstance(signature, str) or not signature.startswith(SIGNATURE_PREFIX):
+        return text
+    try:
+        return base64.b64decode(signature.removeprefix(SIGNATURE_PREFIX), validate=True).decode()
+    except (binascii.Error, UnicodeDecodeError):
+        raise BadMessagesRequest("thinking block has a damaged signature") from None
+
+
 def _assistant_message(content: Any) -> dict:
     if isinstance(content, str):
         return {"role": "assistant", "content": content}
     text: list[str] = []
+    reasoning: list[str] = []
     calls: list[dict] = []
     for block in content:
         kind = block.get("type")
@@ -125,11 +168,15 @@ def _assistant_message(content: Any) -> dict:
                     },
                 }
             )
-        elif kind in ("thinking", "redacted_thinking"):
-            continue  # reasoning traces are not replayed to a chat backend
+        elif kind == "thinking":
+            reasoning.append(_thinking_text(block))
+        elif kind == "redacted_thinking":
+            continue  # encrypted by another service, unreadable here
         else:
             raise BadMessagesRequest(f"unsupported assistant content block {kind!r}")
     message: dict[str, Any] = {"role": "assistant", "content": "".join(text) or None}
+    if any(reasoning):
+        message["reasoning_content"] = "".join(reasoning)
     if calls:
         message["tool_calls"] = calls
     return message
@@ -172,7 +219,7 @@ def messages_to_chat(body: dict) -> dict:
 
     chat: dict[str, Any] = {
         "model": body["model"],
-        "messages": messages,
+        "messages": history_for_upstream(messages, tools=bool(body.get("tools"))),
         "max_tokens": body["max_tokens"],
     }
     for field in ("temperature", "top_p", "stream"):
@@ -223,11 +270,15 @@ def _arguments(raw: str | None) -> Any:
         return {"_raw": raw}
 
 
-def chat_to_message(response: dict, model: str | None = None) -> dict:
+def chat_to_message(response: dict, model: str | None = None, thinking: str = "shown") -> dict:
     """Translate a chat completion into a Messages response."""
     choice = (response.get("choices") or [{}])[0]
     msg = choice.get("message") or {}
     content: list[dict] = []
+    reasoning = reasoning_of(msg)
+    if reasoning and thinking != "hidden":
+        content.append({"type": "thinking", "thinking": reasoning if thinking == "shown" else "",
+                        "signature": _signature(reasoning, thinking)})
     if msg.get("content"):
         content.append({"type": "text", "text": msg["content"]})
     for call in msg.get("tool_calls") or []:
@@ -272,8 +323,11 @@ class MessageStream:
     block and emits message_delta (stop reason, usage) and message_stop.
     message_start waits for the first chunk so it can carry its id/model."""
 
-    def __init__(self, model: str = "") -> None:
+    def __init__(self, model: str = "", thinking: str = "shown") -> None:
         self.model = model
+        self.thinking = thinking      # see thinking_display
+        self.reader = ReasoningReader()
+        self.reasoning: list[str] = []  # text of the open thinking block
         self.started = False
         self.block: int = -1          # index of the open content block
         self.block_kind: str | None = None
@@ -300,8 +354,18 @@ class MessageStream:
     def _close(self) -> list[bytes]:
         if self.block_kind is None:
             return []
+        out = []
+        if self.block_kind == "thinking":
+            signature = _signature("".join(self.reasoning), self.thinking)
+            self.reasoning = []
+            out.append(self._delta("signature_delta", signature=signature))
         self.block_kind = None
-        return [event("content_block_stop", {"type": "content_block_stop", "index": self.block})]
+        out.append(event("content_block_stop", {"type": "content_block_stop", "index": self.block}))
+        return out
+
+    def _delta(self, kind: str, **fields: str) -> bytes:
+        return event("content_block_delta", {"type": "content_block_delta", "index": self.block,
+                                             "delta": {"type": kind, **fields}})
 
     def _open(self, kind: str, block: dict) -> list[bytes]:
         out = self._close()
@@ -317,13 +381,18 @@ class MessageStream:
             self.usage = chunk["usage"]
         for choice in chunk.get("choices") or []:
             delta = choice.get("delta") or {}
+            reasoning = self.reader.read(delta)
+            if reasoning and self.thinking != "hidden":
+                if self.block_kind != "thinking":
+                    out += self._open("thinking", {"type": "thinking", "thinking": "", "signature": ""})
+                self.reasoning.append(reasoning)
+                if self.thinking == "shown":
+                    out.append(self._delta("thinking_delta", thinking=reasoning))
             text = delta.get("content")
             if text:
                 if self.block_kind != "text":
                     out += self._open("text", {"type": "text", "text": ""})
-                out.append(event("content_block_delta", {
-                    "type": "content_block_delta", "index": self.block,
-                    "delta": {"type": "text_delta", "text": text}}))
+                out.append(self._delta("text_delta", text=text))
             for call in delta.get("tool_calls") or []:
                 idx = call.get("index", 0)
                 fn = call.get("function") or {}

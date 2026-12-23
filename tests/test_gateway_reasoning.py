@@ -1,0 +1,162 @@
+"""A model's reasoning through the translated APIs, both ways."""
+
+import json
+
+import pytest
+
+pytest.importorskip("fastapi")
+from fastapi.testclient import TestClient
+
+from posteriorcache.gateway.anthropic import (
+    BadMessagesRequest,
+    MessageStream,
+    chat_to_message,
+    messages_to_chat,
+    thinking_display,
+)
+from posteriorcache.gateway.app import create_app
+from posteriorcache.gateway.backends import MockBackend, prompt_tokens
+from posteriorcache.gateway.reasoning import REASONING_FIELDS, history_for_upstream
+from posteriorcache.gateway.streaming import response_to_chunks
+
+WHY = "2 and 2 make 4"
+CALL = {"id": "c1", "type": "function", "function": {"name": "add", "arguments": '{"a":2}'}}
+BOTH = dict.fromkeys(REASONING_FIELDS, WHY)
+
+
+def reply(finish="stop", **message):
+    return {"id": "chatcmpl-1", "model": "m", "created": 1,
+            "choices": [{"index": 0, "finish_reason": finish,
+                         "message": {"role": "assistant", "content": None, **message}}],
+            "usage": {"prompt_tokens": 5, "completion_tokens": 9}}
+
+
+class Reasoner(MockBackend):
+    """Calls a tool when it has one and no result yet, and always reasons."""
+
+    def __init__(self, field="reasoning_content"):
+        super().__init__(time_scale=0)
+        self.field, self.bodies = field, []
+
+    def answer(self, body):
+        self.bodies.append(body)
+        if body.get("tools") and body["messages"][-1]["role"] != "tool":
+            return reply("tool_calls", tool_calls=[CALL], **{self.field: WHY})
+        return reply(content="It is 4.", **{self.field: WHY})
+
+    async def complete(self, body):
+        return self.answer(body)
+
+    async def stream(self, body):
+        for chunk in response_to_chunks(self.answer(body)):
+            yield chunk
+
+
+def test_history_keeps_reasoning_only_for_requests_with_tools():
+    old = [{"role": "user", "content": "hi"}, {"role": "assistant", "content": "4", "reasoning": WHY}]
+    kept, dropped = history_for_upstream(old, tools=True), history_for_upstream(old, tools=False)
+    assert kept[1] == {"role": "assistant", "content": "4", **BOTH}
+    assert dropped[1] == {"role": "assistant", "content": "4"}
+    assert old[1]["reasoning"] == WHY and kept[0] is old[0]
+
+
+def test_earlier_reasoning_counts_as_input_once():
+    body = {"messages": [{"role": "assistant", "content": "4"}], "tools": [{"type": "function"}]}
+    long = {**body, "messages": [{**body["messages"][0], **dict.fromkeys(REASONING_FIELDS, "r" * 400)}]}
+    assert prompt_tokens(long) - prompt_tokens(body) == 100
+
+
+# --- /v1/messages -----------------------------------------------------------
+
+
+def message_events(chat, **kwargs):
+    stream = MessageStream(**kwargs)
+    raw = [e for c in response_to_chunks(chat) for e in stream.feed(c)] + stream.finish()
+    return [json.loads(e.decode().split("data: ", 1)[1]) for e in raw]
+
+
+def assemble(events):
+    """The content blocks an SDK would put together from the events."""
+    blocks = []
+    for e in events:
+        if e["type"] == "content_block_start":
+            assert e["index"] == len(blocks)
+            blocks.append(dict(e["content_block"]))
+        elif e["type"] == "content_block_delta":
+            assert e["index"] == len(blocks) - 1
+            for k, v in e["delta"].items():
+                if k != "type":
+                    blocks[-1][k] = blocks[-1][k] + v
+    return blocks
+
+
+@pytest.mark.parametrize("fields", [{"reasoning_content": WHY}, {"reasoning": WHY}, BOTH])
+@pytest.mark.parametrize("display", ["shown", "omitted", "hidden"])
+def test_stream_and_plain_answers_have_the_same_thinking(fields, display):
+    chat = reply(content="It is 4.", **fields)
+    plain = chat_to_message(chat, thinking=display)["content"]
+    assert assemble(message_events(chat, thinking=display)) == plain
+    assert plain[-1] == {"type": "text", "text": "It is 4."}
+    if display == "hidden":
+        assert len(plain) == 1
+    else:
+        assert plain[0]["type"] == "thinking" and plain[0]["signature"]
+        assert plain[0]["thinking"] == (WHY if display == "shown" else "")
+
+
+@pytest.mark.parametrize("display", ["shown", "omitted"])
+def test_thinking_blocks_go_back_with_a_tool_result(display):
+    blocks = chat_to_message(reply("tool_calls", tool_calls=[CALL], reasoning=WHY), thinking=display)["content"]
+    body = {"model": "m", "max_tokens": 9, "tools": [{"name": "add"}], "messages": [
+        {"role": "user", "content": "2+2?"},
+        {"role": "assistant", "content": blocks},
+        {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "c1", "content": "4"}]}]}
+    assert messages_to_chat(body)["messages"][1] == {
+        "role": "assistant", "content": None, "tool_calls": [CALL], **BOTH}
+
+
+def test_blocks_from_elsewhere_and_damaged_ones():
+    def turn(block):
+        return messages_to_chat({"model": "m", "max_tokens": 9, "tools": [{"name": "add"}], "messages": [
+            {"role": "assistant", "content": [block, {"type": "text", "text": "4"}]}]})["messages"][0]
+
+    plain = {"role": "assistant", "content": "4"}
+    assert turn({"type": "redacted_thinking", "data": "x"}) == plain
+    assert turn({"type": "thinking", "thinking": "", "signature": "EqQB"}) == plain
+    with pytest.raises(BadMessagesRequest, match="signature"):
+        turn({"type": "thinking", "thinking": "", "signature": "posteriorcache.1.%%"})
+
+
+def test_thinking_setting_decides_what_is_shown():
+    assert thinking_display({}) == "shown"
+    assert thinking_display({"thinking": {"type": "enabled", "budget_tokens": 1024}}) == "shown"
+    assert thinking_display({"thinking": {"type": "adaptive", "display": "omitted"}}) == "omitted"
+    assert thinking_display({"thinking": {"type": "disabled"}}) == "hidden"
+    client = TestClient(create_app(Reasoner()))
+    body = {"model": "m", "max_tokens": 9, "temperature": 0, "messages": [{"role": "user", "content": "2+2?"}]}
+    shown = client.post("/v1/messages", json=body)
+    hidden = client.post("/v1/messages", json={**body, "thinking": {"type": "disabled"}})
+    # one cached answer, shown two ways
+    assert hidden.headers["x-posteriorcache"] == "hit"
+    assert [b["type"] for b in shown.json()["content"]] == ["thinking", "text"]
+    assert [b["type"] for b in hidden.json()["content"]] == ["text"]
+    assert client.post("/v1/messages", json={**body, "thinking": "yes"}).status_code == 400
+
+
+def test_anthropic_sdk_runs_a_tool_loop_with_thinking():
+    anthropic = pytest.importorskip("anthropic")
+    backend = Reasoner("reasoning")
+    sdk = anthropic.Anthropic(api_key="x", base_url="http://testserver",
+                              http_client=TestClient(create_app(backend)))
+    ask = {"model": "m", "max_tokens": 2048, "thinking": {"type": "enabled", "budget_tokens": 1024},
+           "tools": [{"name": "add", "input_schema": {"type": "object"}}]}
+    turns = [{"role": "user", "content": "2+2?"}]
+    with sdk.messages.stream(messages=turns, **ask) as stream:
+        thought = "".join(e.thinking for e in stream if e.type == "thinking")
+        first = stream.get_final_message()
+    assert thought == WHY and [b.type for b in first.content] == ["thinking", "tool_use"]
+    turns += [{"role": "assistant", "content": first.content},
+              {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "c1", "content": "4"}]}]
+    last = sdk.messages.create(messages=turns, **ask)
+    assert [b.type for b in last.content] == ["thinking", "text"]
+    assert backend.bodies[-1]["messages"][1]["reasoning"] == WHY

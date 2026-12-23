@@ -73,6 +73,7 @@ from .anthropic import (
     error_body,
     event,
     messages_to_chat,
+    thinking_display,
 )
 from .backends import Backend, ChatResponse, list_models, prompt_tokens
 from .batches import BatchError, BatchStore
@@ -966,8 +967,8 @@ def create_app(
                 if chunk is not None:
                     yield chunk
 
-    async def message_events(body_iterator, model: str) -> AsyncIterator[bytes]:
-        stream = MessageStream(model)
+    async def message_events(body_iterator, model: str, thinking: str) -> AsyncIterator[bytes]:
+        stream = MessageStream(model, thinking)
         async for chunk in sse_chunks(body_iterator):
             for item in stream.feed(chunk):
                 yield item
@@ -989,6 +990,7 @@ def create_app(
         try:
             body = await request.json()
             chat_body = messages_to_chat(body)
+            thinking = thinking_display(body)
         except (ValueError, BadMessagesRequest) as exc:
             return JSONResponse(error_body(400, str(exc)), status_code=400)
         model = body["model"]
@@ -996,7 +998,7 @@ def create_app(
         headers = passthrough_headers(response) | {"anthropic-version": ANTHROPIC_VERSION}
         if isinstance(response, StreamingResponse):
             return UpstreamStreamingResponse(
-                message_events(response.body_iterator, model),
+                message_events(response.body_iterator, model, thinking),
                 refused=message_refused,
                 broken=lambda exc: event("error", chat_error_to_message(
                     describe_failure(exc).status, {"error": upstream_broke(exc)}
@@ -1007,7 +1009,7 @@ def create_app(
         if response.status_code >= 400:
             out = chat_error_to_message(response.status_code, data)
         else:
-            out = chat_to_message(data, model)
+            out = chat_to_message(data, model, thinking)
         return JSONResponse(out, status_code=response.status_code, headers=headers)
 
     async def response_events(body_iterator, stream: ResponseStream, keep) -> AsyncIterator[bytes]:
