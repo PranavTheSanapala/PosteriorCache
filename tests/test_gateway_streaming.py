@@ -255,6 +255,120 @@ def test_fragmented_tool_call_arguments_are_joined():
     assert acc.message()["tool_calls"] == TOOL_CALLS
 
 
+def _rebuild(chunks):
+    acc = StreamAccumulator()
+    for chunk in chunks:
+        acc.add(chunk)
+    return acc
+
+
+def _delta(delta, finish=None, **choice):
+    return {"id": "c", "created": 1, "model": "m", "system_fingerprint": "fp",
+            "choices": [{"index": 0, "delta": delta, "finish_reason": finish, **choice}]}
+
+
+REASONED = {
+    "id": "c", "object": "chat.completion", "created": 1, "model": "m", "system_fingerprint": "fp",
+    "choices": [{
+        "index": 0,
+        "message": {"role": "assistant", "content": "It is 4.", "reasoning_content": "2 and 2 make 4"},
+        "finish_reason": "stop",
+        "stop_reason": 128009,
+    }],
+}
+
+
+def test_reasoning_and_server_fields_survive_a_stream():
+    acc = _rebuild([
+        _delta({"role": "assistant", "content": "", "reasoning_content": None}, stop_reason=None),
+        {**_delta({"reasoning_content": "2 and 2 "}), "obfuscation": "x7f"},
+        _delta({"reasoning_content": "make 4"}),
+        _delta({"content": "It is "}),
+        _delta({"content": "4."}, "stop", stop_reason=128009),
+    ])
+    assert acc.response() == REASONED
+
+
+def test_replay_keeps_reasoning_ahead_of_the_answer():
+    chunks = list(response_to_chunks(REASONED))
+    assert _rebuild(chunks).response() == REASONED
+    order = [k for c in chunks for k, v in c["choices"][0]["delta"].items() if k != "role" and v]
+    assert order == sorted(order, reverse=True) and len(set(order)) == 2
+    assert all(c["system_fingerprint"] == "fp" for c in chunks)
+
+
+def test_structured_server_fields_round_trip():
+    note = {"type": "url_citation", "url_citation": {"url": "https://a.example", "title": "A"}}
+    response = {
+        **RESPONSE,
+        "citations": ["https://a.example"],
+        "choices": [{
+            "index": 0, "finish_reason": "stop",
+            "message": {"role": "assistant", "content": "see A", "annotations": [note]},
+        }],
+    }
+    chunks = list(response_to_chunks(response))
+    assert _rebuild(chunks).response() == response
+    assert sum("citations" in c for c in chunks) == 1  # not repeated on every chunk
+
+
+def test_extra_fields_of_tool_calls_are_kept():
+    """Gemini refuses the next turn if a call lost its thought signature."""
+    signed = {**TOOL_CALLS[0], "extra_content": {"google": {"thought_signature": "s1g"}}}
+    acc = _rebuild([
+        _delta({"tool_calls": [{"index": 0, **signed}]}),
+        _delta({}, "tool_calls"),
+    ])
+    assert acc.message()["tool_calls"] == [signed]
+    assert _rebuild(response_to_chunks(acc.response())).message()["tool_calls"] == [signed]
+
+
+def test_legacy_function_call_fragments_are_joined():
+    acc = _rebuild([
+        _delta({"function_call": {"name": "weather", "arguments": ""}}),
+        _delta({"function_call": {"arguments": '{"city"'}}),
+        _delta({"function_call": {"arguments": ':"SF"}'}}, "function_call"),
+    ])
+    assert acc.message()["function_call"] == {"name": "weather", "arguments": '{"city":"SF"}'}
+
+
+def test_logprobs_of_a_reply_without_text_are_replayed():
+    response = tool_response()
+    response["choices"][0]["logprobs"] = {"content": [{"token": "{", "logprob": -0.1}]}
+    assert _rebuild(response_to_chunks(response)).response() == response
+
+
+@pytest.mark.parametrize("first", [True, False])
+def test_cached_reasoning_reaches_streaming_and_plain_clients(first):
+    from fastapi.testclient import TestClient
+
+    from posteriorcache.gateway.app import create_app
+    from posteriorcache.gateway.backends import MockBackend
+
+    class Reasoner(MockBackend):
+        async def complete(self, body):
+            self.calls += 1
+            return REASONED
+
+        async def stream(self, body):
+            self.calls += 1
+            for text in ("2 and 2 ", "make 4"):
+                yield _delta({"reasoning_content": text})
+            yield _delta({"content": "It is 4."}, "stop", stop_reason=128009)
+
+    backend = Reasoner(time_scale=0)
+    client = TestClient(create_app(backend))
+    body = {"model": "m", "temperature": 0, "messages": [{"role": "user", "content": "2+2?"}]}
+    client.post("/v1/chat/completions", json={**body, "stream": first})
+    reply = client.post("/v1/chat/completions", json={**body, "stream": not first})
+    assert reply.headers["x-posteriorcache"] == "hit" and backend.calls == 1
+    if first:
+        message = reply.json()["choices"][0]["message"]
+    else:
+        message = _rebuild(filter(None, map(parse_sse_line, reply.text.splitlines()))).message()
+    assert message == REASONED["choices"][0]["message"]
+
+
 def test_streamed_tool_call_is_cached_with_its_calls():
     from fastapi.testclient import TestClient
 

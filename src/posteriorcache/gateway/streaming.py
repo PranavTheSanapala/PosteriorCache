@@ -50,12 +50,57 @@ def split_text(text: str) -> list[str]:
     return pieces
 
 
+# Parts of a chat completion this module handles by name. Servers add their own
+# (``reasoning_content``, ``system_fingerprint``, Gemini's thought signatures);
+# those are carried through as they are, in both directions.
+_RESPONSE_FIELDS = frozenset({"id", "object", "created", "model", "choices", "usage"})
+_CHOICE_FIELDS = frozenset({"index", "message", "delta", "finish_reason", "logprobs"})
+_MESSAGE_FIELDS = frozenset({"role", "content", "refusal", "tool_calls"})
+# Padding that means nothing outside the chunk it came in.
+_CHUNK_ONLY = frozenset({"obfuscation"})
+# Values that name something: a repeat replaces the old one, never extends it.
+_NAMES = frozenset({"id", "name", "type", "role", "index", "format", "signature"})
+
+
+def _extras(obj: dict, known: frozenset[str]) -> dict[str, Any]:
+    """The fields of ``obj`` that have a value and no code of their own here."""
+    return {k: v for k, v in obj.items() if k not in known and k not in _CHUNK_ONLY and v is not None}
+
+
+def _merge(into: dict[str, Any], delta: dict[str, Any]) -> None:
+    """Fold a streamed fragment into what came before it: text and lists
+    continue, objects merge field by field, anything else is replaced."""
+    for k, new in delta.items():
+        if new is None:
+            continue
+        old = into.get(k)
+        if isinstance(new, dict):
+            if not isinstance(old, dict):
+                old = into[k] = {}
+            _merge(old, new)
+        elif isinstance(new, list):
+            into[k] = [*old, *new] if isinstance(old, list) else list(new)
+        elif isinstance(new, str) and isinstance(old, str) and k not in _NAMES:
+            into[k] = old + new
+        else:
+            into[k] = new
+
+
+def is_reasoning(field: str) -> bool:
+    """``reasoning_content`` (DeepSeek, SGLang) or ``reasoning`` (vLLM)."""
+    return field.startswith("reasoning")
+
+
 def _chunk(response: ChatResponse, delta: dict, finish: str | None = None) -> Chunk:
+    labels = {
+        k: v for k, v in _extras(response, _RESPONSE_FIELDS).items() if not isinstance(v, (dict, list))
+    }
     return {
         "id": response.get("id", "chatcmpl"),
         "object": "chat.completion.chunk",
         "created": response.get("created", 0),
         "model": response.get("model", ""),
+        **labels,
         "choices": [{"index": 0, "delta": delta, "finish_reason": finish}],
     }
 
@@ -68,10 +113,18 @@ def response_to_chunks(response: ChatResponse) -> Iterator[Chunk]:
     Token logprobs, when the response has them, are spread over the content
     chunks in order (``choices[0].logprobs.content`` on each chunk, as OpenAI
     streams them), so a consumer can judge confidence before the end. Tool
-    calls follow the text, one chunk each with the whole call."""
+    calls follow the text, one chunk each with the whole call.
+
+    Fields only some servers send are replayed too: reasoning before the
+    answer, as it was generated, and the rest where a client that reads the
+    stream to its end finds them."""
     choice = (response.get("choices") or [{}])[0]
     message = choice.get("message", {})
     yield _chunk(response, {"role": message.get("role", "assistant"), "content": ""})
+    extras = _extras(message, _MESSAGE_FIELDS)
+    for name in [k for k, v in extras.items() if is_reasoning(k) and isinstance(v, str)]:
+        for piece in split_text(extras.pop(name)):
+            yield _chunk(response, {name: piece})
     pieces = split_text(message.get("content") or "")
     tokens = list((choice.get("logprobs") or {}).get("content") or [])
     for i, piece in enumerate(pieces):
@@ -84,13 +137,22 @@ def response_to_chunks(response: ChatResponse) -> Iterator[Chunk]:
         yield _chunk(response, {"tool_calls": [{"index": i, **call}]})
     if message.get("refusal"):
         yield _chunk(response, {"refusal": message["refusal"]})
-    yield _chunk(response, {}, choice.get("finish_reason") or "stop")
+    if extras:
+        yield _chunk(response, extras)
+    last = _chunk(response, {}, choice.get("finish_reason") or "stop")
+    last["choices"][0].update(_extras(choice, _CHOICE_FIELDS))
+    if tokens and not pieces:  # no text to spread them over
+        last["choices"][0]["logprobs"] = {"content": tokens}
+    for k, v in _extras(response, _RESPONSE_FIELDS).items():
+        last.setdefault(k, v)
+    yield last
     if "usage" in response:
         yield {**_chunk(response, {}), "choices": [], "usage": response["usage"]}
 
 
 class StreamAccumulator:
-    """Folds streamed chunks back into a ``chat.completion`` response."""
+    """Folds streamed chunks back into a ``chat.completion`` response, with
+    any fields the server added to the message, the choice or the response."""
 
     def __init__(self) -> None:
         self.meta: dict[str, Any] = {}
@@ -101,6 +163,9 @@ class StreamAccumulator:
         self.finish_reason: str | None = None
         self.usage: dict | None = None
         self.logprobs: list[dict] = []
+        self.extras: dict[str, Any] = {}  # of the response, as first sent
+        self.choice_extras: dict[str, Any] = {}
+        self.message_extras: dict[str, Any] = {}
         self.chunks = 0
 
     def add(self, chunk: Chunk) -> None:
@@ -108,6 +173,8 @@ class StreamAccumulator:
         for k in ("id", "created", "model"):
             if k in chunk:
                 self.meta.setdefault(k, chunk[k])
+        for k, v in _extras(chunk, _RESPONSE_FIELDS).items():
+            self.extras.setdefault(k, v)
         if chunk.get("usage"):
             self.usage = chunk["usage"]
         for choice in chunk.get("choices") or []:
@@ -119,6 +186,8 @@ class StreamAccumulator:
                 self.refusal.append(delta["refusal"])
             for piece in delta.get("tool_calls") or []:
                 self._add_tool_call(piece)
+            _merge(self.message_extras, _extras(delta, _MESSAGE_FIELDS))
+            _merge(self.choice_extras, _extras(choice, _CHOICE_FIELDS))
             self.logprobs.extend((choice.get("logprobs") or {}).get("content") or [])
             self.finish_reason = choice.get("finish_reason") or self.finish_reason
 
@@ -134,6 +203,8 @@ class StreamAccumulator:
         fn = piece.get("function") or {}
         call["function"]["name"] = fn.get("name") or call["function"]["name"]
         call["function"]["arguments"] += fn.get("arguments") or ""
+        _merge(call["function"], _extras(fn, frozenset({"name", "arguments"})))
+        _merge(call, _extras(piece, frozenset({"index", "id", "type", "function"})))
 
     def message(self) -> dict[str, Any]:
         text = "".join(self.parts)
@@ -143,6 +214,7 @@ class StreamAccumulator:
             out["tool_calls"] = [self.tool_calls[i] for i in sorted(self.tool_calls)]
         if self.refusal:
             out["refusal"] = "".join(self.refusal)
+        out.update(self.message_extras)
         return out
 
     @property
@@ -156,11 +228,13 @@ class StreamAccumulator:
             "object": "chat.completion",
             "created": self.meta.get("created", 0),
             "model": self.meta.get("model", ""),
+            **self.extras,
             "choices": [
                 {
                     "index": 0,
                     "message": self.message(),
                     "finish_reason": self.finish_reason,
+                    **self.choice_extras,
                 }
             ],
         }
