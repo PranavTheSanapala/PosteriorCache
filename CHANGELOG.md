@@ -12,6 +12,13 @@ minor versions.
   The call now runs on, its joined requests get the answer, and for chat the
   first caller is still billed.
 - Fixed: an embeddings reply with malformed `usage` left joined requests hanging.
+- Fixed: an interactive request that joined a queued batch call waited at batch
+  priority, and any joined request was refused when the first caller's deadline
+  passed. Each request now keeps its own priority and deadline, for chat and
+  embeddings. If the first caller is refused, the next one is billed.
+- Fixed: identical streamed requests each went upstream while the first was
+  still waiting for a slot. They now share that call.
+- New metric: `posteriorcache_batch_promoted_total`.
 - CI runs `ruff check` with a pinned version; `pip install -e ".[dev]"` installs it.
 
 ## 1.0.0rc1 (2026-12-22)

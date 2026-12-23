@@ -109,5 +109,5 @@ See [docs/research-notes.md](docs/research-notes.md) for the ideas behind these.
 - [x] 1.0.0rc1: changelog, `--version` and version metrics, and a CI job that installs the built wheel in clean environments and drives every command ([changelog](CHANGELOG.md))
 - [x] Run lint in CI (ruff bug-finding rules) and fix what it finds
 - [x] Requests that joined another caller's upstream call no longer hang if that caller is cancelled, for chat and embeddings
-- [ ] Interactive requests that join a queued batch-class call should not wait at batch priority or inherit its 429
+- [x] Requests that join a queued call keep their own priority and deadline, and identical streams share a call that is still queued: chat over a batch job goes from 36% to 100% in SLO ([results](docs/results/queued-joins.md))
 - [ ] v1.0.0: tag and GitHub release once the release candidate has settled
