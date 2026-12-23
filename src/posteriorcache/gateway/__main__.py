@@ -24,6 +24,13 @@ from .tenants import TenantLimiter
 from .verified import JUDGES, VerifiedThreshold, make_judge
 
 
+def positive_seconds(raw: str) -> float:
+    value = float(raw)
+    if not 0 < value < float("inf"):
+        raise argparse.ArgumentTypeError("must be a positive number of seconds")
+    return value
+
+
 def load_config(path: str) -> dict:
     """Read gateway settings from a TOML file; keys match the CLI flags
     with dashes as underscores (``admission_threshold = 0.3``)."""
@@ -53,6 +60,14 @@ def build_parser() -> argparse.ArgumentParser:
         default=os.environ.get("POSTERIORCACHE_UPSTREAM", "mock"),
         help="OpenAI-compatible base URL (e.g. http://localhost:8000/v1), or 'mock'; "
         "a comma-separated list puts the replica router in front of several servers",
+    )
+    p.add_argument(
+        "--upstream-timeout",
+        type=positive_seconds,
+        default=120.0,
+        metavar="SECONDS",
+        help="give up on an upstream that is silent this long: the whole wait for a plain "
+        "reply, the gap between chunks for a streamed one (default: 120)",
     )
     p.add_argument(
         "--route",
@@ -491,7 +506,7 @@ def build_app(args: argparse.Namespace):
     else:
         key = os.environ.get("POSTERIORCACHE_API_KEY")
         urls = [u.strip() for u in args.upstream.split(",") if u.strip()]
-        backends = [OpenAICompatibleBackend(u, key) for u in urls]
+        backends = [OpenAICompatibleBackend(u, key, args.upstream_timeout) for u in urls]
     backend = (
         backends[0]
         if len(backends) == 1
@@ -524,7 +539,9 @@ def build_app(args: argparse.Namespace):
             )
         else:
             small = OpenAICompatibleBackend(
-                args.cascade_small, os.environ.get("POSTERIORCACHE_SMALL_API_KEY")
+                args.cascade_small,
+                os.environ.get("POSTERIORCACHE_SMALL_API_KEY"),
+                args.upstream_timeout,
             )
         backend = CascadeBackend(
             small,

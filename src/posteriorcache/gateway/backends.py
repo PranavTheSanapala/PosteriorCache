@@ -230,14 +230,31 @@ class MockBackend:
 
 
 class OpenAICompatibleBackend:
-    """Forwards to any OpenAI-compatible server (vLLM, SGLang, OpenAI, ...)."""
+    """Forwards to any OpenAI-compatible server (vLLM, SGLang, OpenAI, ...).
+
+    ``timeout`` is the longest silence to accept, in seconds: the whole wait
+    for a plain reply, the gap between chunks for a streamed one. Connecting
+    gets at most ``CONNECT_TIMEOUT``, so a dead host fails over quickly.
+
+    The client opens as many connections as there are calls. httpx would stop
+    at 100 and queue the rest where neither the scheduler nor the metrics see
+    them; ``--max-concurrency`` is the place to set a limit.
+    """
+
+    CONNECT_TIMEOUT = 10.0
+    IDLE_CONNECTIONS = 100  # kept open for reuse between bursts
 
     def __init__(self, base_url: str, api_key: str | None = None, timeout: float = 120.0):
         import httpx
 
         headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
         self.client = httpx.AsyncClient(
-            base_url=base_url.rstrip("/"), headers=headers, timeout=timeout
+            base_url=base_url.rstrip("/"),
+            headers=headers,
+            timeout=httpx.Timeout(timeout, connect=min(timeout, self.CONNECT_TIMEOUT)),
+            limits=httpx.Limits(
+                max_connections=None, max_keepalive_connections=self.IDLE_CONNECTIONS
+            ),
         )
 
     async def complete(self, body: ChatRequest) -> ChatResponse:
