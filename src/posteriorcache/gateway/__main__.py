@@ -14,6 +14,7 @@ from .drain import serve
 from .embeddings import EmbeddingCache, EmbeddingService
 from .hedging import HedgePolicy
 from .ledger import SpendLedger
+from .reasoning import DIALECTS
 from .response_cache import ResponseCache
 from .responses import ResponseStore
 from .router import POLICIES, ReplicaRouter
@@ -68,6 +69,15 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="SECONDS",
         help="give up on an upstream that is silent this long: the whole wait for a plain "
         "reply, the gap between chunks for a streamed one (default: 120)",
+    )
+    p.add_argument(
+        "--reasoning-control",
+        choices=DIALECTS,
+        default="off",
+        help="how the upstream is told how much to reason, so that `thinking` and "
+        "`output_config.effort` on /v1/messages take effect: openai (reasoning_effort), vllm "
+        "(also a thinking token budget) or deepseek; off sends neither, for servers that "
+        "refuse fields they do not know (default)",
     )
     p.add_argument(
         "--route",
@@ -638,6 +648,7 @@ def build_app(args: argparse.Namespace):
         snapshot=snapshot,
         honest_usage=not args.raw_usage,
         orphan_policy=args.orphan_policy,
+        reasoning_control=args.reasoning_control,
         orphan_min_reuse=args.orphan_min_reuse,
         responses=ResponseStore(args.response_store_size, args.response_store_days * 86_400),
         ledger=ledger,

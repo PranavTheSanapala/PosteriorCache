@@ -92,6 +92,7 @@ from .errors import (
 from .ledger import SpendCapExceeded, SpendLedger
 from .ledger_journal import LedgerJournal
 from .lint import lint_request
+from .reasoning import DIALECTS
 from .response_cache import ResponseCache, is_cacheable, request_key
 from .responses import (
     BadResponsesRequest,
@@ -267,6 +268,7 @@ def create_app(
     orphan_policy: str = "finish",
     orphan_min_reuse: float = 0.5,
     responses: ResponseStore | None = None,
+    reasoning_control: str = "off",
 ) -> FastAPI:
     """Build the gateway. ``dollars_per_mtok`` prices backend tokens so the
     gateway can report the dollars its caches saved. ``scheduler`` bounds
@@ -324,7 +326,13 @@ def create_app(
 
     ``responses`` keeps finished ``/v1/responses`` answers so a later request
     can continue one with ``previous_response_id`` (:mod:`.responses`); pass a
-    :class:`~.responses.ResponseStore` to size it."""
+    :class:`~.responses.ResponseStore` to size it.
+
+    ``reasoning_control`` names the words the model servers understand for how
+    much to reason (:data:`.reasoning.DIALECTS`), so ``/v1/messages`` clients'
+    ``thinking`` and effort reach them; ``"off"`` drops those settings."""
+    if reasoning_control not in DIALECTS:
+        raise ValueError(f"reasoning_control must be one of {', '.join(DIALECTS)}")
     if orphan_policy not in ("finish", "cancel", "posterior"):
         raise ValueError("orphan_policy must be 'finish', 'cancel' or 'posterior'")
     if cache_scope not in ("shared", "tenant"):
@@ -989,7 +997,7 @@ def create_app(
         metrics.by_api["anthropic"] += 1
         try:
             body = await request.json()
-            chat_body = messages_to_chat(body)
+            chat_body = messages_to_chat(body, reasoning_control)
             thinking = thinking_display(body)
         except (ValueError, BadMessagesRequest) as exc:
             return JSONResponse(error_body(400, str(exc)), status_code=400)
@@ -1053,7 +1061,7 @@ def create_app(
                         "previous_response_id", "previous_response_not_found",
                     )
                 history = found.conversation
-            chat_body, conversation = responses_to_chat(body, history)
+            chat_body, conversation = responses_to_chat(body, history, reasoning_control)
         except BadResponsesRequest as exc:
             return JSONResponse(responses_error(str(exc), exc.param, exc.code), status_code=400)
         except ValueError as exc:
@@ -1109,7 +1117,7 @@ def create_app(
             if not isinstance(body, dict):
                 raise BadMessagesRequest("body must be a JSON object")
             # max_tokens is optional here; it still shapes the cache key.
-            chat_body = messages_to_chat({"max_tokens": 1, **body})
+            chat_body = messages_to_chat({"max_tokens": 1, **body}, reasoning_control)
         except (ValueError, BadMessagesRequest) as exc:
             return JSONResponse(error_body(400, str(exc)), status_code=400)
         inner = as_chat_request(request, chat_body)

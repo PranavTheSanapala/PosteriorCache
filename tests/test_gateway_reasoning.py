@@ -219,6 +219,43 @@ def test_unknown_dialect():
         reasoning_controls("sglang")
 
 
+def test_reasoning_setting_reaches_the_server_and_the_cache_key():
+    backend = Reasoner()
+    client = TestClient(create_app(backend, reasoning_control="vllm"))
+    body = {"model": "m", "max_tokens": 4096, "temperature": 0, "messages": [{"role": "user", "content": "2+2?"}]}
+    off = {**body, "thinking": {"type": "disabled"}}
+
+    def preview(ask):
+        reply = client.post("/v1/messages/count_tokens", json=ask)
+        return reply.headers["x-posteriorcache-preview"]
+
+    assert client.post("/v1/messages", json=body).headers["x-posteriorcache"] == "miss"
+    # an answer reasoned about at length is not the answer to a request for none
+    assert preview(body) == "hit" and preview(off) == "miss"
+    assert client.post("/v1/messages", json=off).headers["x-posteriorcache"] == "miss"
+    assert [b.get("reasoning_effort") for b in backend.bodies] == [None, "none"]
+    assert preview(off) == "hit"
+    # how the reasoning is displayed is not the server's business
+    shown = {**body, "thinking": {"type": "adaptive", "display": "omitted"}}
+    assert client.post("/v1/messages", json=shown).headers["x-posteriorcache"] == "hit"
+
+
+def test_cli_reasoning_control(tmp_path):
+    from posteriorcache.gateway.__main__ import build_app, parse_args
+
+    config = tmp_path / "gateway.toml"
+    config.write_text('reasoning_control = "deepseek"\n')
+    assert parse_args(["--config", str(config)]).reasoning_control == "deepseek"
+    ask = {"model": "m", "max_tokens": 2048, "temperature": 0, "messages": [{"role": "user", "content": "hi"}]}
+    low = {**ask, "output_config": {"effort": "low"}}
+    for flags, second in (([], "hit"), (["--reasoning-control", "openai"], "miss")):
+        client = TestClient(build_app(parse_args(["--mock-time-scale", "0", *flags])))
+        assert client.post("/v1/messages", json=ask).headers["x-posteriorcache"] == "miss"
+        assert client.post("/v1/messages", json=low).headers["x-posteriorcache"] == second
+    with pytest.raises(ValueError, match="reasoning_control"):
+        create_app(Reasoner(), reasoning_control="sglang")
+
+
 # --- /v1/responses ----------------------------------------------------------
 
 
@@ -295,3 +332,14 @@ def test_stored_reasoning_is_not_sent_without_tools():
     first = client.post("/v1/responses", json={"model": "m", "input": "2+2?"}).json()
     client.post("/v1/responses", json={"model": "m", "input": "sure?", "previous_response_id": first["id"]})
     assert backend.bodies[-1]["messages"][1] == {"role": "assistant", "content": "It is 4."}
+
+
+@pytest.mark.parametrize(("dialect", "none"), [("off", NONE), ("openai", NONE), ("vllm", NONE), ("deepseek", OFF)])
+def test_responses_effort_in_each_servers_words(dialect, none):
+    backend = Reasoner()
+    client = TestClient(create_app(backend, reasoning_control=dialect))
+    for effort in ("none", "low"):
+        ask = {"model": "m", "input": "hi", "reasoning": {"effort": effort}}
+        assert client.post("/v1/responses", json=ask).status_code == 200
+    sent = [{k: b[k] for k in ("reasoning_effort", "thinking") if k in b} for b in backend.bodies]
+    assert sent == [none, {"reasoning_effort": "low"}]

@@ -29,7 +29,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from typing import Any
 
-from .reasoning import ReasoningReader, history_for_upstream, reasoning_of
+from .reasoning import ReasoningReader, history_for_upstream, reasoning_controls, reasoning_of
 from .snapshot_file import Snapshot, write_snapshot
 
 INCOMPLETE_REASONS = {"length": "max_output_tokens", "content_filter": "content_filter"}
@@ -181,12 +181,17 @@ def _response_format(fmt: dict) -> dict | None:
     raise BadResponsesRequest(f"unsupported text.format {kind!r}", "text.format")
 
 
-def responses_to_chat(body: Any, history: list[dict] | None = None) -> tuple[dict, list[dict]]:
+def responses_to_chat(
+    body: Any, history: list[dict] | None = None, reasoning_control: str = "off"
+) -> tuple[dict, list[dict]]:
     """``(chat body, conversation)`` for a Responses request.
 
     ``history`` is the stored conversation of ``previous_response_id``. The
     returned conversation is history plus this turn's input, *without*
-    ``instructions``: those apply to one response only and are not inherited."""
+    ``instructions``: those apply to one response only and are not inherited.
+
+    ``reasoning.effort`` is already in the chat API's words, so it is sent
+    whatever ``reasoning_control`` says; the dialect only changes the wording."""
     if not isinstance(body, dict):
         raise BadResponsesRequest("body must be a JSON object")
     if not isinstance(body.get("model"), str):
@@ -218,7 +223,8 @@ def responses_to_chat(body: Any, history: list[dict] | None = None) -> tuple[dic
         chat["verbosity"] = text["verbosity"]
     effort = (body.get("reasoning") or {}).get("effort")
     if effort:
-        chat["reasoning_effort"] = effort
+        dialect = "openai" if reasoning_control == "off" else reasoning_control
+        chat.update(reasoning_controls(dialect, effort=effort))
     return chat, conversation
 
 
