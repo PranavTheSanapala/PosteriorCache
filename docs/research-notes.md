@@ -236,3 +236,8 @@ Ideas brief from Kalyan, Dec 14, 2026; sources above checked the same day.
 - DeepSeek ([thinking mode](https://api-docs.deepseek.com/guides/thinking_mode)): with `tools` in the request, every earlier turn's `reasoning_content` must be sent back or the API answers 400; without `tools` it is ignored.
 - vLLM ([reasoning outputs](https://docs.vllm.ai/en/latest/features/reasoning_outputs/), [chat utils](https://docs.vllm.ai/en/latest/api/vllm/renderers/chat_utils/)) renamed the field to `reasoning` and reads it on input for interleaved thinking; `reasoning_content` is deprecated there.
 - Our use: the translated APIs send reasoning back under both names exactly when the request has tools. Leaving it out otherwise costs nothing and keeps the cache key equal for clients that dropped it.
+
+## Asking for less reasoning (2026-12-23)
+- vLLM ([reasoning outputs](https://docs.vllm.ai/en/latest/features/reasoning_outputs/)) maps Messages `disabled` and `between_tools` to `reasoning_effort: none`, `budget_tokens` to `thinking_token_budget`, and lets `adaptive` pin nothing.
+- DeepSeek ([thinking mode](https://api-docs.deepseek.com/guides/thinking_mode)) has its own `thinking: {type}` switch, and `low`/`high`/`max` efforts it maps the other names onto. It documents no token budget.
+- Our use: one operator setting picks the wording, off by default because strict servers refuse unknown fields. Guessing per upstream would turn a wrong guess into a 400 for every request.

@@ -49,6 +49,11 @@ minor versions.
   nothing for reasoning or tool-call arguments.
 - New flag: `--upstream-timeout` (default 120 s, as before). Connecting now
   gives up after 10 s.
+- New flag: `--reasoning-control openai|vllm|deepseek` passes `thinking` and
+  `output_config.effort` from `/v1/messages` on to the model server in its own
+  words. The default, `off`, keeps them out of the request, as before.
+- Changed: `/v1/messages` answers 400 to an unknown `thinking.type` or effort and
+  to a `budget_tokens` under 1024. They used to be ignored.
 - New metric: `posteriorcache_batch_promoted_total`.
 - CI runs `ruff check` with a pinned version; `pip install -e ".[dev]"` installs it.
 

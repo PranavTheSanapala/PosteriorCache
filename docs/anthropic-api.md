@@ -62,8 +62,9 @@ block ahead of the text, streamed as `thinking_delta` events. The request's
 | `{"type": "disabled"}` | no `thinking` blocks |
 
 Code that reads `content[0].text` should look for the `text` block instead, or
-set `disabled`. The setting is not part of the cache key: one cached answer
-serves clients that want the reasoning and clients that do not.
+set `disabled`. Unless the setting is [sent on](#how-much-the-model-reasons), it
+is not part of the cache key: one cached answer serves clients that want the
+reasoning and clients that do not.
 
 In a tool loop, send the assistant's blocks back unchanged, as with Anthropic's
 own API. With `tools` in the request, their reasoning goes to the model server
@@ -73,6 +74,35 @@ and vLLM uses it for interleaved thinking. Without tools it is left out, so
 clients that keep the blocks and clients that drop them share cached answers.
 The `signature` proves nothing here. With `display: "omitted"` it carries the
 reasoning in base64, readable by the client, so that the loop still works.
+
+### How much the model reasons
+
+By default those settings stop at the gateway, because a server may refuse
+fields it does not know. Say which server you run with `--reasoning-control`
+(`reasoning_control` in the TOML file) and they are sent on in its words:
+
+| Messages request | `openai` | `vllm` | `deepseek` |
+| --- | --- | --- | --- |
+| `output_config.effort` | `reasoning_effort` | `reasoning_effort` | `reasoning_effort` |
+| `thinking: disabled` or `between_tools` | `reasoning_effort: "none"` | `reasoning_effort: "none"` | `thinking: disabled` |
+| `thinking: enabled` with `budget_tokens` | nothing sent | `thinking_token_budget` | `thinking: enabled` |
+| `thinking: adaptive` | nothing sent | nothing sent | `thinking: enabled` |
+
+- Turning thinking off wins over an effort in the same request.
+- What is sent is part of the cache key, so an answer the model reasoned about
+  is never served to a request that asked for none. `display` is not.
+- vLLM follows the same mapping on
+  [its own endpoint](https://docs.vllm.ai/en/latest/features/reasoning_outputs/).
+  It needs `--reasoning-parser`, and a chat template that knows
+  `enable_thinking`; other templates keep reasoning.
+- DeepSeek has [three levels](https://api-docs.deepseek.com/guides/thinking_mode)
+  and maps `medium` and `xhigh` to `high`.
+- The setting covers every upstream behind the gateway, both cascade models
+  included. `/v1/responses` uses it for the wording of `reasoning.effort`, which
+  is sent in any case. `/v1/chat/completions` bodies are never rewritten.
+
+With any setting, an unknown `thinking.type` or effort, or a `budget_tokens`
+under 1024, is a 400.
 
 ## Counting tokens, with a cost preview
 
@@ -103,9 +133,10 @@ Tenant API keys apply as on `/v1/messages`. `/stats` reports
 * `top_k` has no chat-completions equivalent and is dropped.
 * A stop caused by one of `stop_sequences` is reported as `end_turn` with
   `stop_sequence: null`: the chat API does not say which sequence fired.
-* `thinking` only changes what is shown. It does not turn the model's reasoning
-  on or off, and `budget_tokens` is not enforced. Hidden reasoning is still
-  generated and billed.
+* Without `--reasoning-control`, `thinking` only changes what is shown: hidden
+  reasoning is still generated and billed. `budget_tokens` is only enforced by
+  vLLM. Effort set on a single message is not supported.
+* `output_config.format` (structured outputs) is ignored for now.
 * `redacted_thinking` blocks, and blocks from Anthropic's API whose text was
   omitted, cannot be read here and are dropped.
 * Token counts are estimates (about 4 characters per token), not the target

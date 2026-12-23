@@ -51,6 +51,10 @@ earlier reasoning goes to the model server with it, which some servers
 is left out. There is no `summary` and no `encrypted_content`, and items that
 hold only those, such as OpenAI's own, are accepted and dropped.
 
+`reasoning.effort` is sent as `reasoning_effort`. DeepSeek turns reasoning off
+with a field of its own; `--reasoning-control deepseek` uses it for effort
+`none` ([table](anthropic-api.md#how-much-the-model-reasons)).
+
 ## Stored conversations
 
 Finished responses are kept so that `previous_response_id` can continue them and

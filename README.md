@@ -131,6 +131,10 @@ A model server's own errors reach the client with their status and message, in
 streams too ([docs/errors.md](docs/errors.md)). `--upstream-timeout` sets how
 long a silent server is given.
 
+For reasoning models, `--reasoning-control openai|vllm|deepseek` lets Anthropic
+SDK clients set how much the model reasons
+([docs](docs/anthropic-api.md#how-much-the-model-reasons)).
+
 ### Streaming
 
 `stream: true` requests are served as server-sent events. Cache hits replay as
