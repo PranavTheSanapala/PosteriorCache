@@ -18,6 +18,19 @@ minor versions.
   embeddings. If the first caller is refused, the next one is billed.
 - Fixed: identical streamed requests each went upstream while the first was
   still waiting for a slot. They now share that call.
+- Fixed: a streamed request the model server refused (prompt too long, rate
+  limit) got a 200 with an empty body. It now gets the server's status, message
+  and `Retry-After`. A stream that breaks midway ends with an error event.
+  See [docs/errors.md](docs/errors.md).
+- Fixed: error replies named the model server's internal address and hid its
+  message. A 401 or 403 meant for the gateway's own key is now a 502, and a
+  model server that does not answer in time is a 504 (was 502).
+- Fixed: malformed JSON, unreadable `messages` and a bad deadline header were
+  500s. They are now 400s.
+- Fixed: at most 100 calls could be in flight to a model server, whatever
+  `--max-concurrency` said.
+- New flag: `--upstream-timeout` (default 120 s, as before). Connecting now
+  gives up after 10 s.
 - New metric: `posteriorcache_batch_promoted_total`.
 - CI runs `ruff check` with a pinned version; `pip install -e ".[dev]"` installs it.
 

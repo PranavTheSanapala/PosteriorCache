@@ -127,6 +127,10 @@ hits skip the queue. `/stats` and `/metrics` report queue depth, wait time and
 shed counts. Under 2x overload this keeps chat turns 100% inside their SLO
 versus 4% with FIFO ([results](docs/results/gateway-scheduling.md)).
 
+A model server's own errors reach the client with their status and message, in
+streams too ([docs/errors.md](docs/errors.md)). `--upstream-timeout` sets how
+long a silent server is given.
+
 ### Streaming
 
 `stream: true` requests are served as server-sent events. Cache hits replay as

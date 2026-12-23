@@ -1,6 +1,7 @@
 # posteriorcache-gateway --config examples/gateway.toml
 [gateway]
 upstream = "http://localhost:8000/v1"   # vLLM / SGLang / any OpenAI-compatible server
+upstream_timeout = 300      # seconds of silence before giving up on the upstream
 host = "0.0.0.0"
 port = 8080
 max_entries = 20000

@@ -110,4 +110,6 @@ See [docs/research-notes.md](docs/research-notes.md) for the ideas behind these.
 - [x] Run lint in CI (ruff bug-finding rules) and fix what it finds
 - [x] Requests that joined another caller's upstream call no longer hang if that caller is cancelled, for chat and embeddings
 - [x] Requests that join a queued call keep their own priority and deadline, and identical streams share a call that is still queued: chat over a batch job goes from 36% to 100% in SLO ([results](docs/results/queued-joins.md))
+- [x] Faithful errors: the model server's status and message reach the client, in streams too, without its address; malformed requests are a 400 ([docs](docs/errors.md))
+- [x] Lift the HTTP client's hidden limit of 100 calls per model server, and add `--upstream-timeout`
 - [ ] v1.0.0: tag and GitHub release once the release candidate has settled
