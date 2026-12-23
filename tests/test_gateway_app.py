@@ -6,6 +6,7 @@ from fastapi.testclient import TestClient
 
 from posteriorcache.gateway.app import create_app
 from posteriorcache.gateway.backends import MockBackend
+from posteriorcache.gateway.ledger import SpendLedger
 from posteriorcache.gateway.response_cache import ResponseCache
 
 
@@ -584,3 +585,44 @@ def test_batch_reserve_cli_flags_and_metrics():
     assert 'posteriorcache_priority_requests_total{priority="batch"} 1' in text
     assert "posteriorcache_batch_active 0" in text
     assert "posteriorcache_batch_queue_depth 0" in text
+
+
+@pytest.mark.parametrize("waiter_streams", [False, True])
+def test_waiters_get_the_answer_when_the_first_caller_is_cancelled(waiter_streams):
+    """A timeout around the first caller must not strand the requests that
+    joined its upstream call."""
+    backend = MockBackend(time_scale=0)
+    gate = asyncio.Event()
+    original = backend.complete
+
+    async def slow_complete(b):
+        await gate.wait()
+        return await original(b)
+
+    backend.complete = slow_complete
+    ledger = SpendLedger(prices={"m": (1.0, 2.0)})
+    app = create_app(backend, ledger=ledger)
+    url = "/v1/chat/completions"
+
+    async def scenario():
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://gw") as client:
+            first = asyncio.create_task(client.post(url, json=body("same")))
+            await asyncio.sleep(0.02)
+            joined = asyncio.create_task(
+                client.post(url, json=body("same") | {"stream": waiter_streams})
+            )
+            await asyncio.sleep(0.02)
+            first.cancel()
+            await asyncio.gather(first, return_exceptions=True)
+            gate.set()
+            answer = await asyncio.wait_for(joined, 2)
+            return answer, await client.post(url, json=body("same"))
+
+    answer, later = asyncio.run(scenario())
+    assert answer.status_code == 200
+    assert answer.headers["x-posteriorcache"] == "coalesced"
+    assert later.headers["x-posteriorcache"] == "hit"
+    assert backend.calls == 1
+    spent = sum(row.billed_input_tokens + row.billed_output_tokens for row in ledger.rows.values())
+    assert spent == later.json()["usage"]["total_tokens"]  # the cancelled caller still pays, once

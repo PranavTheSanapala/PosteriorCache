@@ -235,7 +235,14 @@ class EmbeddingService:
                 missing[key] = item
         if missing:
             fetch = upstream or self._embed
-            found.update(await self._fetch(fetch, body, missing, out, use_cache))
+            loop = asyncio.get_running_loop()
+            futures = {k: loop.create_future() for k in missing}
+            if use_cache:  # before the task starts, so the next request sees them
+                self._inflight.update(futures)
+            # A task of its own: if this request is cancelled, the requests
+            # waiting on its inputs still get their vectors.
+            call = asyncio.create_task(self._fetch(fetch, body, missing, futures, out, use_cache))
+            found.update(await (asyncio.shield(call) if use_cache else call))
         for key, fut in waits.items():
             found[key] = await asyncio.shield(fut)
         model_out = body.get("model", model)
@@ -264,17 +271,17 @@ class EmbeddingService:
         fetch: EmbedFn,
         body: dict[str, Any],
         missing: dict[str, EmbedInput],
+        futures: dict[str, asyncio.Future[tuple[list[float], int]]],
         out: EmbedOutcome,
         use_cache: bool,
     ) -> dict[str, tuple[list[float], int]]:
-        loop = asyncio.get_running_loop()
-        futures = {k: loop.create_future() for k in missing}
-        if use_cache:
-            self._inflight.update(futures)
         upstream_body = {**body, "input": list(missing.values()), "encoding_format": "float"}
         try:
             resp = await fetch(upstream_body)
             vectors = _vectors(resp, len(missing))
+            usage = (resp.get("usage") or {}).get("prompt_tokens")
+            approx = [item_tokens(item) for item in missing.values()]
+            total = int(usage) if usage is not None else sum(approx)
         except Exception as exc:
             for fut in futures.values():
                 fut.set_exception(exc)
@@ -285,9 +292,6 @@ class EmbeddingService:
                 for k in missing:
                     self._inflight.pop(k, None)
         self.upstream_calls += 1
-        usage = (resp.get("usage") or {}).get("prompt_tokens")
-        approx = [item_tokens(item) for item in missing.values()]
-        total = int(usage) if usage is not None else sum(approx)
         scale = total / max(1, sum(approx))
         result = {}
         for (key, _), vector, est in zip(missing.items(), vectors, approx):

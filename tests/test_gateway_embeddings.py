@@ -277,3 +277,41 @@ def test_cli_sizes_embedding_cache():
 
     app = build_app(parse_args(["--embedding-cache-size", "7"]))
     assert app.state.embeddings.cache.capacity == 7
+
+
+def test_waiters_get_vectors_when_the_first_caller_is_cancelled():
+    backend = MockBackend(time_scale=0)
+    gate = asyncio.Event()
+
+    async def slow_embed(body):
+        await gate.wait()
+        return await backend.embed(body)
+
+    async def main():
+        svc = EmbeddingService(slow_embed)
+        first = asyncio.create_task(svc.embed({"model": "m", "input": "a"}))
+        await asyncio.sleep(0)
+        joined = asyncio.create_task(svc.embed({"model": "m", "input": "a"}))
+        await asyncio.sleep(0)
+        first.cancel()
+        await asyncio.gather(first, return_exceptions=True)
+        gate.set()
+        return await asyncio.wait_for(joined, 2)
+
+    reply, out = run(main())
+    assert out.label == "coalesced"
+    assert len(reply["data"]) == 1
+    assert backend.embed_calls == 1
+
+
+def test_malformed_usage_fails_waiters_instead_of_hanging_them():
+    async def bad_usage(body):
+        await asyncio.sleep(0.01)
+        return {"data": [{"index": 0, "embedding": [1.0]}], "usage": {"prompt_tokens": "many"}}
+
+    async def main():
+        svc = EmbeddingService(bad_usage)
+        calls = (svc.embed({"model": "m", "input": "a"}) for _ in range(2))
+        return await asyncio.wait_for(asyncio.gather(*calls, return_exceptions=True), 2)
+
+    assert [type(r) for r in run(main())] == [ValueError, ValueError]

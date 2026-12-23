@@ -334,7 +334,7 @@ def create_app(
     app.state.drain = drain
     metrics = GatewayMetrics(dollars_per_mtok)
     rate = dollars_per_mtok
-    inflight: dict[str, asyncio.Future[ChatResponse]] = {}
+    inflight: dict[str, asyncio.Task[ChatResponse]] = {}
     stream_inflight: dict[str, StreamFanout] = {}
     app.state.cache, app.state.metrics, app.state.backend = cache, metrics, backend
     app.state.semantic, app.state.scheduler = semantic, scheduler
@@ -414,6 +414,12 @@ def create_app(
         metrics.aborted_streams_billed += 1
         metrics.aborted_billed_tokens += usage.get("total_tokens", 0)
         charge(request, outcome, usage, model)
+
+    def bill_cancelled(request: Request, call: asyncio.Task[ChatResponse]) -> None:
+        """Charge a call that outlived the request that started it."""
+        if not call.cancelled() and call.exception() is None:
+            response = call.result()
+            charge(request, "miss", response.get("usage"), response.get("model"))
 
     def check_budget(request: Request) -> None:
         """Backend-bound requests need budget left; cache answers never do."""
@@ -749,18 +755,22 @@ def create_app(
             return reply(await fanout.result(), "coalesced", request)
 
         check_budget(request)
-        future: asyncio.Future[ChatResponse] = asyncio.get_running_loop().create_future()
-        inflight[key] = future
-        try:
-            response = await call_backend(body, request)
-        except Exception as exc:
-            future.set_exception(exc)
-            future.exception()  # mark retrieved so waiters own the error
-            raise
-        finally:
+
+        def finish(done: asyncio.Task[ChatResponse]) -> None:
             inflight.pop(key, None)
-        future.set_result(response)
-        store(key, body, response, category, owner, namespace, cc)
+            if not done.cancelled() and done.exception() is None:
+                store(key, body, done.result(), category, owner, namespace, cc)
+
+        # A task of its own: if this request is cancelled (a timeout around
+        # it, say), the requests that joined the call still get the answer.
+        call = asyncio.create_task(call_backend(body, request))
+        inflight[key] = call
+        call.add_done_callback(finish)
+        try:
+            response = await asyncio.shield(call)
+        except asyncio.CancelledError:
+            call.add_done_callback(lambda done: bill_cancelled(request, done))
+            raise
         return reply(response, "miss", request)
 
     def as_chat_request(request: Request, chat_body: dict) -> Request:
