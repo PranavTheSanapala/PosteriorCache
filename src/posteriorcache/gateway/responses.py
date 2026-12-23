@@ -29,6 +29,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from typing import Any
 
+from .reasoning import ReasoningReader, history_for_upstream, reasoning_of
 from .snapshot_file import Snapshot, write_snapshot
 
 INCOMPLETE_REASONS = {"length": "max_output_tokens", "content_filter": "content_filter"}
@@ -39,6 +40,8 @@ SHARED_FIELDS = (
     "service_tier", "safety_identifier", "prompt_cache_key",
 )
 RESPONSE_SNAPSHOT_VERSION = 1
+# Kinds of streamed content part, and the field that holds each one's text.
+PART_FIELDS = {"output_text": "text", "refusal": "refusal", "reasoning_text": "text"}
 UNSUPPORTED_FIELDS = ("background", "conversation", "prompt")
 
 
@@ -80,14 +83,33 @@ def _content(content: Any) -> Any:
     return parts
 
 
+def _reasoning_text(item: dict) -> str:
+    """The text of a reasoning item. One from OpenAI holds a summary or
+    encrypted content instead, which mean nothing to another model."""
+    parts = item.get("content") or []
+    if not isinstance(parts, list):
+        raise BadResponsesRequest("reasoning content must be a list of parts", "input")
+    texts = [p.get("text") for p in parts if isinstance(p, dict) and p.get("type") == "reasoning_text"]
+    return "".join(t for t in texts if isinstance(t, str))
+
+
 def items_to_messages(items: Any) -> list[dict]:
-    """Input (or output) items as chat messages. Function calls join the
-    assistant turn they belong to, as one message with ``tool_calls``."""
+    """Input (or output) items as chat messages. Function calls and reasoning
+    join the assistant turn they belong to, as one message with
+    ``tool_calls`` and ``reasoning_content``."""
     if isinstance(items, str):
         return [{"role": "user", "content": items}]
     if not isinstance(items, list):
         raise BadResponsesRequest("input must be a string or a list of items", "input")
     messages: list[dict] = []
+    reasoning = ""  # of the assistant turn that comes next
+
+    def reasoned(message: dict) -> None:
+        nonlocal reasoning
+        if reasoning:
+            message["reasoning_content"] = message.get("reasoning_content", "") + reasoning
+            reasoning = ""
+
     for item in items:
         if not isinstance(item, dict):
             raise BadResponsesRequest("input items must be objects", "input")
@@ -99,11 +121,15 @@ def items_to_messages(items: Any) -> list[dict]:
             # open-weight chat templates know "system", few know "developer"
             messages.append({"role": "system" if role == "developer" else role,
                              "content": _content(item.get("content"))})
+            if role == "assistant":
+                reasoned(messages[-1])
+            reasoning = ""  # a turn cut off while reasoning has no answer to join
         elif kind == "function_call":
             if not item.get("call_id") or not item.get("name"):
                 raise BadResponsesRequest("function_call needs call_id and name", "input")
             if not messages or messages[-1]["role"] != "assistant":
                 messages.append({"role": "assistant", "content": None})
+            reasoned(messages[-1])
             messages[-1].setdefault("tool_calls", []).append({
                 "id": item["call_id"], "type": "function",
                 "function": {"name": item["name"], "arguments": item.get("arguments") or "{}"},
@@ -115,7 +141,9 @@ def items_to_messages(items: Any) -> list[dict]:
             if not isinstance(output, str):
                 raise BadResponsesRequest("function_call_output may only hold text", "input")
             messages.append({"role": "tool", "tool_call_id": item["call_id"], "content": output})
-        elif kind != "reasoning":  # another model's reasoning has no chat equivalent
+        elif kind == "reasoning":
+            reasoning += _reasoning_text(item)
+        else:
             raise BadResponsesRequest(f"unsupported input item {kind!r}", "input")
     return messages
 
@@ -175,7 +203,7 @@ def responses_to_chat(body: Any, history: list[dict] | None = None) -> tuple[dic
             raise BadResponsesRequest("instructions must be a string", "instructions")
         messages = [{"role": "system", "content": body["instructions"]}, *conversation]
     chat = {k: body[k] for k in SHARED_FIELDS if body.get(k) is not None}
-    chat["messages"] = messages
+    chat["messages"] = history_for_upstream(messages, tools=bool(body.get("tools")))
     if body.get("max_output_tokens") is not None:
         chat["max_completion_tokens"] = body["max_output_tokens"]
     if body.get("tools"):
@@ -230,6 +258,11 @@ def _message_item(parts: list[dict], status: str) -> dict:
             "content": parts}
 
 
+def _reasoning_item(parts: list[dict], status: str) -> dict:
+    return {"id": new_id("rs"), "type": "reasoning", "status": status, "summary": [],
+            "content": parts}
+
+
 def _call_item(call: dict, status: str) -> dict:
     fn = call.get("function") or {}
     return {"id": new_id("fc"), "type": "function_call", "status": status,
@@ -280,11 +313,15 @@ def chat_to_response(chat: dict, request: dict, response_id: str, created: float
     message = choice.get("message") or {}
     out = _finish(response_object(request, response_id, created, chat.get("model")),
                   choice.get("finish_reason"), chat.get("usage"))
-    parts = []
+    reasoning, parts = reasoning_of(message), []
     if message.get("content"):
         parts.append(_text_part(message["content"]))
     if message.get("refusal"):
         parts.append({"type": "refusal", "refusal": message["refusal"]})
+    if reasoning:
+        answered = parts or message.get("tool_calls")
+        out["output"].append(_reasoning_item([{"type": "reasoning_text", "text": reasoning}],
+                                             "completed" if answered else out["status"]))
     if parts:
         out["output"].append(_message_item(parts, out["status"]))
     out["output"] += [_call_item(c, out["status"]) for c in message.get("tool_calls") or []]
@@ -303,7 +340,8 @@ class ResponseStream:
         self.response = response_object(request, response_id, created)
         self.sequence = 0
         self.started = False
-        self.text: dict | None = None         # the open message item
+        self.reader = ReasoningReader()
+        self.open: dict | None = None         # the open message or reasoning item
         self.calls: dict[int, dict] = {}      # chat tool index -> open function_call item
         self.finish_reason: str | None = None
         self.usage: dict | None = None
@@ -339,47 +377,50 @@ class ResponseStream:
                            output_index=self._where(item)["output_index"], item=item)
 
     def _write(self, kind: str, piece: str) -> list[bytes]:
-        """Append to the open message's text or refusal part, opening the
-        message and the part when needed."""
+        """Append to the open item's text, refusal or reasoning part, opening
+        the item and the part when needed."""
         out = []
-        if self.text is None:
-            self.text = _message_item([], "in_progress")
-            out.append(self._add(self.text))
-        parts, where = self.text["content"], self._where(self.text)
+        make = _reasoning_item if kind == "reasoning_text" else _message_item
+        field = PART_FIELDS[kind]
+        if self.open is not None and (self.open["type"] == "reasoning") != (kind == "reasoning_text"):
+            out += self._close_item()
+        if self.open is None:
+            self.open = make([], "in_progress")
+            out.append(self._add(self.open))
+        parts, where = self.open["content"], self._where(self.open)
         if not parts or parts[-1]["type"] != kind:
             out += self._close_part()
-            parts.append(_text_part("") if kind == "output_text" else {"type": kind, "refusal": ""})
+            parts.append(_text_part("") if kind == "output_text" else {"type": kind, field: ""})
             out.append(self._event("response.content_part.added", **where,
                                    content_index=len(parts) - 1, part=parts[-1]))
-        parts[-1]["text" if kind == "output_text" else "refusal"] += piece
+        parts[-1][field] += piece
         extra = {"logprobs": []} if kind == "output_text" else {}
         out.append(self._event(f"response.{kind}.delta", **where,
                                content_index=len(parts) - 1, delta=piece, **extra))
         return out
 
     def _close_part(self) -> list[bytes]:
-        if self.text is None or not self.text["content"]:
+        if self.open is None or not self.open["content"]:
             return []
-        part = self.text["content"][-1]
-        where = {**self._where(self.text), "content_index": len(self.text["content"]) - 1}
-        if part["type"] == "output_text":
-            done = self._event("response.output_text.done", **where, text=part["text"], logprobs=[])
-        else:
-            done = self._event("response.refusal.done", **where, refusal=part["refusal"])
+        part = self.open["content"][-1]
+        where = {**self._where(self.open), "content_index": len(self.open["content"]) - 1}
+        kind, field = part["type"], PART_FIELDS[part["type"]]
+        extra = {"logprobs": []} if kind == "output_text" else {}
+        done = self._event(f"response.{kind}.done", **where, **{field: part[field]}, **extra)
         return [done, self._event("response.content_part.done", **where, part=part)]
 
-    def _close_text(self, status: str = "completed") -> list[bytes]:
-        if self.text is None:
+    def _close_item(self, status: str = "completed") -> list[bytes]:
+        if self.open is None:
             return []
-        out = [*self._close_part(), self._done(self.text, status)]
-        self.text = None
+        out = [*self._close_part(), self._done(self.open, status)]
+        self.open = None
         return out
 
     def _tool_piece(self, piece: dict) -> list[bytes]:
         out = []
         index, fn = piece.get("index", 0), piece.get("function") or {}
         if index not in self.calls:
-            out += self._close_text()
+            out += self._close_item()
             self.calls[index] = _call_item(
                 {"id": piece.get("id"), "function": {"name": fn.get("name")}}, "in_progress")
             out.append(self._add(self.calls[index]))
@@ -397,6 +438,9 @@ class ResponseStream:
         self.usage = chunk.get("usage") or self.usage
         for choice in chunk.get("choices") or []:
             delta = choice.get("delta") or {}
+            reasoning = self.reader.read(delta)
+            if reasoning:
+                out += self._write("reasoning_text", reasoning)
             if delta.get("content"):
                 out += self._write("output_text", delta["content"])
             if delta.get("refusal"):
@@ -411,7 +455,7 @@ class ResponseStream:
             return self.fail("the upstream stream ended before its finish reason")
         _finish(self.response, self.finish_reason, self.usage)
         status = self.response["status"]
-        out = [*self._start(), *self._close_text(status)]
+        out = [*self._start(), *self._close_item(status)]
         for item in self.calls.values():
             out.append(self._event("response.function_call_arguments.done", **self._where(item),
                                    name=item["name"], arguments=item["arguments"]))

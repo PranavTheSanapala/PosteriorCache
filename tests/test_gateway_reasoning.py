@@ -17,6 +17,12 @@ from posteriorcache.gateway.anthropic import (
 from posteriorcache.gateway.app import create_app
 from posteriorcache.gateway.backends import MockBackend, prompt_tokens
 from posteriorcache.gateway.reasoning import REASONING_FIELDS, history_for_upstream
+from posteriorcache.gateway.responses import (
+    BadResponsesRequest,
+    ResponseStream,
+    chat_to_response,
+    items_to_messages,
+)
 from posteriorcache.gateway.streaming import response_to_chunks
 
 WHY = "2 and 2 make 4"
@@ -160,3 +166,81 @@ def test_anthropic_sdk_runs_a_tool_loop_with_thinking():
     last = sdk.messages.create(messages=turns, **ask)
     assert [b.type for b in last.content] == ["thinking", "text"]
     assert backend.bodies[-1]["messages"][1]["reasoning"] == WHY
+
+
+# --- /v1/responses ----------------------------------------------------------
+
+
+def without_ids(items):
+    return [{k: v for k, v in item.items() if k != "id"} for item in items]
+
+
+@pytest.mark.parametrize("chat", [
+    reply(content="It is 4.", reasoning_content=WHY),
+    reply(content="It is 4.", **BOTH),
+    reply("tool_calls", tool_calls=[CALL], reasoning=WHY),
+    reply("tool_calls", content="Adding.", tool_calls=[CALL], reasoning=WHY),
+    reply("length", reasoning=WHY),
+    reply("length", content="It", reasoning=WHY),
+])
+def test_response_stream_and_plain_answer_have_the_same_reasoning(chat):
+    request = {"model": "m", "input": "2+2?"}
+    plain = chat_to_response(chat, request, "resp_1", 0)
+    stream = ResponseStream(request, "resp_1", 0)
+    raw = [e for c in response_to_chunks(chat) for e in stream.feed(c)] + stream.finish()
+    events = [json.loads(e.decode().split("data: ", 1)[1]) for e in raw]
+    assert without_ids(events[-1]["response"]["output"]) == without_ids(plain["output"])
+    first = plain["output"][0]
+    assert first["type"] == "reasoning" and first["content"] == [{"type": "reasoning_text", "text": WHY}]
+    assert "".join(e["delta"] for e in events if e["type"] == "response.reasoning_text.delta") == WHY
+    added = [e["output_index"] for e in events if e["type"] == "response.output_item.added"]
+    done = [e["output_index"] for e in events if e["type"] == "response.output_item.done"]
+    assert added == done == list(range(len(plain["output"])))
+
+
+def test_reasoning_items_join_the_turn_they_belong_to():
+    def thought(text):
+        return {"type": "reasoning", "summary": [], "content": [{"type": "reasoning_text", "text": text}]}
+
+    call = {"type": "function_call", "call_id": "c1", "name": "add", "arguments": "{}"}
+    messages = items_to_messages([
+        thought("cut off"), {"role": "user", "content": "2+2?"},
+        thought("a"), call, {"type": "function_call_output", "call_id": "c1", "output": "4"},
+        thought("b"), {"role": "assistant", "content": "4"},
+        {"type": "reasoning", "summary": [], "encrypted_content": "xyz"}, {"role": "assistant", "content": "!"},
+    ])
+    assert [(m["role"], m.get("reasoning_content")) for m in messages] == [
+        ("user", None), ("assistant", "a"), ("tool", None), ("assistant", "b"), ("assistant", None)]
+    with pytest.raises(BadResponsesRequest, match="reasoning"):
+        items_to_messages([{"type": "reasoning", "content": "text"}])
+
+
+@pytest.mark.parametrize("stored", [True, False])
+def test_openai_sdk_runs_a_tool_loop_with_reasoning(stored):
+    openai = pytest.importorskip("openai")
+    backend = Reasoner("reasoning")
+    sdk = openai.OpenAI(api_key="x", base_url="http://testserver/v1",
+                        http_client=TestClient(create_app(backend)))
+    tools = [{"type": "function", "name": "add", "parameters": {"type": "object"}, "strict": False}]
+    with sdk.responses.stream(model="m", input="2+2?", tools=tools) as stream:
+        thought = "".join(e.delta for e in stream if e.type == "response.reasoning_text.delta")
+        first = stream.get_final_response()
+    assert thought == WHY and [i.type for i in first.output] == ["reasoning", "function_call"]
+    result = {"type": "function_call_output", "call_id": "c1", "output": "4"}
+    if stored:
+        follow = {"input": [result], "previous_response_id": first.id}
+    else:
+        follow = {"input": [{"role": "user", "content": "2+2?"},
+                            *(i.model_dump(exclude_none=True) for i in first.output), result]}
+    last = sdk.responses.create(model="m", tools=tools, **follow)
+    assert last.output_text == "It is 4." and last.output[0].content[0].text == WHY
+    assert backend.bodies[-1]["messages"][1] == {
+        "role": "assistant", "content": None, "tool_calls": [CALL], **BOTH}
+
+
+def test_stored_reasoning_is_not_sent_without_tools():
+    backend = Reasoner()
+    client = TestClient(create_app(backend))
+    first = client.post("/v1/responses", json={"model": "m", "input": "2+2?"}).json()
+    client.post("/v1/responses", json={"model": "m", "input": "sure?", "previous_response_id": first["id"]})
+    assert backend.bodies[-1]["messages"][1] == {"role": "assistant", "content": "It is 4."}
