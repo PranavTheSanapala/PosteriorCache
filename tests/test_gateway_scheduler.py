@@ -245,3 +245,90 @@ def test_batch_priority_benchmark_fills_idle_capacity_within_slo():
     assert fifo["slo"] < 0.1  # chat stuck behind the batch job
     assert reserved["slo"] > 0.97 and reserved["batch"] > 0.8 * fifo["batch"]
     assert reserved["util"] > 2 * alone["util"]
+
+
+def test_interactive_joiner_promotes_a_queued_batch_call():
+    async def main():
+        s = DeadlineScheduler(max_concurrency=2, batch_reserve=1)
+        await s.acquire(priority="batch")
+        ahead = s.enqueue(priority="batch")
+        queued = s.enqueue(priority="batch")
+        assert s.batch_queue_depth == 2
+        joined = queued.ticket.join()
+        # the reserved slot is free, so the promoted call starts at once
+        await asyncio.wait_for(asyncio.gather(joined.wait(), queued.wait(), queued.ticket.granted()), 1)
+        assert queued.ticket.priority == "interactive"
+        assert s.batch_queue_depth == 1 and ahead.ticket.state == "queued"
+        assert (s.active, s.active_batch, s.promoted) == (2, 1, 1)
+        s.release("interactive")
+        s.release("batch")
+        await asyncio.wait_for(ahead.wait(), 1)
+        s.release("batch")
+        assert (s.active, s.active_batch) == (0, 0)
+
+    run(main())
+
+
+def test_joiner_with_an_earlier_deadline_moves_the_call_forward():
+    async def main():
+        clock = FakeClock()
+        s = DeadlineScheduler(max_concurrency=1, clock=clock)
+        await s.acquire()
+        slow = s.enqueue(deadline=100)
+        other = s.enqueue(deadline=50)
+        slow.ticket.join(deadline=10)
+        slow.ticket.join(priority="batch")  # less urgent: changes nothing
+        assert s.queue_depth == 2
+        s.release()
+        assert (slow.ticket.state, other.ticket.state) == ("started", "queued")
+        s.release(slow.ticket.priority)
+        assert other.ticket.state == "started"
+        assert s.promoted == 0
+
+    run(main())
+
+
+def test_each_claim_is_shed_on_its_own_deadline():
+    async def main():
+        clock = FakeClock()
+        s = DeadlineScheduler(max_concurrency=1, clock=clock)
+        await s.acquire()
+        first = s.enqueue(deadline=5)
+        batch = first.ticket.join(priority="batch")
+        clock.now = 6
+        rival = s.enqueue(deadline=20)
+        s.release()
+        with pytest.raises(Overloaded, match="deadline"):
+            await first.wait()
+        # the batch client still wants the answer, but at batch priority
+        assert rival.ticket.state == "started"
+        assert first.ticket.state == "queued" and s.batch_queue_depth == 1
+        s.release()
+        await asyncio.wait_for(batch.wait(), 1)
+        assert first.ticket.priority == "batch"
+        s.release("batch")
+        assert (s.active, s.active_batch) == (0, 0)
+        assert s.shed == {"queue_full": 0, "deadline": 1}
+
+    run(main())
+
+
+def test_call_is_dropped_once_every_claim_is_shed():
+    async def main():
+        clock = FakeClock()
+        s = DeadlineScheduler(max_concurrency=1, clock=clock)
+        await s.acquire()
+        first = s.enqueue(deadline=5)
+        second = first.ticket.join(deadline=7)
+        clock.now = 8
+        with pytest.raises(Overloaded):
+            first.ticket.join(deadline=7.5)
+        s.release()
+        for wait in (first.wait(), second.wait(), first.ticket.granted()):
+            with pytest.raises(Overloaded):
+                await wait
+        assert first.ticket.state == "shed" and s.active == 0
+        with pytest.raises(ValueError, match="shed"):
+            first.ticket.join()
+
+    run(main())
