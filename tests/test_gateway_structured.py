@@ -8,9 +8,10 @@ pytest.importorskip("fastapi")
 
 from fastapi.testclient import TestClient
 
-from posteriorcache.gateway.anthropic import BadMessagesRequest, messages_to_chat
+from posteriorcache.gateway.anthropic import BadMessagesRequest, chat_to_message, messages_to_chat
 from posteriorcache.gateway.app import create_app
 from posteriorcache.gateway.backends import MockBackend
+from posteriorcache.gateway.streaming import response_to_chunks
 
 SCHEMA = {
     "type": "object",
@@ -118,3 +119,45 @@ def test_anthropic_sdk_parse_returns_the_model():
     sent = backend.seen[0]["response_format"]["json_schema"]["schema"]
     assert sent["required"] == ["name", "seats"]
     assert json.loads(message.content[0].text) == {"name": "Ada", "seats": 3}
+
+
+class RefusingBackend(MockBackend):
+    """Declines the way OpenAI does under a schema: no content, a ``refusal``
+    and an ordinary ``stop``."""
+
+    async def complete(self, request):
+        out = await super().complete(request)
+        out["choices"][0]["message"] |= {"content": None, "refusal": "I can't help with that."}
+        return out
+
+    async def stream(self, request):
+        for chunk in response_to_chunks(await self.complete(request)):
+            yield chunk
+
+
+@pytest.mark.parametrize("first", ["plain", "stream"])
+def test_refusals_are_not_mistaken_for_answers(first):
+    """Sent both ways, so the second request replays the cached refusal."""
+    anthropic = pytest.importorskip("anthropic")
+    app = create_app(RefusingBackend(time_scale=0))
+    sdk = anthropic.Anthropic(api_key="x", base_url="http://testserver", http_client=TestClient(app))
+    request = {"model": "m", "max_tokens": 64, "messages": [{"role": "user", "content": "x"}],
+               "output_config": {"format": FORMAT}, "extra_body": {"temperature": 0}}
+
+    def plain():
+        return sdk.messages.create(**request)
+
+    def stream():
+        with sdk.messages.stream(**request) as events:
+            return events.get_final_message()
+
+    for call in (plain, stream) if first == "plain" else (stream, plain):
+        message = call()
+        assert message.stop_reason == "refusal"
+        assert [b.text for b in message.content] == ["I can't help with that."]
+    assert app.state.cache.hits == 1
+
+
+def test_a_cut_off_refusal_keeps_its_stop_reason():
+    choice = {"message": {"content": None, "refusal": "I can"}, "finish_reason": "length"}
+    assert chat_to_message({"choices": [choice]})["stop_reason"] == "max_tokens"

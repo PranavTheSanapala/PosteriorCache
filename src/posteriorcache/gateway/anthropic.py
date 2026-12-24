@@ -340,6 +340,14 @@ def _usage(usage: dict | None) -> dict[str, int]:
     }
 
 
+def _stop_reason(finish_reason: str | None, refused: bool) -> str:
+    """A refusal in the chat API ends with an ordinary ``stop``; only its
+    ``refusal`` field tells it from an answer."""
+    if refused and finish_reason in (None, "stop"):
+        return "refusal"
+    return STOP_REASONS.get(finish_reason or "stop", "end_turn")
+
+
 def _arguments(raw: str | None) -> Any:
     try:
         return json.loads(raw or "{}")
@@ -358,6 +366,8 @@ def chat_to_message(response: dict, model: str | None = None, thinking: str = "s
                         "signature": _signature(reasoning, thinking)})
     if msg.get("content"):
         content.append({"type": "text", "text": msg["content"]})
+    if msg.get("refusal"):
+        content.append({"type": "text", "text": msg["refusal"]})
     for call in msg.get("tool_calls") or []:
         fn = call.get("function") or {}
         content.append(
@@ -370,7 +380,7 @@ def chat_to_message(response: dict, model: str | None = None, thinking: str = "s
         "role": "assistant",
         "model": response.get("model") or model or "",
         "content": content,
-        "stop_reason": STOP_REASONS.get(choice.get("finish_reason") or "stop", "end_turn"),
+        "stop_reason": _stop_reason(choice.get("finish_reason"), bool(msg.get("refusal"))),
         "stop_sequence": None,
         "usage": _usage(response.get("usage")),
     }
@@ -410,6 +420,7 @@ class MessageStream:
         self.block_kind: str | None = None
         self.tool_blocks: dict[int, int] = {}  # OpenAI tool index -> block index
         self.finish_reason: str | None = None
+        self.refused = False
         self.usage: dict | None = None
         self.done = False
 
@@ -465,11 +476,13 @@ class MessageStream:
                 self.reasoning.append(reasoning)
                 if self.thinking == "shown":
                     out.append(self._delta("thinking_delta", thinking=reasoning))
-            text = delta.get("content")
-            if text:
-                if self.block_kind != "text":
-                    out += self._open("text", {"type": "text", "text": ""})
-                out.append(self._delta("text_delta", text=text))
+            # a refusal is a block of its own, as in chat_to_message
+            for kind, text in (("text", delta.get("content")), ("refusal", delta.get("refusal"))):
+                if text:
+                    if self.block_kind != kind:
+                        out += self._open(kind, {"type": "text", "text": ""})
+                    out.append(self._delta("text_delta", text=text))
+            self.refused = self.refused or bool(delta.get("refusal"))
             for call in delta.get("tool_calls") or []:
                 idx = call.get("index", 0)
                 fn = call.get("function") or {}
@@ -490,7 +503,7 @@ class MessageStream:
         self.done = True
         out = [] if self.started else self._start({})
         out += self._close()
-        reason = STOP_REASONS.get(self.finish_reason or "stop", "end_turn")
+        reason = _stop_reason(self.finish_reason, self.refused)
         out.append(event("message_delta", {
             "type": "message_delta",
             "delta": {"stop_reason": reason, "stop_sequence": None},
