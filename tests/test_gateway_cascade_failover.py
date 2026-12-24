@@ -4,7 +4,10 @@ import asyncio
 
 import httpx
 import pytest
+from fastapi.testclient import TestClient
 
+from posteriorcache.gateway.__main__ import build_app, build_parser
+from posteriorcache.gateway.app import create_app
 from posteriorcache.gateway.cascade import CascadeBackend, is_refusal
 from posteriorcache.gateway.errors import UpstreamStreamError
 
@@ -230,3 +233,34 @@ def test_model_list_survives_a_tier_that_is_down():
     assert asyncio.run(cascade(Server(error=DOWN)).models()) == ["auto", "large"]
     c = cascade(Server("small"), Server(error=DOWN))
     assert asyncio.run(c.models()) == ["auto", "small"]
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_gateway_answers_through_an_outage_and_reports_it(stream):
+    c = cascade(Server(error=DOWN), fail_threshold=1)
+    client = TestClient(create_app(c))
+    for i in range(3):
+        body = {**BODY, "messages": [{"role": "user", "content": f"q{i}"}], "stream": stream}
+        reply = client.post("/v1/chat/completions", json=body)
+        assert reply.status_code == 200 and "small.internal" not in reply.text
+    st = client.get("/stats").json()["cascade"]
+    assert (st["small_failed"], st["small_paused"], st["small_healthy"]) == (1, 2, False)
+    text = client.get("/metrics").text
+    assert 'posteriorcache_cascade_small_errors_total{kind="failed"} 1' in text
+    assert 'posteriorcache_cascade_small_errors_total{kind="refused"} 0' in text
+    assert "posteriorcache_cascade_small_paused_total 2" in text
+    assert "posteriorcache_cascade_small_healthy 0" in text
+
+
+def test_cli_with_a_small_upstream_nobody_listens_on():
+    args = build_parser().parse_args([
+        "--mock-time-scale", "0", "--cascade-small", "http://127.0.0.1:9/v1",
+        "--cascade-policy", "cascade", "--fail-threshold", "2", "--eject-seconds", "60",
+        "--cascade-small-timeout", "5",
+    ])
+    client = TestClient(build_app(args))
+    for i in range(4):
+        body = {**BODY, "messages": [{"role": "user", "content": f"q{i}"}]}
+        assert client.post("/v1/chat/completions", json=body).status_code == 200
+    st = client.get("/stats").json()["cascade"]
+    assert (st["small_tried"], st["small_failed"], st["small_paused"]) == (2, 2, 2)

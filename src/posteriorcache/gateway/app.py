@@ -1683,6 +1683,18 @@ def render_prometheus(
             "breaking the request's JSON format or tool schemas.",
             "# TYPE posteriorcache_cascade_format_rejected_total counter",
             f'posteriorcache_cascade_format_rejected_total {cs["format_rejected"]}',
+            "# HELP posteriorcache_cascade_small_errors_total Small calls the large model took "
+            "over: request refused by the small server, or the server failed.",
+            "# TYPE posteriorcache_cascade_small_errors_total counter",
+            f'posteriorcache_cascade_small_errors_total{{kind="refused"}} {cs["small_refused"]}',
+            f'posteriorcache_cascade_small_errors_total{{kind="failed"}} {cs["small_failed"]}',
+            "# HELP posteriorcache_cascade_small_paused_total Requests sent straight to the large "
+            "model because the small one's server was failing.",
+            "# TYPE posteriorcache_cascade_small_paused_total counter",
+            f'posteriorcache_cascade_small_paused_total {cs["small_paused"]}',
+            "# HELP posteriorcache_cascade_small_healthy 0 while the small model is paused.",
+            "# TYPE posteriorcache_cascade_small_healthy gauge",
+            f'posteriorcache_cascade_small_healthy {int(cs["small_healthy"])}',
             "# HELP posteriorcache_cascade_stream_total Early-commit small streams by outcome.",
             "# TYPE posteriorcache_cascade_stream_total counter",
             f'posteriorcache_cascade_stream_total{{outcome="committed"}} {cs["stream_committed"]}',

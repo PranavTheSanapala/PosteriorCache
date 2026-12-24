@@ -89,13 +89,14 @@ def build_parser() -> argparse.ArgumentParser:
         "--fail-threshold",
         type=int,
         default=3,
-        help="with several upstreams: consecutive failures that eject a replica",
+        help="consecutive failures that take a server out of use: a replica among several "
+        "upstreams, or the small model of a cascade",
     )
     p.add_argument(
         "--eject-seconds",
         type=float,
         default=10.0,
-        help="with several upstreams: how long an ejected replica gets no traffic",
+        help="how long such a server gets no traffic before it is tried again",
     )
     p.add_argument(
         "--max-attempts",
@@ -195,6 +196,13 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="do not check the small model's JSON and tool calls against the request's "
         "schemas before accepting them; for a small upstream that enforces schemas itself",
+    )
+    p.add_argument(
+        "--cascade-small-timeout",
+        type=positive_seconds,
+        metavar="SECONDS",
+        help="like --upstream-timeout, for the small upstream: how long a request waits for "
+        "it before the large model takes over (default: same as --upstream-timeout)",
     )
     p.add_argument(
         "--mock-small-quality",
@@ -557,7 +565,7 @@ def build_app(args: argparse.Namespace):
             small = OpenAICompatibleBackend(
                 args.cascade_small,
                 os.environ.get("POSTERIORCACHE_SMALL_API_KEY"),
-                args.upstream_timeout,
+                args.cascade_small_timeout or args.upstream_timeout,
             )
         backend = CascadeBackend(
             small,
@@ -570,6 +578,8 @@ def build_app(args: argparse.Namespace):
             min_logprob=args.cascade_min_logprob,
             stream_commit_tokens=args.cascade_stream_commit,
             check_formats=not args.cascade_trust_formats,
+            fail_threshold=args.fail_threshold,
+            pause_s=args.eject_seconds,
             seed=None,
         )
     cache = ResponseCache(
