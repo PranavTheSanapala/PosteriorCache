@@ -259,6 +259,8 @@ class OpenAICompatibleBackend:
                 max_connections=None, max_keepalive_connections=self.IDLE_CONNECTIONS
             ),
         )
+        # Says which server this is, in files too, so without any password in it.
+        self.base_url = str(self.client.base_url.copy_with(userinfo=b""))
 
     async def complete(self, body: ChatRequest) -> ChatResponse:
         resp = await self.client.post("/chat/completions", json=body)

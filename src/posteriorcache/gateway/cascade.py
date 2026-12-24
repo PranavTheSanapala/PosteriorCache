@@ -52,6 +52,13 @@ large model is started beside it and the first acceptable answer wins. If that
 is the large model's, the small call is dropped and counts as a server failure,
 which is how a silent server gets paused long before its first timeout.
 
+What the cascade learned (acceptance per category, usual waits) can be saved
+and loaded (:meth:`CascadeBackend.save`), so a restarted gateway does not pay
+for hopeless small calls again and is not helpless against a silent server until
+it has seen enough replies. It is evidence about one small model judged one way:
+loading skips what was learned about another model or with another bar. Whether
+the server is up is not saved, since that may have changed.
+
 The request category comes from the gateway's ``X-PosteriorCache-Category``
 header via :data:`current_category`, which the app sets per request.
 """
@@ -59,9 +66,13 @@ header via :data:`current_category`, which the app sets per request.
 from __future__ import annotations
 
 import asyncio
+import json
+import logging
+import math
+import os
 import random
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any
@@ -77,6 +88,9 @@ from .backends import (
 from .errors import log_failure
 from .formats import cannot_be_json, format_problem, wanted_format
 from .hedging import HedgePolicy
+from .snapshot_file import Snapshot, write_snapshot
+
+log = logging.getLogger(__name__)
 
 current_category: ContextVar[str] = ContextVar("posteriorcache_category", default="default")
 
@@ -121,6 +135,10 @@ _SERVER_WIDE = (401, 403, 404, 407, 408, 429)
 
 # Small replies to see before judging one of them overdue.
 PATIENCE_SAMPLES = 20
+
+CASCADE_SNAPSHOT_VERSION = 1
+# Categories come from a client's header, so a file must not keep them all.
+MAX_SAVED_CATEGORIES = 1000
 
 
 class _SmallRefused(Exception):
@@ -301,13 +319,17 @@ class CascadeBackend:
             self.paused_until = self.clock() + self.pause_s
 
     # -- patience with a silent small model -----------------------------
+    def _waits_of(self, wait_for: str, category: str | None) -> HedgePolicy:
+        key = (wait_for, category)
+        if key not in self._waits:
+            self._waits[key] = HedgePolicy(
+                quantile=0.95, min_samples=PATIENCE_SAMPLES, normalize=False
+            )
+        return self._waits[key]
+
     def _note_wait(self, wait_for: str, category: str, seconds: float) -> None:
-        for key in ((wait_for, category), (wait_for, None)):
-            if key not in self._waits:
-                self._waits[key] = HedgePolicy(
-                    quantile=0.95, min_samples=PATIENCE_SAMPLES, normalize=False
-                )
-            self._waits[key].observe(seconds)
+        self._waits_of(wait_for, category).observe(seconds)
+        self._waits_of(wait_for, None).observe(seconds)
 
     def _patience_s(self, wait_for: str, category: str) -> float | None:
         """Seconds to wait for the small model before also asking the large
@@ -642,6 +664,100 @@ class CascadeBackend:
             if not acc.complete:
                 self.counts["stream_aborted"] += 1
 
+    # -- across restarts ------------------------------------------------
+    def _learned_from(self) -> dict[str, Any]:
+        """Whose replies the evidence is about, and how they were judged."""
+        return {
+            "small": self.small_model or getattr(self.small, "base_url", None),
+            "judge": {
+                "min_logprob": self.min_logprob,
+                "check_formats": self.check_formats,
+                "accepts_all": self.policy == "small",
+            },
+            "commit_tokens": self.stream_commit_tokens,
+        }
+
+    def snapshot(self) -> Snapshot:
+        """What was learned as of now, ready to be written as JSON lines: the
+        evidence of each category's posterior beyond the prior, and the recent
+        waits. Only the ``MAX_SAVED_CATEGORIES`` with the most evidence."""
+        header = {"version": CASCADE_SNAPSHOT_VERSION, "kind": "cascade", **self._learned_from()}
+        pa, pb = self.prior
+        evidence = {c: (max(0.0, p.a - pa), max(0.0, p.b - pb)) for c, p in self.posteriors.items()}
+        seen = {c for _, c in self._waits if c is not None} | {c for c, e in evidence.items() if sum(e)}
+        ranked = sorted(seen, key=lambda c: (-sum(evidence.get(c, (0.0,))), c))
+        kept = ranked[:MAX_SAVED_CATEGORIES]
+        saved = {None, *kept}
+        waits = [(w, c, p.samples()) for (w, c), p in self._waits.items() if c in saved]
+
+        def lines() -> Iterator[str]:
+            yield json.dumps(header)
+            for c in kept:
+                accepted, rejected = evidence.get(c, (0.0, 0.0))
+                yield json.dumps({"category": c, "accepted": accepted, "rejected": rejected})
+            for wait_for, c, seconds in waits:
+                rounded = [round(s, 4) for s in seconds]
+                yield json.dumps({"category": c, "wait_for": wait_for, "seconds": rounded})
+
+        return Snapshot(len(kept), lines())
+
+    def save(self, path: str | os.PathLike[str]) -> int:
+        """Write :meth:`snapshot` to ``path``, atomically. Returns the number
+        of categories."""
+        return write_snapshot(path, self.snapshot())
+
+    def load(self, path: str | os.PathLike[str], weight: float = 1.0) -> int:
+        """Add what :meth:`save` wrote to what was learned since. Everything is
+        skipped if it is about another small model, the posteriors if replies
+        were judged differently, and waits for a commit if that takes another
+        number of tokens. (A custom ``accept`` cannot be told apart from
+        another.) Each saved verdict counts ``weight`` times: below 1 discounts
+        them, for example after the model behind a name was upgraded, and 0
+        loads nothing. A missing file loads nothing, a damaged one raises and
+        changes nothing. Returns the number of categories restored."""
+        if not 0 <= weight <= 1:
+            raise ValueError("weight must be in [0, 1]")
+        verdicts: list[tuple[str, float, float]] = []
+        waits: list[tuple[str, str | None, list[float]]] = []
+        try:
+            f = open(path, encoding="utf-8")
+        except FileNotFoundError:
+            return 0
+        with f:
+            header = json.loads(f.readline() or "{}")
+            if header.get("version") != CASCADE_SNAPSHOT_VERSION or header.get("kind") != "cascade":
+                raise ValueError(f"not a cascade snapshot (version {header.get('version')!r})")
+            for line in f:
+                row = json.loads(line)
+                if "wait_for" in row:
+                    seconds = [_amount(s) for s in row["seconds"]]
+                    category = None if row["category"] is None else str(row["category"])
+                    waits.append((str(row["wait_for"]), category, seconds))
+                else:
+                    verdict = _amount(row["accepted"]), _amount(row["rejected"])
+                    verdicts.append((str(row["category"]), *verdict))
+        now = self._learned_from()
+        if weight == 0:
+            return 0
+        if header["small"] != now["small"]:
+            log.info("cascade: the small model changed, so its acceptance is learned afresh")
+            return 0
+        if header["judge"] != now["judge"]:
+            log.info("cascade: small replies are judged differently now, so acceptance is learned afresh")
+            verdicts = []
+        if header["commit_tokens"] != now["commit_tokens"]:
+            waits = [w for w in waits if w[0] != "commit"]
+        restored = {c for _, c, _ in waits if c is not None}
+        for category, accepted, rejected in verdicts:
+            if accepted or rejected:
+                post = self._posterior(category)
+                post.a += weight * accepted
+                post.b += weight * rejected
+                restored.add(category)
+        for wait_for, category, seconds in waits:
+            self._waits_of(wait_for, category).restore(seconds)
+        return len(restored)
+
     # -- reporting ------------------------------------------------------
     def relative_cost(self) -> float:
         """Token spend in large-model units (small tokens x cost_ratio)."""
@@ -671,6 +787,14 @@ class CascadeBackend:
             "relative_cost": round(self.relative_cost(), 1),
             "acceptance": {c: round(p.mean, 4) for c, p in sorted(self.posteriors.items())},
         }
+
+
+def _amount(value: Any) -> float:
+    """A count or a time read from a file."""
+    number = float(value)
+    if not (math.isfinite(number) and number >= 0):
+        raise ValueError(f"not a count or a time: {value!r}")
+    return number
 
 
 def _strip_logprobs(chunk: dict[str, Any]) -> dict[str, Any]:

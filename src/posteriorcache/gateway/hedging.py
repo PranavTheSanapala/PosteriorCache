@@ -61,6 +61,15 @@ class HedgePolicy:
     def observe(self, latency_s: float, size: float = 1.0) -> None:
         self._samples.append(latency_s / self._unit(size))
 
+    def samples(self) -> list[float]:
+        """The latencies in the window, oldest first (per unit of size)."""
+        return list(self._samples)
+
+    def restore(self, samples: list[float]) -> None:
+        """Put back what :meth:`samples` returned earlier, as older than
+        everything observed since."""
+        self._samples = deque([*samples, *self._samples], maxlen=self._samples.maxlen)
+
     def delay(self, size: float = 1.0) -> float | None:
         """Seconds to wait before hedging a request of ``size``, or None
         while there are too few samples."""

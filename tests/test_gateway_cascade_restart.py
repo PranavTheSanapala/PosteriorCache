@@ -1,0 +1,210 @@
+"""What the cascade learned survives a restart, unless it no longer applies."""
+
+import json
+
+import pytest
+from test_gateway_cascade_patience import SILENT, Server, ask, virtual, warm
+
+from posteriorcache.gateway.backends import OpenAICompatibleBackend
+from posteriorcache.gateway.cascade import (
+    MAX_SAVED_CATEGORIES,
+    PATIENCE_SAMPLES,
+    CascadeBackend,
+)
+
+
+def cascade(small=None, **kwargs):
+    kwargs.setdefault("small_model", "tiny")
+    return CascadeBackend(small or Server("small", 0.5), Server("large", 2.0), **kwargs)
+
+
+def taught(**kwargs) -> CascadeBackend:
+    c = cascade(**kwargs)
+    for i in range(100):
+        c.observe("faq", i % 10 > 0)
+        c.observe("math", False)
+        c._note_wait("reply", "faq", 0.5)
+        c._note_wait("commit", "faq", 0.1)
+    return c
+
+
+def acceptance(c) -> dict:
+    return c.cascade_stats()["acceptance"]
+
+
+def patience(c) -> dict:
+    return c.cascade_stats()["patience_s"]
+
+
+@pytest.fixture
+def path(tmp_path):
+    return tmp_path / "cascade.jsonl"
+
+
+def test_everything_learned_comes_back(path):
+    old = taught()
+    assert old.save(path) == 2
+    new = cascade()
+    assert new.load(path) == 2
+    assert acceptance(new) == acceptance(old) == {"faq": 0.8922, "math": 0.0098}
+    assert patience(new) == patience(old) == {"reply": {"faq": 1.0}, "commit": {"faq": 0.25}}
+
+
+def test_a_restarted_cascade_skips_a_hopeless_category_at_once(path):
+    taught().save(path)
+    new = cascade(cost_ratio=0.3)
+    new.load(path)
+    assert not any(new.should_try_small("math") for _ in range(200))
+    assert all(new.should_try_small("faq") for _ in range(200))
+
+
+def test_a_server_silent_since_the_restart_is_not_waited_for(path):
+    async def go():
+        old = cascade(policy="cascade")
+        await warm(old)
+        old.save(path)
+        for restored, seconds in ((True, 3.0), (False, SILENT)):
+            new = cascade(Server("small", SILENT), policy="cascade")
+            if restored:
+                new.load(path)
+            _, took = await ask(new)
+            assert took == seconds
+
+    virtual(go())
+
+
+def test_what_was_learned_since_the_start_is_kept_and_counts_as_newer(path):
+    taught().save(path)
+    new = cascade()
+    for _ in range(600):  # more than the window of waits holds
+        new.observe("faq", False)
+        new._note_wait("reply", "faq", 3.0)
+    new.load(path)
+    assert acceptance(new)["faq"] == round(91 / 702, 4)
+    assert patience(new)["reply"] == {"faq": 6.0}
+
+
+def test_the_prior_is_not_saved_as_evidence(path):
+    taught().save(path)
+    new = cascade(prior=(3.0, 1.0))
+    new.load(path)
+    assert acceptance(new)["faq"] == round(93 / 104, 4)
+    # Nor does it pile up over many restarts.
+    for _ in range(5):
+        new.save(path)
+        new = cascade(prior=(3.0, 1.0))
+        new.load(path)
+    assert acceptance(new)["faq"] == round(93 / 104, 4)
+
+
+def test_weight_discounts_the_verdicts(path):
+    taught().save(path)
+    new = cascade()
+    new.load(path, weight=0.1)
+    assert acceptance(new) == {"faq": round(10 / 12, 4), "math": round(1 / 12, 4)}
+    assert patience(new)["reply"] == {"faq": 1.0}
+
+    fresh = cascade()
+    assert fresh.load(path, weight=0) == 0
+    assert acceptance(fresh) == {} and patience(fresh) == {}
+    with pytest.raises(ValueError):
+        fresh.load(path, weight=1.5)
+
+
+def test_another_small_model_starts_afresh(path):
+    taught().save(path)
+    new = cascade(small_model="tiny-v2")
+    assert new.load(path) == 0
+    assert acceptance(new) == {} and patience(new) == {}
+
+
+def test_an_unnamed_small_model_is_known_by_its_address(path):
+    at = OpenAICompatibleBackend
+    taught(small=at("http://user:secret@a/v1"), small_model=None).save(path)
+    assert "http://a/v1" in path.read_text() and "secret" not in path.read_text()
+    assert cascade(at("http://a/v1/"), small_model=None).load(path) == 2
+    assert cascade(at("http://b/v1"), small_model=None).load(path) == 0
+
+
+@pytest.mark.parametrize(
+    "change", [{"min_logprob": -0.2}, {"check_formats": False}, {"policy": "small"}]
+)
+def test_another_bar_keeps_the_waits_but_not_the_verdicts(path, change):
+    taught().save(path)
+    new = cascade(**change)
+    new.load(path)
+    assert acceptance(new) == {}
+    assert new._waits_of("reply", "faq").delay() == 0.5
+
+
+def test_another_commit_point_drops_only_the_waits_for_it(path):
+    taught().save(path)
+    new = cascade(stream_commit_tokens=8)
+    new.load(path)
+    assert patience(new) == {"reply": {"faq": 1.0}}
+    assert "faq" in acceptance(new)
+
+
+def test_a_paused_server_gets_a_new_chance_after_a_restart(path):
+    old = taught(fail_threshold=1)
+    old._small_fault()
+    assert not old.small_healthy
+    old.save(path)
+    new = cascade(fail_threshold=1)
+    new.load(path)
+    assert new.small_healthy
+
+
+def test_the_file_keeps_only_the_busiest_categories(path):
+    c = taught()
+    for i in range(MAX_SAVED_CATEGORIES + 50):
+        c.observe(f"made-up-{i}", True)
+        c._note_wait("reply", f"made-up-{i}", 0.5)
+    assert c.save(path) == MAX_SAVED_CATEGORIES
+    new = cascade()
+    assert new.load(path) == MAX_SAVED_CATEGORIES
+    assert {"faq", "math"} <= set(acceptance(new))
+    # Unknown categories are still judged by all of them together.
+    assert new._patience_s("reply", "never seen") == 1.0
+
+
+def test_a_missing_file_is_a_first_start(path):
+    assert cascade().load(path) == 0
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        '{"category": "faq", "accepted": NaN, "rejected": 1}',
+        '{"category": "faq", "accepted": -3, "rejected": 1}',
+        '{"category": "faq", "wait_for": "reply", "seconds": [Infinity]}',
+        '{"category": "faq", "acc',
+    ],
+)
+def test_a_damaged_file_changes_nothing(path, bad):
+    taught().save(path)
+    path.write_text(path.read_text() + bad + "\n")
+    new = cascade()
+    with pytest.raises(ValueError):
+        new.load(path)
+    assert acceptance(new) == {} and patience(new) == {}
+
+
+def test_other_snapshots_are_refused(path):
+    path.write_text(json.dumps({"version": 1, "kind": "semantic"}) + "\n")
+    with pytest.raises(ValueError):
+        cascade().load(path)
+
+
+def test_too_few_waits_are_added_to_after_the_restart(path):
+    async def go():
+        old = cascade(policy="cascade")
+        await warm(old, n=PATIENCE_SAMPLES - 5)
+        old.save(path)
+        new = cascade(policy="cascade")
+        new.load(path)
+        assert patience(new) == {}
+        await warm(new, n=5)
+        assert patience(new) == {"reply": {"default": 1.0}}
+
+    virtual(go())
