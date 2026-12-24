@@ -5,6 +5,7 @@ the gateway tests at the end."""
 
 import asyncio
 import sys
+import time
 from pathlib import Path
 
 import httpx
@@ -398,6 +399,27 @@ def test_gateway_answers_past_a_silent_server_and_reports_it(stream):
         text = client.get("/metrics").text
     assert f'posteriorcache_cascade_small_errors_total{{kind="overtaken"}} {before + 1}' in text
     assert f"posteriorcache_cascade_large_early_total {st['large_early']}" in text
+
+
+def test_gateway_reports_late_replies_as_slowness():
+    small, large = Server("small", 0.0), Server("large", 0.0)
+    c = cascade(small, large, min_patience_s=0.1)
+    with TestClient(create_app(c)) as client:
+
+        def send(text: str):
+            body = {**BODY, "messages": [{"role": "user", "content": text}]}
+            assert client.post("/v1/chat/completions", json=body).status_code == 200
+
+        for i in range(PATIENCE_SAMPLES):
+            send(f"q{i}")
+        small.wait_s = 0.4
+        send("slow")
+        send("slow again")
+        deadline = time.monotonic() + 10
+        while not c.counts["small_late"] and time.monotonic() < deadline:
+            client.get("/healthz")  # let the gateway's loop run
+        assert client.get("/stats").json()["cascade"]["small_late"] == 1
+        assert "posteriorcache_cascade_small_late_total 1" in client.get("/metrics").text
 
 
 def test_patience_flag():
