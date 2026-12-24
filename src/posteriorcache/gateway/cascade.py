@@ -14,6 +14,12 @@ that look hopeless are still re-tested now and then. Acceptance is judged on
 the small reply itself: it must finish normally, be non-empty and, when the
 backend returns token logprobs, have a mean logprob above a threshold.
 
+Confidence says nothing about format, so a request with a ``response_format``
+or tools also has its small reply checked against the schema (see
+:mod:`.formats`). Such requests have their own posteriors, ``faq:json`` and
+``faq:tools`` beside ``faq``: a model that chats well but cannot keep to a
+schema stops being asked for JSON, and is still asked to chat.
+
 Streams: by default (``stream_commit_tokens=0``) a small attempt for a
 streamed request is made as a plain call and replayed only once accepted, so
 the client's first token waits for the whole small reply. With
@@ -23,7 +29,9 @@ the buffer is flushed and the rest is relayed live (the cascade has committed
 to the small model), otherwise the small stream is cut off and the large
 model's stream is relayed. Confident answers then reach the client after
 about N tokens instead of the full reply, and hopeless ones stop wasting
-small-model decode time after N tokens.
+small-model decode time after N tokens. JSON and tool calls can only be checked
+once complete, so they are held back to the end; an unsure start, or one that
+cannot be JSON, still cuts them off early.
 
 The request category comes from the gateway's ``X-PosteriorCache-Category``
 header via :data:`current_category`, which the app sets per request.
@@ -45,6 +53,7 @@ from .backends import (
     list_models,
     prompt_text,
 )
+from .formats import cannot_be_json, format_problem, wanted_format
 
 current_category: ContextVar[str] = ContextVar("posteriorcache_category", default="default")
 
@@ -60,15 +69,17 @@ def mean_logprob(response: ChatResponse) -> float | None:
 
 
 def default_accept(response: ChatResponse, min_logprob: float = -1.0) -> bool:
-    """Accept a small-model reply that stopped normally, said something and,
-    if logprobs came back, was confident on average."""
+    """Accept a small-model reply that stopped normally, said something or
+    called a tool and, if logprobs came back, was confident on average."""
     choices = response.get("choices") or []
     if not choices:
         return False
     choice = choices[0]
-    if choice.get("finish_reason") not in (None, "stop"):
+    message = choice.get("message") or {}
+    calls_tools = bool(message.get("tool_calls"))
+    if choice.get("finish_reason") not in (None, "stop", *(["tool_calls"] if calls_tools else [])):
         return False
-    if not ((choice.get("message") or {}).get("content") or "").strip():
+    if not calls_tools and not (message.get("content") or "").strip():
         return False
     lp = mean_logprob(response)
     return lp is None or lp >= min_logprob
@@ -94,6 +105,9 @@ class CascadeBackend:
     ``cost_ratio`` is the small model's price per token over the large one's.
     ``policy`` is ``posterior`` (the decision above), ``cascade`` (always try
     small first), ``large`` or ``small`` (one model only, for baselines).
+
+    ``check_formats=False`` skips the schema checks, for a small model whose
+    server already enforces schemas: JSON then streams as early as text does.
     """
 
     def __init__(
@@ -111,6 +125,7 @@ class CascadeBackend:
         decay: float = 1.0,
         seed: int | None = 0,
         stream_commit_tokens: int = 0,
+        check_formats: bool = True,
     ):
         if policy not in CASCADE_POLICIES:
             raise ValueError(f"policy must be one of {CASCADE_POLICIES}, not {policy!r}")
@@ -121,6 +136,7 @@ class CascadeBackend:
         if stream_commit_tokens < 0:
             raise ValueError("stream_commit_tokens must be >= 0")
         self.stream_commit_tokens = stream_commit_tokens
+        self.check_formats = check_formats
         self.min_logprob = min_logprob
         self.small, self.large = small, large
         self.small_model, self.large_model = small_model, large_model
@@ -140,6 +156,7 @@ class CascadeBackend:
             "small_tried": 0,
             "small_accepted": 0,
             "escalated": 0,
+            "format_rejected": 0,
             "direct_large": 0,
             "stream_committed": 0,
             "stream_aborted": 0,
@@ -213,12 +230,29 @@ class CascadeBackend:
     def _tokens(response: ChatResponse) -> int:
         return int((response.get("usage") or {}).get("total_tokens") or 0)
 
+    def _category(self, body: ChatRequest) -> str:
+        """The posterior a request belongs to: its category and its format."""
+        category = current_category.get()
+        if wanted_format(body):
+            return f"{category}:json"
+        return f"{category}:tools" if body.get("tools") else category
+
+    def _accepts(self, body: ChatRequest, reply: ChatResponse) -> bool:
+        if self.policy == "small":
+            return True
+        if not self.accept(reply):
+            return False
+        if self.check_formats and format_problem(body, reply):
+            self.counts["format_rejected"] += 1
+            return False
+        return True
+
     async def _try_small(self, body: ChatRequest, category: str) -> ChatResponse | None:
         """Ask the small model; return its reply if accepted, else None."""
         self.counts["small_tried"] += 1
         reply = await self.small.complete(self._with_model(body, self.small_model, logprobs=True))
         self.small_tokens += self._tokens(reply)
-        ok = self.policy == "small" or self.accept(reply)
+        ok = self._accepts(body, reply)
         self.observe(category, ok)
         if ok:
             self.counts["small_accepted"] += 1
@@ -239,7 +273,7 @@ class CascadeBackend:
             else:
                 self.small_tokens += self._tokens(reply)
             return reply
-        category = current_category.get()
+        category = self._category(body)
         if self.should_try_small(category):
             reply = await self._try_small(body, category)
             if reply is not None:
@@ -260,7 +294,7 @@ class CascadeBackend:
             async for chunk in self._relay(self._pick_direct(body), body):
                 yield chunk
             return
-        category = current_category.get()
+        category = self._category(body)
         if self.should_try_small(category):
             if self.stream_commit_tokens > 0:
                 committed = False
@@ -308,8 +342,9 @@ class CascadeBackend:
 
     async def _stream_small(self, body: ChatRequest, category: str) -> AsyncIterator[dict]:
         """Stream the small model, holding chunks back until
-        ``stream_commit_tokens`` logprobs have been seen. Yields nothing if the
-        attempt is rejected (the caller then escalates)."""
+        ``stream_commit_tokens`` logprobs have been seen, or to the end when the
+        reply's format has to be checked. Yields nothing if the attempt is
+        rejected (the caller then escalates)."""
         from .streaming import StreamAccumulator
 
         self.counts["small_tried"] += 1
@@ -317,6 +352,12 @@ class CascadeBackend:
         acc = StreamAccumulator()
         held: list[dict] = []
         decided: bool | None = None  # None until committed or rejected
+        checking = self.check_formats and self.policy != "small"
+        sure = False  # the first tokens were confident
+        # The first character of the text allows JSON. With tools the text may
+        # be a remark before a call, so it rules nothing out.
+        may_be_json = bool(body.get("tools"))
+        json_only = checking and wanted_format(body) is not None
         source = self.small.stream(self._with_model(body, self.small_model, logprobs=True))
         try:
             async for chunk in source:
@@ -326,16 +367,25 @@ class CascadeBackend:
                     yield out
                     continue
                 held.append(out)
-                if len(acc.logprobs) >= self.stream_commit_tokens:
-                    decided = self.policy == "small" or self._prefix_ok(acc.logprobs)
-                    if not decided:
+                if json_only and not may_be_json:
+                    may_be_json = bool("".join(acc.parts).strip())
+                    if cannot_be_json("".join(acc.parts)):
+                        self.counts["format_rejected"] += 1
+                        decided = False
                         break
+                if not sure and len(acc.logprobs) >= self.stream_commit_tokens:
+                    sure = self.policy == "small" or self._prefix_ok(acc.logprobs)
+                    if not sure:
+                        decided = False
+                        break
+                if sure and not json_only and not (checking and acc.tool_calls):
+                    decided = True
                     self.counts["stream_committed"] += 1
                     for c in held:
                         yield c
                     held.clear()
             if decided is None:  # short reply: finished before the commit point
-                decided = self.policy == "small" or self.accept(acc.response())
+                decided = self._accepts(body, acc.response())
                 if decided:
                     for c in held:
                         yield c
@@ -368,6 +418,7 @@ class CascadeBackend:
             **self.counts,
             "small_tokens": self.small_tokens,
             "large_tokens": self.large_tokens,
+            "check_formats": self.check_formats,
             "stream_commit_tokens": self.stream_commit_tokens,
             "relative_cost": round(self.relative_cost(), 1),
             "acceptance": {c: round(p.mean, 4) for c, p in sorted(self.posteriors.items())},

@@ -1679,6 +1679,10 @@ def render_prometheus(
             f'posteriorcache_cascade_total{{route="small_accepted"}} {cs["small_accepted"]}',
             f'posteriorcache_cascade_total{{route="escalated"}} {cs["escalated"]}',
             f'posteriorcache_cascade_total{{route="direct_large"}} {cs["direct_large"]}',
+            "# HELP posteriorcache_cascade_format_rejected_total Small replies escalated only for "
+            "breaking the request's JSON format or tool schemas.",
+            "# TYPE posteriorcache_cascade_format_rejected_total counter",
+            f'posteriorcache_cascade_format_rejected_total {cs["format_rejected"]}',
             "# HELP posteriorcache_cascade_stream_total Early-commit small streams by outcome.",
             "# TYPE posteriorcache_cascade_stream_total counter",
             f'posteriorcache_cascade_stream_total{{outcome="committed"}} {cs["stream_committed"]}',

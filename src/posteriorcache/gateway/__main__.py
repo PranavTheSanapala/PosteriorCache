@@ -191,6 +191,12 @@ def build_parser() -> argparse.ArgumentParser:
         "tokens are seen (0 = wait for and judge the whole small reply)",
     )
     p.add_argument(
+        "--cascade-trust-formats",
+        action="store_true",
+        help="do not check the small model's JSON and tool calls against the request's "
+        "schemas before accepting them; for a small upstream that enforces schemas itself",
+    )
+    p.add_argument(
         "--mock-small-quality",
         type=float,
         default=0.7,
@@ -563,6 +569,7 @@ def build_app(args: argparse.Namespace):
             policy=args.cascade_policy,
             min_logprob=args.cascade_min_logprob,
             stream_commit_tokens=args.cascade_stream_commit,
+            check_formats=not args.cascade_trust_formats,
             seed=None,
         )
     cache = ResponseCache(
