@@ -1,0 +1,259 @@
+"""The cascade starts the large model when the small one is silent too long.
+
+Runs in virtual time: a "second" here costs nothing, and order is exact."""
+
+import asyncio
+import sys
+from pathlib import Path
+
+import httpx
+import pytest
+
+from posteriorcache.gateway.cascade import PATIENCE_SAMPLES, CascadeBackend, current_category
+
+sys.path.insert(0, str(Path(__file__).parent.parent / "benchmarks"))
+from cost_routing import VirtualTimeLoop
+
+BODY = {"model": "auto", "messages": [{"role": "user", "content": "hi"}]}
+SILENT = 1000.0
+
+
+class Server:
+    """Replies with its name after ``wait_s``; a stream says nothing until then."""
+
+    def __init__(self, name: str, wait_s: float, error: Exception | None = None):
+        self.name, self.wait_s, self.error = name, wait_s, error
+        self.calls = self.cancelled = 0
+        self.logprob = -0.05
+
+    async def _wait(self):
+        self.calls += 1
+        try:
+            await asyncio.sleep(self.wait_s)
+        except asyncio.CancelledError:
+            self.cancelled += 1
+            raise
+        if self.error is not None:
+            raise self.error
+
+    async def complete(self, body):
+        await self._wait()
+        message = {"role": "assistant", "content": self.name}
+        lps = {"content": [{"token": self.name, "logprob": self.logprob}]}
+        choice = {"index": 0, "message": message, "finish_reason": "stop", "logprobs": lps}
+        return {"id": "x", "model": self.name, "choices": [choice], "usage": {"total_tokens": 50}}
+
+    async def stream(self, body):
+        await self._wait()
+        for letter in self.name:
+            lps = {"content": [{"token": letter, "logprob": self.logprob}]}
+            choice = {"index": 0, "delta": {"content": letter}, "logprobs": lps}
+            yield {"id": "x", "model": self.name, "choices": [choice]}
+        yield {"id": "x", "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]}
+
+
+def virtual(coro):
+    loop = VirtualTimeLoop()
+    try:
+        return loop.run_until_complete(coro)
+    finally:
+        loop.close()
+
+
+async def ask(c, commit: int | None = None) -> tuple[str, float]:
+    """The answer's text and the seconds it took."""
+    loop = asyncio.get_running_loop()
+    sent = loop.time()
+    if commit is None:
+        text = (await c.complete(BODY))["choices"][0]["message"]["content"]
+    else:
+        text = ""
+        async for chunk in c.stream({**BODY, "stream": True}):
+            text += "".join(ch["delta"].get("content") or "" for ch in chunk["choices"])
+    return text, round(loop.time() - sent, 6)
+
+
+def cascade(small, large, commit: int | None = None, **kwargs):
+    kwargs.setdefault("policy", "cascade")
+    return CascadeBackend(small, large, stream_commit_tokens=commit or 0, **kwargs)
+
+
+async def warm(c, commit: int | None = None, n: int = PATIENCE_SAMPLES) -> None:
+    for _ in range(n):
+        await ask(c, commit)
+
+
+MODES = pytest.mark.parametrize("commit", [None, 0, 2])  # plain, buffered stream, early commit
+
+
+@MODES
+def test_a_silent_small_model_is_overtaken(commit):
+    small, large = Server("small", 1.0), Server("large", 3.0)
+    c = cascade(small, large, commit)
+
+    async def go():
+        await warm(c, commit)
+        small.wait_s = SILENT
+        return await ask(c, commit)
+
+    assert virtual(go()) == ("large", 5.0)  # twice the usual 1 s, then the large model's 3 s
+    assert small.cancelled == 1
+    assert (c.counts["large_early"], c.counts["small_overtaken"], c.counts["escalated"]) == (1, 1, 1)
+    assert c.small_faults == 1
+    # Silence says nothing about the quality of the answers.
+    assert c.posteriors["default"].b == 1.0
+
+
+@MODES
+def test_a_late_small_model_can_still_win(commit):
+    small, large = Server("small", 1.0), Server("large", 3.0)
+    c = cascade(small, large, commit)
+
+    async def go():
+        await warm(c, commit)
+        small.wait_s = 4.0
+        return await ask(c, commit)
+
+    assert virtual(go()) == ("small", 4.0)
+    assert large.cancelled == 1 and c.small_faults == 0
+    assert (c.counts["large_early"], c.counts["small_overtaken"]) == (1, 0)
+    assert 0 < c.large_tokens < 50  # the dropped call's prompt is billed
+
+
+@MODES
+def test_a_late_small_reply_that_is_rejected_waits_for_the_running_large_call(commit):
+    small, large = Server("small", 1.0), Server("large", 3.0)
+    c = cascade(small, large, commit)
+
+    async def go():
+        await warm(c, commit)
+        small.wait_s, small.logprob = 4.0, -5.0
+        return await ask(c, commit)
+
+    assert virtual(go()) == ("large", 5.0)
+    assert large.calls == 1
+
+
+@MODES
+def test_a_failing_large_model_leaves_the_small_one_running(commit):
+    small = Server("small", 1.0)
+    large = Server("large", 0.5, error=httpx.ConnectError("down"))
+    c = cascade(small, large, commit)
+
+    async def go():
+        await warm(c, commit)
+        small.wait_s = 8.0
+        late = await ask(c, commit)
+        small.wait_s, small.error = 8.0, httpx.ReadTimeout("silent")
+        with pytest.raises(httpx.ConnectError):
+            await ask(c, commit)
+        return late
+
+    assert virtual(go()) == ("small", 8.0)
+
+
+def test_silence_pauses_the_small_model():
+    small, large = Server("small", 1.0), Server("large", 3.0)
+    c = cascade(small, large, fail_threshold=2, pause_s=1e6)
+
+    async def go():
+        await warm(c)
+        small.wait_s = SILENT
+        return [(await ask(c))[1] for _ in range(4)]
+
+    assert virtual(go()) == [5.0, 5.0, 3.0, 3.0]
+    assert not c.small_healthy
+
+
+def test_nothing_starts_early_until_the_usual_wait_is_known():
+    small, large = Server("small", 1.0), Server("large", 1.0)
+    c = cascade(small, large)
+
+    async def go():
+        await warm(c, n=PATIENCE_SAMPLES - 1)
+        small.wait_s = 50.0
+        return await ask(c)
+
+    assert virtual(go()) == ("small", 50.0)
+
+
+@pytest.mark.parametrize("kwargs", [{"patience": 0}, {"policy": "small"}])
+def test_patience_can_be_off(kwargs):
+    small, large = Server("small", 1.0), Server("large", 1.0)
+    c = cascade(small, large, **kwargs)
+
+    async def go():
+        await warm(c)
+        small.wait_s = 50.0
+        return await ask(c)
+
+    assert virtual(go()) == ("small", 50.0)
+    assert large.calls == 0
+
+
+def test_short_waits_have_a_floor():
+    small, large = Server("small", 0.01), Server("large", 1.0)
+    c = cascade(small, large, min_patience_s=0.25)
+
+    async def go():
+        await warm(c)
+        small.wait_s = 0.2  # 20 times the usual, but not worth a large call
+        return await ask(c)
+
+    assert virtual(go()) == ("small", 0.2)
+    assert large.calls == 0
+
+
+def test_each_category_has_its_own_usual_wait():
+    small, large = Server("small", 1.0), Server("large", 3.0)
+    c = cascade(small, large)
+
+    async def go():
+        await warm(c)
+        current_category.set("essays")
+        small.wait_s = 1.5
+        await warm(c)  # judged by all categories' waits at first, then by its own
+        small.wait_s = 2.9
+        return await ask(c)
+
+    assert virtual(go()) == ("small", 2.9)
+    assert large.calls == 0
+    assert c.cascade_stats()["patience_s"] == {"reply": {"default": 2.0, "essays": 3.0}}
+
+
+def test_a_model_that_got_slower_for_good_is_used_again():
+    small, large = Server("small", 1.0), Server("large", 3.0)
+    c = cascade(small, large, fail_threshold=10**9)
+
+    async def go():
+        await warm(c)
+        small.wait_s = 6.0
+        return [(await ask(c))[0] for _ in range(10)]
+
+    answers = virtual(go())
+    assert answers[0] == "large" and answers[-1] == "small"
+
+
+@MODES
+def test_a_client_that_leaves_cancels_both_calls(commit):
+    small, large = Server("small", 1.0), Server("large", SILENT)
+    c = cascade(small, large, commit)
+
+    async def go():
+        await warm(c, commit)
+        small.wait_s = SILENT
+        task = asyncio.ensure_future(ask(c, commit))
+        await asyncio.sleep(10)
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        return task.cancelled()
+
+    assert virtual(go())
+    assert (small.cancelled, large.cancelled) == (1, 1)
+    assert c.small_faults == 0
+
+
+def test_rejects_a_patience_below_one():
+    for patience in (-1, 0.5, float("nan")):
+        with pytest.raises(ValueError):
+            cascade(Server("small", 1), Server("large", 1), patience=patience)
