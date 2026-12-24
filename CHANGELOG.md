@@ -67,8 +67,18 @@ minor versions.
   match the offered tools are now kept.
 - Changed: the cascade learns requests with a JSON format or tools apart from the
   rest, as `<category>:json` and `<category>:tools` in `/stats` and `/metrics`.
-- New metrics: `posteriorcache_batch_promoted_total` and
-  `posteriorcache_cascade_format_rejected_total`.
+- Fixed: when the cascade's small model was down or refused a request, the client
+  got the error. The large model now answers. After `--fail-threshold` failures
+  in a row the small model is left alone for `--eject-seconds`. A stream that
+  breaks after its first tokens were sent still ends with an error.
+- Fixed: `GET /v1/models` failed when one of the cascade's servers was down.
+- New flag: `--cascade-small-timeout`, how long a request waits for the small
+  model (default: `--upstream-timeout`).
+- New metrics: `posteriorcache_batch_promoted_total`,
+  `posteriorcache_cascade_format_rejected_total`,
+  `posteriorcache_cascade_small_errors_total`,
+  `posteriorcache_cascade_small_paused_total` and
+  `posteriorcache_cascade_small_healthy`.
 - CI runs `ruff check` with a pinned version; `pip install -e ".[dev]"` installs it.
 
 ## 1.0.0rc1 (2026-12-22)
