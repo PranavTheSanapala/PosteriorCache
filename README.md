@@ -205,8 +205,9 @@ confident instead of waiting for the whole reply
 ([results](docs/results/cascade-streaming.md)). Requests with a JSON schema or
 tools also have the small reply checked against it, since a model can be sure of
 JSON that does not match ([results](docs/results/cascade-formats.md)). If the
-small server is down or refuses a request, the large model answers; set
-`--cascade-small-timeout` to a few seconds so a silent server is noticed soon
+small server is down or refuses a request, the large model answers; if it goes silent
+for twice its usual reply time (`--cascade-patience`), the large model is started
+beside it and the first good answer wins
 ([results](docs/results/cascade-outage.md)).
 
 **Anthropic clients too**: `POST /v1/messages` serves the Anthropic Messages API

@@ -118,5 +118,6 @@ See [docs/research-notes.md](docs/research-notes.md) for the ideas behind these.
 - [x] Structured outputs on `/v1/messages`: `output_config.format` and strict tools reach the model server, and refusals are reported as refusals ([docs](docs/anthropic-api.md#structured-outputs))
 - [x] Model cascade: escalate a small model's answer that breaks the request's JSON schema, however confident its logprobs, accept its tool calls when they match the tools, and learn JSON and tools apart from chat ([results](docs/results/cascade-formats.md))
 - [x] Model cascade: answer from the large model when the small one's server is down or refuses the request, and pause a small server that keeps failing ([results](docs/results/cascade-outage.md))
-- [ ] Model cascade: start the large model when the small one is silent for longer than its usual replies take, instead of waiting for `--cascade-small-timeout`
+- [x] Model cascade: start the large model when the small one is silent for longer than its usual replies take, instead of waiting for `--cascade-small-timeout`: the slowest request in a silent outage takes 3 s, not 122 s ([results](docs/results/cascade-outage.md#server-silent-120-s-timeout))
+- [ ] Model cascade: keep what it learned (acceptance per category, usual waits) across restarts, like the caches do
 - [ ] v1.0.0: tag and GitHub release once the release candidate has settled

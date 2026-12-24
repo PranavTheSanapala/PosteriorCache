@@ -6,11 +6,16 @@ connection is instant, a host that is gone costs the 10 s connect timeout, a
 server that accepts and then says nothing costs the whole ``--upstream-timeout``.
 
 Setups: errors reach the client (the cascade before this), the large model
-takes over, and the large model takes over with the small one paused after
-three failures in a row (``--fail-threshold 3 --eject-seconds 10``).
+takes over, the large model takes over with the small one paused after three
+failures in a row (``--fail-threshold 3 --eject-seconds 10``), and that plus
+starting the large model beside a small one that has been silent for twice its
+usual wait (``--cascade-patience 2``).
 
-Made up: both models' reply times, constant and independent of load, and a
-small model whose replies are always accepted. Runs in virtual time.
+A second table prices that patience while nothing is wrong: reply times then
+vary (lognormal), so some healthy replies are taken for silence.
+
+Made up: both models' reply times, independent of load (and constant in the
+outage tables), and a small model whose replies are always accepted. Runs in virtual time.
 
 Usage: python benchmarks/cascade_outage.py > docs/results/cascade-outage.md
 """
@@ -30,6 +35,8 @@ RATE = 5.0  # requests per second
 DURATION_S = 300.0
 DOWN = (60.0, 180.0)
 SMALL_S, LARGE_S = 0.5, 2.0
+SPREADS = {"0.25": 0.25, "0.5": 0.5, "1.0": 1.0}  # lognormal sigma of a healthy small reply
+PATIENCES = (0, 1, 1.5, 2, 3)
 NEVER = 10**9  # a threshold no outage reaches: escalate, but keep trying
 
 FAILURES = {  # what the caller sees: (seconds until it knows, error)
@@ -41,8 +48,15 @@ FAILURES = {  # what the caller sees: (seconds until it knows, error)
 
 
 class Model:
-    def __init__(self, name: str, seconds: float, failure: tuple[float, Exception] | None = None):
+    def __init__(
+        self,
+        name: str,
+        seconds: float,
+        failure: tuple[float, Exception] | None = None,
+        spread: float = 0.0,
+    ):
         self.name, self.seconds, self.failure = name, seconds, failure
+        self.spread, self.rng = spread, random.Random(1)
         self.dead_calls = 0
 
     async def complete(self, body: dict) -> dict:
@@ -52,7 +66,7 @@ class Model:
             wait, error = self.failure
             await asyncio.sleep(wait)
             raise error
-        await asyncio.sleep(self.seconds)
+        await asyncio.sleep(self.seconds * self.rng.lognormvariate(0.0, self.spread))
         message = {"role": "assistant", "content": "an answer"}
         choice = {"index": 0, "message": message, "finish_reason": "stop"}
         return {"model": self.name, "choices": [choice], "usage": {"total_tokens": 100}}
@@ -65,17 +79,27 @@ class NoFallback(CascadeBackend):
         raise exc
 
 
-SETUPS = {
-    "error to the client (before)": (NoFallback, NEVER),
-    "large model takes over": (CascadeBackend, NEVER),
-    "takes over, small one paused": (CascadeBackend, 3),
+SETUPS = {  # class, failures in a row before a pause, patience
+    "error to the client (before)": (NoFallback, NEVER, 0),
+    "large model takes over": (CascadeBackend, NEVER, 0),
+    "takes over, small one paused": (CascadeBackend, 3, 0),
+    "paused, large one started early": (CascadeBackend, 3, 2),
 }
 
 
-async def simulate(kind: type[CascadeBackend], threshold: int, failure) -> dict:
+async def simulate(
+    kind: type[CascadeBackend], threshold: int, patience: float, failure, spread: float = 0.0
+) -> dict:
     loop = asyncio.get_running_loop()
-    small = Model("small", SMALL_S, failure)
-    cascade = kind(small, Model("large", LARGE_S), fail_threshold=threshold, clock=loop.time)
+    small = Model("small", SMALL_S, failure, spread)
+    cascade = kind(
+        small,
+        Model("large", LARGE_S),
+        policy="cascade",
+        fail_threshold=threshold,
+        clock=loop.time,
+        patience=patience,
+    )
     rows: list[tuple[float, float, str | None]] = []  # sent, latency, answered by
 
     async def one() -> None:
@@ -92,6 +116,15 @@ async def simulate(kind: type[CascadeBackend], threshold: int, failure) -> dict:
         tasks.append(asyncio.create_task(one()))
         await asyncio.sleep(rng.expovariate(RATE))
     await asyncio.gather(*tasks)
+    if failure is None:
+        latency = sorted(r[1] for r in rows)
+        return {
+            "early": cascade.counts["large_early"] / len(rows),
+            "overtaken": cascade.counts["small_overtaken"] / len(rows),
+            "p50": latency[len(latency) // 2],
+            "p99": latency[int(0.99 * len(latency))],
+            "paused": cascade.counts["small_paused"],
+        }
     outage = [r for r in rows if DOWN[0] <= r[0] < DOWN[1]]
     latency = sorted(r[1] for r in outage)
     back = min(sent for sent, _, who in rows if sent >= DOWN[1] and who == "small")
@@ -104,10 +137,10 @@ async def simulate(kind: type[CascadeBackend], threshold: int, failure) -> dict:
     }
 
 
-def run(kind: type[CascadeBackend], threshold: int, failure) -> dict:
+def run(*setup) -> dict:
     loop = VirtualTimeLoop()
     try:
-        return loop.run_until_complete(simulate(kind, threshold, failure))
+        return loop.run_until_complete(simulate(*setup))
     finally:
         loop.close()
 
@@ -125,13 +158,29 @@ def main() -> None:
         print(f"## {name}\n")
         print("| setup | answered | p50 | p99 | calls to the dead server | small model back after |")
         print("|---|---|---|---|---|---|")
-        for setup, (kind, threshold) in SETUPS.items():
-            r = run(kind, threshold, failure)
+        for setup, (kind, threshold, patience) in SETUPS.items():
+            r = run(kind, threshold, patience, failure)
             print(
                 f"| {setup} | {r['answered']:.0%} | {r['p50']:.1f} s | {r['p99']:.1f} s "
                 f"| {r['dead_calls']} | {r['back']:.1f} s |"
             )
         print()
+    print("## What patience costs while nothing is wrong\n")
+    print(
+        f"The same traffic without an outage. The small model's median reply takes {SMALL_S} s "
+        "and its spread is the sigma of a lognormal. Every early start is a large call that "
+        "was not needed; it is cancelled if the small model still answers first.\n"
+    )
+    print("| spread | patience | large model started early | small one overtaken | p50 | p99 |")
+    print("|---|---|---|---|---|---|")
+    for name, spread in SPREADS.items():
+        for patience in PATIENCES:
+            r = run(CascadeBackend, 3, patience, None, spread)
+            print(
+                f"| {name} | {patience or 'off'} | {r['early']:.1%} | {r['overtaken']:.1%} "
+                f"| {r['p50']:.2f} s | {r['p99']:.2f} s |"
+            )
+    print()
 
 
 if __name__ == "__main__":

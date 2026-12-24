@@ -72,11 +72,18 @@ minor versions.
   in a row the small model is left alone for `--eject-seconds`. A stream that
   breaks after its first tokens were sent still ends with an error.
 - Fixed: `GET /v1/models` failed when one of the cascade's servers was down.
+- The cascade starts the large model when the small one has been silent for
+  `--cascade-patience` times (default 2) its usual wait, and keeps the first good
+  answer. A silent server no longer holds requests until the timeout. This can
+  mean a few extra large calls; `--cascade-patience 0` turns it off.
+- Fixed: cascade streams that the client left early were missing from the small
+  model's token count.
 - New flag: `--cascade-small-timeout`, how long a request waits for the small
   model (default: `--upstream-timeout`).
 - New metrics: `posteriorcache_batch_promoted_total`,
   `posteriorcache_cascade_format_rejected_total`,
   `posteriorcache_cascade_small_errors_total`,
+  `posteriorcache_cascade_large_early_total`,
   `posteriorcache_cascade_small_paused_total` and
   `posteriorcache_cascade_small_healthy`.
 - CI runs `ruff check` with a pinned version; `pip install -e ".[dev]"` installs it.
