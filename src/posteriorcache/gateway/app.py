@@ -78,7 +78,7 @@ from .anthropic import (
 from .backends import Backend, ChatResponse, list_models, prompt_tokens
 from .batches import BatchError, BatchStore
 from .cache_control import CacheDirectives, parse_cache_control
-from .cascade import current_category
+from .cascade import CascadeBackend, current_category
 from .costroute import current_deadline
 from .drain import DrainMiddleware, DrainState
 from .embeddings import BadEmbeddingRequest, EmbeddingService
@@ -285,8 +285,8 @@ def create_app(
 
     ``snapshot`` persists ``cache``: it is restored when the app starts, saved
     periodically, and saved again on shutdown (warm restarts). The embedding
-    cache, semantic cache and stored responses are persisted with it unless
-    the snapshotter already names them.
+    cache, semantic cache, stored responses and what a model cascade learned
+    are persisted with it unless the snapshotter already names them.
 
     ``models`` pins the ids ``GET /v1/models`` lists; by default the gateway
     asks the backend (replicas' and cascade models merged).
@@ -401,6 +401,8 @@ def create_app(
         snapshot.attach_semantic(semantic)
     if snapshot is not None and responses.max_entries > 0 and snapshot.responses is None:
         snapshot.attach_responses(responses)
+    if snapshot is not None and isinstance(backend, CascadeBackend) and snapshot.cascade is None:
+        snapshot.attach_cascade(backend)
 
     def owner_of(request: Request) -> str:
         return getattr(request.state, "tenant", "default")
@@ -1608,6 +1610,9 @@ def render_prometheus(
             "# HELP posteriorcache_snapshot_restored_responses Stored /v1/responses conversations restored at startup.",
             "# TYPE posteriorcache_snapshot_restored_responses gauge",
             f"posteriorcache_snapshot_restored_responses {snapshot.responses_restored}",
+            "# HELP posteriorcache_snapshot_restored_cascade Categories whose small-model record was restored at startup.",
+            "# TYPE posteriorcache_snapshot_restored_cascade gauge",
+            f"posteriorcache_snapshot_restored_cascade {snapshot.cascade_restored}",
         ]
     if batches is not None:
         bs = batches.stats()

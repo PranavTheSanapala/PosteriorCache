@@ -1,16 +1,21 @@
 """What the cascade learned survives a restart, unless it no longer applies."""
 
+import asyncio
 import json
 
 import pytest
+from fastapi.testclient import TestClient
 from test_gateway_cascade_patience import SILENT, Server, ask, virtual, warm
 
+from posteriorcache.gateway.__main__ import build_app, build_parser
 from posteriorcache.gateway.backends import OpenAICompatibleBackend
 from posteriorcache.gateway.cascade import (
     MAX_SAVED_CATEGORIES,
     PATIENCE_SAMPLES,
     CascadeBackend,
 )
+from posteriorcache.gateway.response_cache import ResponseCache
+from posteriorcache.gateway.snapshot import CacheSnapshotter
 
 
 def cascade(small=None, **kwargs):
@@ -208,3 +213,71 @@ def test_too_few_waits_are_added_to_after_the_restart(path):
         assert patience(new) == {"reply": {"default": 1.0}}
 
     virtual(go())
+
+
+# -- through the gateway ------------------------------------------------
+
+
+def gateway(path, *flags):
+    argv = ["--cascade-small", "mock", "--cascade-small-model", "tiny", "--mock-small-quality", "0"]
+    argv += ["--mock-time-scale", "0", "--cache-snapshot", str(path), *flags]
+    return TestClient(build_app(build_parser().parse_args(argv)))
+
+
+def fail_math(client, n=30):
+    """The mock small model is never good enough here."""
+    for i in range(n):
+        body = {"model": "auto", "messages": [{"role": "user", "content": f"sum {i}"}]}
+        r = client.post(
+            "/v1/chat/completions", json=body, headers={"X-PosteriorCache-Category": "math"}
+        )
+        assert r.status_code == 200
+
+
+def test_the_gateway_saves_and_restores_it_with_the_caches(tmp_path):
+    path = tmp_path / "cache.jsonl"
+    with gateway(path) as client:
+        fail_math(client)
+        learned = client.get("/stats").json()["cascade"]["acceptance"]
+    assert learned["math"] < 0.2
+    with gateway(path) as client:
+        stats = client.get("/stats").json()
+        metrics = client.get("/metrics").text
+    assert stats["cascade"]["acceptance"] == learned
+    assert stats["snapshot"]["cascade_restored"] == 1
+    assert stats["snapshot"]["cascade_path"] == f"{path}.cascade"
+    assert "posteriorcache_snapshot_restored_cascade 1" in metrics
+
+    with gateway(path, "--cascade-restore-weight", "0") as client:
+        assert client.get("/stats").json()["cascade"]["acceptance"] == {}
+
+
+@pytest.mark.parametrize("bad", ["not json\n", "[]\n", '{"version": 1, "kind": "cascade"}\n{}\n'])
+def test_the_gateway_starts_with_a_damaged_file(tmp_path, bad):
+    path = tmp_path / "cache.jsonl"
+    (tmp_path / "cache.jsonl.cascade").write_text(bad)
+    with gateway(path) as client:
+        fail_math(client, 1)
+        assert client.get("/stats").json()["snapshot"]["failures"] == 1
+
+
+def test_no_cascade_no_file(tmp_path):
+    path = tmp_path / "cache.jsonl"
+    app = build_app(build_parser().parse_args(["--cache-snapshot", str(path)]))
+    with TestClient(app) as client:
+        assert "cascade_path" not in client.get("/stats").json()["snapshot"]
+    assert not (tmp_path / "cache.jsonl.cascade").exists()
+
+
+def test_periodic_saves_include_it(tmp_path):
+    cache = ResponseCache()
+    snap = CacheSnapshotter(cache, tmp_path / "c")
+    snap.attach_cascade(taught())
+    asyncio.run(snap.save_async())
+    assert snap.last_saved_cascade == 2
+    assert cascade().load(tmp_path / "c.cascade") == 2
+
+
+def test_a_weight_outside_0_to_1_stops_the_start(tmp_path):
+    with pytest.raises(ValueError, match="restore weight"):
+        gateway(tmp_path / "c", "--cascade-restore-weight", "2")

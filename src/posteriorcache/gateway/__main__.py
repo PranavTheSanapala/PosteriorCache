@@ -214,6 +214,15 @@ def build_parser() -> argparse.ArgumentParser:
         "first good answer (0 = wait for --cascade-small-timeout)",
     )
     p.add_argument(
+        "--cascade-restore-weight",
+        type=float,
+        default=1.0,
+        metavar="W",
+        help="with --cache-snapshot: weight of what was learned about the small model before a "
+        "restart (1 keeps it all, <1 discounts it, e.g. after an upgrade under the same name; "
+        "0 relearns). Another --cascade-small-model always starts afresh",
+    )
+    p.add_argument(
         "--mock-small-quality",
         type=float,
         default=0.7,
@@ -282,8 +291,8 @@ def build_parser() -> argparse.ArgumentParser:
         "--cache-snapshot",
         default=None,
         metavar="PATH",
-        help="persist the caches and stored /v1/responses conversations here: "
-        "restored at startup, saved periodically and on shutdown",
+        help="persist the caches, stored /v1/responses conversations and what the model "
+        "cascade learned here: restored at startup, saved periodically and on shutdown",
     )
     p.add_argument(
         "--snapshot-interval",
@@ -641,6 +650,8 @@ def build_app(args: argparse.Namespace):
     )
     if snapshot is not None and semantic is not None:
         snapshot.attach_semantic(semantic, verifier_weight=args.semantic_restore_weight)
+    if snapshot is not None and isinstance(backend, CascadeBackend):
+        snapshot.attach_cascade(backend, weight=args.cascade_restore_weight)
     ledger_flags = (args.usage_ledger, args.model_prices, args.tenant_daily_dollars, args.tenant_caps)
     ledger = (
         SpendLedger(
