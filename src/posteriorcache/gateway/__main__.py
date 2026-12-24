@@ -205,6 +205,15 @@ def build_parser() -> argparse.ArgumentParser:
         "it before the large model takes over (default: same as --upstream-timeout)",
     )
     p.add_argument(
+        "--cascade-patience",
+        type=float,
+        default=2.0,
+        metavar="TIMES",
+        help="start the large model beside a small one that has been silent for this many "
+        "times its usual wait (95th percentile per category, at least 0.25 s), and keep the "
+        "first good answer (0 = wait for --cascade-small-timeout)",
+    )
+    p.add_argument(
         "--mock-small-quality",
         type=float,
         default=0.7,
@@ -580,6 +589,7 @@ def build_app(args: argparse.Namespace):
             check_formats=not args.cascade_trust_formats,
             fail_threshold=args.fail_threshold,
             pause_s=args.eject_seconds,
+            patience=args.cascade_patience,
             seed=None,
         )
     cache = ResponseCache(

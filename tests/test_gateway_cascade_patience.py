@@ -1,6 +1,7 @@
 """The cascade starts the large model when the small one is silent too long.
 
-Runs in virtual time: a "second" here costs nothing, and order is exact."""
+Runs in virtual time (a "second" costs nothing, and order is exact), except for
+the gateway tests at the end."""
 
 import asyncio
 import sys
@@ -8,7 +9,10 @@ from pathlib import Path
 
 import httpx
 import pytest
+from fastapi.testclient import TestClient
 
+from posteriorcache.gateway.__main__ import build_app, build_parser
+from posteriorcache.gateway.app import create_app
 from posteriorcache.gateway.cascade import PATIENCE_SAMPLES, CascadeBackend, current_category
 
 sys.path.insert(0, str(Path(__file__).parent.parent / "benchmarks"))
@@ -257,3 +261,35 @@ def test_rejects_a_patience_below_one():
     for patience in (-1, 0.5, float("nan")):
         with pytest.raises(ValueError):
             cascade(Server("small", 1), Server("large", 1), patience=patience)
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_gateway_answers_past_a_silent_server_and_reports_it(stream):
+    """Over HTTP in real time, with the small server accepting and then silent."""
+    small, large = Server("small", 0.0), Server("large", 0.0)
+    c = cascade(small, large, min_patience_s=0.01, fail_threshold=1)
+    with TestClient(create_app(c)) as client:
+
+        def send(text: str):
+            body = {**BODY, "messages": [{"role": "user", "content": text}], "stream": stream}
+            return client.post("/v1/chat/completions", json=body)
+
+        for i in range(PATIENCE_SAMPLES):
+            assert send(f"q{i}").status_code == 200
+        before = c.counts["small_overtaken"]
+        small.wait_s = SILENT
+        reply = send("while silent")
+        assert reply.status_code == 200 and "large" in reply.text
+        st = client.get("/stats").json()["cascade"]
+        assert st["small_overtaken"] == before + 1 and not st["small_healthy"]
+        assert st["patience"] == 2.0 and st["patience_s"]["reply"]["default"] >= 0.01
+        text = client.get("/metrics").text
+    assert f'posteriorcache_cascade_small_errors_total{{kind="overtaken"}} {before + 1}' in text
+    assert f"posteriorcache_cascade_large_early_total {st['large_early']}" in text
+
+
+def test_patience_flag():
+    flags = ["--cascade-small", "mock", "--cascade-patience", "3.5"]
+    app = build_app(build_parser().parse_args(flags))
+    with TestClient(app) as client:
+        assert client.get("/stats").json()["cascade"]["patience"] == 3.5

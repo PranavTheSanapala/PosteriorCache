@@ -1684,10 +1684,16 @@ def render_prometheus(
             "# TYPE posteriorcache_cascade_format_rejected_total counter",
             f'posteriorcache_cascade_format_rejected_total {cs["format_rejected"]}',
             "# HELP posteriorcache_cascade_small_errors_total Small calls the large model took "
-            "over: request refused by the small server, or the server failed.",
+            "over: request refused by the small server, the server failed, or it was silent until "
+            "the large model had answered.",
             "# TYPE posteriorcache_cascade_small_errors_total counter",
             f'posteriorcache_cascade_small_errors_total{{kind="refused"}} {cs["small_refused"]}',
             f'posteriorcache_cascade_small_errors_total{{kind="failed"}} {cs["small_failed"]}',
+            f'posteriorcache_cascade_small_errors_total{{kind="overtaken"}} {cs["small_overtaken"]}',
+            "# HELP posteriorcache_cascade_large_early_total Large calls started while the small "
+            "model was still silent.",
+            "# TYPE posteriorcache_cascade_large_early_total counter",
+            f'posteriorcache_cascade_large_early_total {cs["large_early"]}',
             "# HELP posteriorcache_cascade_small_paused_total Requests sent straight to the large "
             "model because the small one's server was failing.",
             "# TYPE posteriorcache_cascade_small_paused_total counter",
