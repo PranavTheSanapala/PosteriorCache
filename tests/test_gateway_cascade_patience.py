@@ -56,11 +56,19 @@ class Server:
         yield {"id": "x", "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]}
 
 
+async def cancel_rest() -> None:
+    rest = asyncio.all_tasks() - {asyncio.current_task()}
+    for task in rest:
+        task.cancel()
+    await asyncio.gather(*rest, return_exceptions=True)
+
+
 def virtual(coro):
     loop = VirtualTimeLoop()
     try:
         return loop.run_until_complete(coro)
     finally:
+        loop.run_until_complete(cancel_rest())
         loop.close()
 
 
@@ -236,6 +244,110 @@ def test_a_model_that_got_slower_for_good_is_used_again():
 
     answers = virtual(go())
     assert answers[0] == "large" and answers[-1] == "small"
+
+
+def usual(c, commit: int | None = None) -> float:
+    return c._patience_s("commit" if commit else "reply", "default")
+
+
+@MODES
+def test_patience_does_not_grow_during_an_outage(commit):
+    small, large = Server("small", 1.0), Server("large", 3.0)
+    c = cascade(small, large, commit, fail_threshold=2, pause_s=0.0)
+
+    async def go():
+        await warm(c, commit)
+        small.wait_s = SILENT
+        during = [await ask(c, commit) for _ in range(30)]
+        small.wait_s = 1.0
+        await asyncio.sleep(100)  # past the call left running
+        after = await ask(c, commit)
+        return during, after
+
+    during, after = virtual(go())
+    assert during == [("large", 5.0)] * 30
+    assert after == ("small", 1.0)
+    assert usual(c, commit) == 2.0  # the outage's waits are forgotten
+    assert c.small_healthy and c.counts["small_late"] == 0
+    assert small.cancelled == 30  # none is left behind
+    assert c.counts["small_overtaken"] == c.counts["escalated"] == 30
+    assert c.counts["small_failed"] == 0
+
+
+def test_stragglers_count_once_the_small_model_replies():
+    small, large = Server("small", 1.0), Server("large", 3.0)
+    c = cascade(small, large)
+
+    async def go():
+        await warm(c)
+        for _ in range(3):  # never two in a row
+            small.wait_s = SILENT
+            await ask(c)
+            assert small.cancelled == c.counts["small_overtaken"]
+            small.wait_s = 1.0
+            await ask(c)
+
+    virtual(go())
+    assert usual(c) == 10.0  # twice the 5 s they were given
+
+
+@MODES
+def test_a_late_reply_shows_the_server_is_slow_not_silent(commit):
+    small, large = Server("small", 1.0), Server("large", 3.0)
+    c = cascade(small, large, commit)
+
+    async def go():
+        await warm(c, commit)
+        small.wait_s = 12.0
+        for _ in range(2):
+            assert await ask(c, commit) == ("large", 5.0)
+        assert usual(c, commit) == 2.0  # not known yet
+        assert small.cancelled == 1  # the first; the second runs on
+        await asyncio.sleep(10)
+
+    virtual(go())
+    assert small.cancelled == 1
+    assert c.counts["small_late"] == 1
+    assert usual(c, commit) == 10.0  # 95th percentile of 20 x 1 s, 5 s and 12 s, twice
+    assert c.small_faults == 2  # still too late to be of use
+    assert c.counts["small_overtaken"] == c.counts["escalated"] == 2
+    assert c.posteriors["default"].b == 1.0
+    assert c.small_tokens > 0
+
+
+def test_a_call_left_running_ends_with_its_error_or_its_limit():
+    small, large = Server("small", 1.0), Server("large", 3.0)
+    c = cascade(small, large, fail_threshold=10)
+
+    async def go():
+        await warm(c)
+        small.wait_s, small.error = 8.0, httpx.ReadTimeout("silent")
+        await ask(c)
+        await ask(c)
+        await asyncio.sleep(10)
+        assert (small.cancelled, c.small_faults) == (1, 2)  # its error is not a third fault
+        small.wait_s = SILENT
+        await ask(c)
+        await asyncio.sleep(14.9)  # 10 times the patience of 2 s, 5 s of them already gone
+        assert small.cancelled == 1
+        await asyncio.sleep(0.2)
+        assert small.cancelled == 2
+
+    virtual(go())
+    assert c.counts["small_failed"] == c.counts["small_late"] == 0
+
+
+def test_only_one_overtaken_call_is_left_running():
+    small, large = Server("small", 1.0), Server("large", 3.0)
+    c = cascade(small, large, fail_threshold=10**9)
+
+    async def go():
+        await warm(c)
+        small.wait_s = SILENT
+        await asyncio.gather(*(ask(c) for _ in range(8)))
+        return small.cancelled
+
+    assert virtual(go()) == 7
 
 
 @MODES

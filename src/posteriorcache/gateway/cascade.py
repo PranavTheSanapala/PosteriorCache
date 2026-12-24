@@ -52,6 +52,15 @@ large model is started beside it and the first acceptable answer wins. If that
 is the large model's, the small call is dropped and counts as a server failure,
 which is how a silent server gets paused long before its first timeout.
 
+All that a dropped call says about the usual wait is that it was longer, and in
+an outage not even that. So these waits are set aside until the small model is
+heard from again. If it was never paused they were stragglers and count; if it
+was down they are forgotten, or patience would grow with every request the
+outage held up. A server that got slower for good looks the same as a silent one
+from here, so when a second call in a row is overtaken, one is left running for
+a while: a late reply shows the server is slow, not silent, and all the waits
+count.
+
 What the cascade learned (acceptance per category, usual waits) can be saved
 and loaded (:meth:`CascadeBackend.save`), so a restarted gateway does not pay
 for hopeless small calls again and is not helpless against a silent server until
@@ -72,6 +81,7 @@ import math
 import os
 import random
 import time
+from collections import deque
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -136,6 +146,12 @@ _SERVER_WIDE = (401, 403, 404, 407, 408, 429)
 # Small replies to see before judging one of them overdue.
 PATIENCE_SAMPLES = 20
 
+# How long an overtaken small call may run on, in multiples of the patience it
+# exceeded. A server slower than that is as good as silent.
+LATE_REPLY_LIMIT = 10
+# Overtaken waits set aside until the small model replies.
+MAX_UNSETTLED_WAITS = 512
+
 CASCADE_SNAPSHOT_VERSION = 1
 # Categories come from a client's header, so a file must not keep them all.
 MAX_SAVED_CATEGORIES = 1000
@@ -143,6 +159,19 @@ MAX_SAVED_CATEGORIES = 1000
 
 class _SmallRefused(Exception):
     """The small model's server refused the request; ask the large one."""
+
+
+@dataclass
+class _Attempt:
+    """One request's call to the small model."""
+
+    wait_for: str  # a whole "reply", or enough of a stream to "commit"
+    category: str
+    started: float  # event loop time
+    late: bool = False  # the large model has answered instead
+
+    def waited(self) -> float:
+        return asyncio.get_running_loop().time() - self.started
 
 
 @dataclass
@@ -217,6 +246,9 @@ class CascadeBackend:
         # How long the small model keeps requests waiting, by (what for,
         # category), and by (what for, None) for categories still unknown.
         self._waits: dict[tuple[str, str | None], HedgePolicy] = {}
+        # Waits of overtaken calls, not yet known to be stragglers or an outage.
+        self._unsettled: deque[tuple[str, str, float]] = deque(maxlen=MAX_UNSETTLED_WAITS)
+        self._late_call: asyncio.Task | None = None  # the overtaken call still running
         self.fail_threshold, self.pause_s, self.clock = fail_threshold, pause_s, clock
         self.small_faults = 0  # server failures since the small model last replied
         self.paused_until = 0.0
@@ -247,6 +279,7 @@ class CascadeBackend:
             "small_failed": 0,
             "small_paused": 0,
             "small_overtaken": 0,
+            "small_late": 0,
             "large_early": 0,
             "stream_committed": 0,
             "stream_aborted": 0,
@@ -305,13 +338,18 @@ class CascadeBackend:
         """Note a failed small call; True if it was only this request that
         the server refused."""
         if is_refusal(exc):
-            self.small_faults = 0  # the server is up
+            self._small_is_up()
             self.counts["small_refused"] += 1
             return True
         log_failure("cascade: small model failed", exc)
         self.counts["small_failed"] += 1
         self._small_fault()
         return False
+
+    def _small_is_up(self) -> None:
+        """The small model's server dealt with a request in time."""
+        self._settle_waits(count=self.small_healthy)
+        self.small_faults = 0
 
     def _small_fault(self) -> None:
         self.small_faults += 1
@@ -331,6 +369,45 @@ class CascadeBackend:
         self._waits_of(wait_for, category).observe(seconds)
         self._waits_of(wait_for, None).observe(seconds)
 
+    def _settle_waits(self, count: bool) -> None:
+        """Count the waits of overtaken calls, or forget them."""
+        if count:
+            for wait in self._unsettled:
+                self._note_wait(*wait)
+        self._unsettled.clear()
+
+    def _late_reply(self, attempt: _Attempt) -> None:
+        """An overtaken call was answered after all: the server is slow, not
+        silent. It stays paused, as its answers still come too late to use, until
+        patience has caught up with it."""
+        self.counts["small_late"] += 1
+        self._note_wait(attempt.wait_for, attempt.category, attempt.waited())
+        self._settle_waits(count=True)
+
+    def _overtaken(self, attempt: _Attempt) -> bool:
+        """The large model answered first. True if the small call should run on
+        to show whether its server is slow or silent."""
+        attempt.late = True
+        in_a_row = self.small_faults > 0
+        self._small_fault()
+        if in_a_row and (self._late_call is None or self._late_call.done()):
+            return True
+        self._unsettled.append((attempt.wait_for, attempt.category, attempt.waited()))
+        return False
+
+    async def _run_on(
+        self, call: asyncio.Future, seconds: float, close: Callable[[], Awaitable[None]] | None
+    ) -> None:
+        """Give an overtaken small call ``seconds`` more to answer. Its reply is
+        noted by the attempt itself; nobody is waiting for the answer."""
+        try:
+            await asyncio.wait({call}, timeout=seconds)
+        finally:
+            call.cancel()
+            await asyncio.gather(call, return_exceptions=True)
+            if close is not None:
+                await close()
+
     def _patience_s(self, wait_for: str, category: str) -> float | None:
         """Seconds to wait for the small model before also asking the large
         one, or None to wait for as long as it takes."""
@@ -346,19 +423,23 @@ class CascadeBackend:
         self,
         wait_for: str,
         category: str,
-        small: Callable[[], Awaitable[Any]],
+        small: Callable[[_Attempt], Awaitable[Any]],
         large: Callable[[], Awaitable[Any]],
+        close_small: Callable[[], Awaitable[None]] | None = None,
     ) -> tuple[bool, Any]:
         """Get an answer, or the start of one, from the model that should give
         it: ``(True, small's)`` or ``(False, large's)``. ``small`` returns None
-        when its reply is not good enough. The call not used is cancelled."""
+        when its reply is not good enough. The call not used is cancelled, except
+        for a small one that is left to run on (:meth:`_overtaken`); that is
+        cleaned up with ``close_small``."""
         if not self._wants_small(category):
             return False, await large()
-        started = asyncio.get_running_loop().time()
-        small_task = asyncio.ensure_future(small())
+        attempt = _Attempt(wait_for, category, asyncio.get_running_loop().time())
+        patience = self._patience_s(wait_for, category)
+        small_task: asyncio.Future | None = asyncio.ensure_future(small(attempt))
         large_task: asyncio.Future | None = None
         try:
-            await asyncio.wait({small_task}, timeout=self._patience_s(wait_for, category))
+            await asyncio.wait({small_task}, timeout=patience)
             if not small_task.done():
                 self.counts["large_early"] += 1
                 large_task = asyncio.ensure_future(large())
@@ -366,11 +447,12 @@ class CascadeBackend:
                 if not small_task.done() and large_task.exception() is None:
                     self.counts["small_overtaken"] += 1
                     self.counts["escalated"] += 1
-                    self._small_fault()
-                    # A lower bound on the wait. Without it a small model that
-                    # got slower for good would be judged by its past forever.
-                    waited = asyncio.get_running_loop().time() - started
-                    self._note_wait(wait_for, category, waited)
+                    if self._overtaken(attempt):
+                        left = max(0.0, LATE_REPLY_LIMIT * patience - attempt.waited())
+                        self._late_call = asyncio.create_task(
+                            self._run_on(small_task, left, close_small)
+                        )
+                        small_task = None  # no longer this request's to cancel
                     return False, large_task.result()
                 await asyncio.wait({small_task})  # if the large one failed, it may still answer
             refused = False
@@ -457,11 +539,10 @@ class CascadeBackend:
             return False
         return True
 
-    async def _try_small(self, body: ChatRequest, category: str) -> ChatResponse | None:
+    async def _try_small(self, body: ChatRequest, attempt: _Attempt) -> ChatResponse | None:
         """Ask the small model; return its reply if accepted, else None.
         Raises :class:`_SmallRefused` if its server refused the request."""
         self.counts["small_tried"] += 1
-        started = asyncio.get_running_loop().time()
         try:
             reply = await self.small.complete(self._with_model(body, self.small_model, logprobs=True))
         except asyncio.CancelledError:
@@ -470,15 +551,20 @@ class CascadeBackend:
         except Exception as exc:
             if self.policy == "small":
                 raise
+            if attempt.late:  # counted when it was overtaken
+                return None
             self.counts["escalated"] += 1
             if self._small_error(exc):
                 raise _SmallRefused from exc
             return None
-        self.small_faults = 0
-        self._note_wait("reply", category, asyncio.get_running_loop().time() - started)
         self.small_tokens += self._tokens(reply)
+        if attempt.late:
+            self._late_reply(attempt)
+            return None
+        self._small_is_up()
+        self._note_wait(attempt.wait_for, attempt.category, attempt.waited())
         ok = self._accepts(body, reply)
-        self.observe(category, ok)
+        self.observe(attempt.category, ok)
         if ok:
             self.counts["small_accepted"] += 1
             if not body.get("logprobs"):
@@ -510,7 +596,7 @@ class CascadeBackend:
             return reply
 
         _, reply = await self._first_answer(
-            "reply", category, lambda: self._try_small(body, category), large
+            "reply", category, lambda attempt: self._try_small(body, attempt), large
         )
         return reply
 
@@ -528,14 +614,27 @@ class CascadeBackend:
         large = self._relay(self.large, self._with_model(body, self.large_model))
         early = self.stream_commit_tokens > 0
         if early:
-            small = self._stream_small(body, category)
-            attempt = lambda: anext(small, None)
+            small: AsyncIterator[dict] | None = None
+
+            def ask_small(attempt: _Attempt) -> Awaitable[Any]:
+                nonlocal small
+                small = self._stream_small(body, attempt)
+                return anext(small, None)
+
+            async def close_small() -> None:
+                if small is not None:
+                    await small.aclose()
         else:
             plain = {k: v for k, v in body.items() if k not in ("stream", "stream_options")}
-            attempt = lambda: self._try_small(plain, category)
+            ask_small = lambda attempt: self._try_small(plain, attempt)
+            close_small = None
         try:
             by_small, first = await self._first_answer(
-                "commit" if early else "reply", category, attempt, lambda: anext(large, None)
+                "commit" if early else "reply",
+                category,
+                ask_small,
+                lambda: anext(large, None),
+                close_small,
             )
             if by_small and not early:
                 for chunk in response_to_chunks(first):
@@ -547,7 +646,8 @@ class CascadeBackend:
                 yield chunk
         finally:
             await large.aclose()
-            if early:
+            # One that is still running was left to run on, and is closed there.
+            if early and small is not None and not small.ag_running:
                 await small.aclose()
 
     async def _relay(self, backend: Backend, body: ChatRequest) -> AsyncIterator[dict]:
@@ -575,7 +675,7 @@ class CascadeBackend:
         values = [t["logprob"] for t in logprobs if isinstance(t, dict) and "logprob" in t]
         return not values or sum(values) / len(values) >= self.min_logprob
 
-    async def _stream_small(self, body: ChatRequest, category: str) -> AsyncIterator[dict]:
+    async def _stream_small(self, body: ChatRequest, attempt: _Attempt) -> AsyncIterator[dict]:
         """Stream the small model, holding chunks back until
         ``stream_commit_tokens`` logprobs have been seen, or to the end when the
         reply's format has to be checked. Yields nothing if the attempt is
@@ -596,7 +696,6 @@ class CascadeBackend:
         may_be_json = bool(body.get("tools"))
         json_only = checking and wanted_format(body) is not None
         failure: Exception | None = None
-        started = asyncio.get_running_loop().time()
         source = self.small.stream(self._with_model(body, self.small_model, logprobs=True))
         try:
             async for chunk in source:
@@ -618,9 +717,12 @@ class CascadeBackend:
                         decided = False
                         break
                 if sure and not json_only and not (checking and acc.tool_calls):
+                    if attempt.late:
+                        self._late_reply(attempt)
+                        return
                     decided = True
                     self.counts["stream_committed"] += 1
-                    self._note_wait("commit", category, asyncio.get_running_loop().time() - started)
+                    self._note_wait(attempt.wait_for, attempt.category, attempt.waited())
                     for c in held:
                         yield c
                     held.clear()
@@ -629,8 +731,11 @@ class CascadeBackend:
             if self.policy == "small":
                 raise
         else:
+            if attempt.late:
+                self._late_reply(attempt)
+                return
             if not decided:
-                self._note_wait("commit", category, asyncio.get_running_loop().time() - started)
+                self._note_wait(attempt.wait_for, attempt.category, attempt.waited())
             if decided is None:  # short reply: finished before the commit point
                 decided = self._accepts(body, acc.response())
                 if decided:
@@ -647,8 +752,10 @@ class CascadeBackend:
             if failure is None or acc.chunks:  # a call that never started cost nothing
                 self.small_tokens += int(seen)
         if failure is None:
-            self.small_faults = 0
-        if failure is not None:
+            self._small_is_up()
+        else:
+            if attempt.late:  # counted when it was overtaken
+                return
             refused = self._small_error(failure)
             if decided:  # the client has seen part of the answer
                 raise failure
@@ -656,7 +763,7 @@ class CascadeBackend:
             if refused:
                 raise _SmallRefused from failure
             return
-        self.observe(category, bool(decided))
+        self.observe(attempt.category, bool(decided))
         if decided:
             self.counts["small_accepted"] += 1
         else:
