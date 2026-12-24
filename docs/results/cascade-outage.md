@@ -78,7 +78,8 @@ The same traffic without an outage. The small model's median reply takes 0.5 s a
   requests start a large call, even when reply times vary a lot (spread 1.0).
   It is meant for outages: it does not shorten the normal tail.
 - What is usual has to be learned first. Until the small model has answered 20
-  requests since the gateway started, only `--cascade-small-timeout` helps.
+  requests, only `--cascade-small-timeout` helps. With `--cache-snapshot` that
+  is once, not after every restart ([results](cascade-restart.md)).
 - The price of pausing is a slower return: up to one pause plus one timeout after
   the server is back (13 s at worst here), during which the large model is used.
 

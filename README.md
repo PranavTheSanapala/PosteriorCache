@@ -180,6 +180,9 @@ after a restart; [results](docs/results/gateway-restart.md)). The semantic
 cache and its verifier's learned thresholds are saved alongside, so a deploy
 does not restart the verifier's learning ([results](docs/results/verified-semantic-cache.md#surviving-a-restart)),
 and so are the Responses API's stored conversations ([docs](docs/responses-api.md#across-restarts)).
+What the model cascade learned about its small model is kept too, so a server
+that goes silent during a deploy does not hold requests until the timeout
+([results](docs/results/cascade-restart.md)).
 Saves run off the event loop: writing 63 MB of caches delays open streams by
 about 3 ms at p99 instead of over 500 ms ([results](docs/results/snapshot-pause.md)).
 

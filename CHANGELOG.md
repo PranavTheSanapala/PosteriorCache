@@ -76,6 +76,10 @@ minor versions.
   `--cascade-patience` times (default 2) its usual wait, and keeps the first good
   answer. A silent server no longer holds requests until the timeout. This can
   mean a few extra large calls; `--cascade-patience 0` turns it off.
+- The cascade keeps what it learned (acceptance per category, usual waits)
+  across restarts, in `<--cache-snapshot path>.cascade`. It starts afresh for
+  another small model. New flag: `--cascade-restore-weight`, to discount old
+  evidence after an upgrade under the same name.
 - Fixed: cascade streams that the client left early were missing from the small
   model's token count.
 - New flag: `--cascade-small-timeout`, how long a request waits for the small
@@ -84,8 +88,9 @@ minor versions.
   `posteriorcache_cascade_format_rejected_total`,
   `posteriorcache_cascade_small_errors_total`,
   `posteriorcache_cascade_large_early_total`,
-  `posteriorcache_cascade_small_paused_total` and
-  `posteriorcache_cascade_small_healthy`.
+  `posteriorcache_cascade_small_paused_total`,
+  `posteriorcache_cascade_small_healthy` and
+  `posteriorcache_snapshot_restored_cascade`.
 - CI runs `ruff check` with a pinned version; `pip install -e ".[dev]"` installs it.
 
 ## 1.0.0rc1 (2026-12-22)
