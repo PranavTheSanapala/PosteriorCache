@@ -32,6 +32,8 @@ vice versa (covered by `tests/test_gateway_anthropic.py`).
 | `thinking` blocks | `reasoning_content` / `reasoning` ([below](#thinking)) |
 | user `tool_result` blocks | `tool` messages (before the user's text) |
 | `tools[].input_schema`, `tool_choice` auto/any/none/tool | function tools, `auto`/`required`/`none`/named |
+| `tools[].strict` | `strict` on the function |
+| `output_config.format` | `response_format` ([below](#structured-outputs)) |
 | `stop_sequences`, `metadata.user_id` | `stop`, `user` |
 | `x-api-key` header | `Authorization: Bearer` (tenant keys work unchanged) |
 | `stop_reason` end_turn / max_tokens / tool_use | `finish_reason` stop / length / tool_calls |
@@ -104,6 +106,38 @@ fields it does not know. Say which server you run with `--reasoning-control`
 With any setting, an unknown `thinking.type` or effort, or a `budget_tokens`
 under 1024, is a 400.
 
+## Structured outputs
+
+`output_config.format` is sent on as a strict `response_format`, so the SDK's
+`parse` helper works against any model server that enforces JSON schemas:
+
+```python
+class Order(pydantic.BaseModel):
+    name: str
+    seats: int
+
+msg = client.messages.parse(
+    model="my-model", max_tokens=256, output_format=Order,
+    messages=[{"role": "user", "content": "Ada wants 3 seats"}],
+)
+msg.parsed_output  # Order(name='Ada', seats=3)
+```
+
+- The schema is part of the cache key: an answer is only reused for the same
+  schema, in the semantic cache too.
+- The gateway does not check answers against the schema. A server that does not
+  know `response_format` may ignore it, or refuse it with an error that reaches
+  the client.
+- OpenAI's strict mode wants every property in `required` and
+  `additionalProperties: false`. It refuses schemas with optional fields that
+  Anthropic's API accepts.
+- When the model declines, `stop_reason` is `refusal` and the text block holds
+  its explanation. Check it before parsing, and check for `max_tokens`, which
+  can cut the JSON short.
+- The beta's top-level `output_format` is accepted. A format that is not
+  `json_schema`, one without a schema, or one combined with a prefilled
+  assistant turn is a 400.
+
 ## Counting tokens, with a cost preview
 
 `POST /v1/messages/count_tokens` (`client.messages.count_tokens(...)` in the
@@ -136,7 +170,7 @@ Tenant API keys apply as on `/v1/messages`. `/stats` reports
 * Without `--reasoning-control`, `thinking` only changes what is shown: hidden
   reasoning is still generated and billed. `budget_tokens` is only enforced by
   vLLM. Effort set on a single message is not supported.
-* `output_config.format` (structured outputs) is ignored for now.
+* Whether a [schema](#structured-outputs) is enforced is up to the model server.
 * `redacted_thinking` blocks, and blocks from Anthropic's API whose text was
   omitted, cannot be read here and are dropped.
 * Token counts are estimates (about 4 characters per token), not the target

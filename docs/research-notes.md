@@ -241,3 +241,8 @@ Ideas brief from Kalyan, Dec 14, 2026; sources above checked the same day.
 - vLLM ([reasoning outputs](https://docs.vllm.ai/en/latest/features/reasoning_outputs/)) maps Messages `disabled` and `between_tools` to `reasoning_effort: none`, `budget_tokens` to `thinking_token_budget`, and lets `adaptive` pin nothing.
 - DeepSeek ([thinking mode](https://api-docs.deepseek.com/guides/thinking_mode)) has its own `thinking: {type}` switch, and `low`/`high`/`max` efforts it maps the other names onto. It documents no token budget.
 - Our use: one operator setting picks the wording, off by default because strict servers refuse unknown fields. Guessing per upstream would turn a wrong guess into a 400 for every request.
+
+## Structured outputs across APIs (2026-12-24)
+- Anthropic ([structured outputs](https://platform.claude.com/docs/en/build-with-claude/structured-outputs)) takes `output_config.format` with a bare schema; the beta's `output_format` is deprecated, prefilled turns are incompatible, and refusals or the token limit can still end an answer early.
+- vLLM ([structured outputs](https://docs.vllm.ai/en/latest/features/structured_outputs.html)) and OpenAI ([guide](https://developers.openai.com/api/docs/guides/structured-outputs)) take the schema inside `response_format`, with a name. OpenAI reports a refusal in its own message field.
+- Our use: always send `strict: true`, since OpenAI only guarantees the schema with it. The price is that its strict mode refuses some schemas Anthropic accepts, such as ones with optional fields.

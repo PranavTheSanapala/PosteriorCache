@@ -54,6 +54,11 @@ minor versions.
   words. The default, `off`, keeps them out of the request, as before.
 - Changed: `/v1/messages` answers 400 to an unknown `thinking.type` or effort and
   to a `budget_tokens` under 1024. They used to be ignored.
+- Fixed: `/v1/messages` ignored `output_config.format` and `strict` on tools, so
+  clients that asked for JSON got free text. Both now reach the model server.
+  An unusable format is a 400.
+- Fixed: on `/v1/messages`, a chat server's `refusal` arrived as an empty answer
+  with `end_turn`. It is now a text block with `stop_reason: "refusal"`.
 - New metric: `posteriorcache_batch_promoted_total`.
 - CI runs `ruff check` with a pinned version; `pip install -e ".[dev]"` installs it.
 

@@ -115,5 +115,6 @@ See [docs/research-notes.md](docs/research-notes.md) for the ideas behind these.
 - [x] Lossless streams: reasoning, thought signatures and other server-specific fields survive caching and replay; every streamed token is billed, and the usage chunk goes only to clients that ask ([docs](docs/usage-accounting.md#streams-without-a-usage-block))
 - [x] Reasoning on the translated APIs: `thinking` blocks on `/v1/messages` and `reasoning` items on `/v1/responses`, streamed, cached and sent back in tool loops ([Messages](docs/anthropic-api.md#thinking), [Responses](docs/responses-api.md#reasoning))
 - [x] Let `/v1/messages` clients control reasoning, not just its display: `--reasoning-control` passes `thinking` and `output_config.effort` on in the words of OpenAI-style, vLLM or DeepSeek servers ([docs](docs/anthropic-api.md#how-much-the-model-reasons))
-- [ ] Structured outputs on `/v1/messages`: translate `output_config.format`, ignored today, to `response_format`
+- [x] Structured outputs on `/v1/messages`: `output_config.format` and strict tools reach the model server, and refusals are reported as refusals ([docs](docs/anthropic-api.md#structured-outputs))
+- [ ] Model cascade: when a request has a schema, escalate a small model's answer that is not valid JSON, however confident its logprobs
 - [ ] v1.0.0: tag and GitHub release once the release candidate has settled
