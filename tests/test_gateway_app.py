@@ -3,6 +3,7 @@ import asyncio
 import httpx
 import pytest
 from fastapi.testclient import TestClient
+from settling import settle
 
 from posteriorcache.gateway.app import create_app
 from posteriorcache.gateway.backends import MockBackend
@@ -55,7 +56,7 @@ def test_concurrent_identical_requests_are_coalesced():
                 asyncio.create_task(client.post("/v1/chat/completions", json=body("same")))
                 for _ in range(5)
             ]
-            await asyncio.sleep(0.05)
+            await settle()
             backend_delay.set()
             return await asyncio.gather(*tasks)
 
@@ -214,7 +215,7 @@ def test_scheduler_sheds_when_queue_is_full_but_hits_skip_it():
                 asyncio.create_task(client.post("/v1/chat/completions", json=body(f"q{i}")))
                 for i in range(3)
             ]
-            await asyncio.sleep(0.05)
+            await settle()
             hit = await client.post("/v1/chat/completions", json=body("warm"))
             gate.set()
             return hit, await asyncio.gather(*tasks)
@@ -421,9 +422,9 @@ def test_concurrent_identical_streams_share_one_upstream_stream():
         transport = httpx.ASGITransport(app=app)
         async with httpx.AsyncClient(transport=transport, base_url="http://gw") as client:
             tasks = [asyncio.create_task(client.post("/v1/chat/completions", json=req)) for _ in range(4)]
-            await asyncio.sleep(0.05)
+            await settle()
             plain = asyncio.create_task(client.post("/v1/chat/completions", json=body("fan out")))
-            await asyncio.sleep(0.05)
+            await settle()
             gate.set()
             return await asyncio.gather(*tasks), await plain
 
@@ -446,11 +447,11 @@ def test_stream_joins_inflight_plain_request():
         transport = httpx.ASGITransport(app=app)
         async with httpx.AsyncClient(transport=transport, base_url="http://gw") as client:
             plain = asyncio.create_task(client.post("/v1/chat/completions", json=body("mixed")))
-            await asyncio.sleep(0.05)
+            await settle()
             streamed = asyncio.create_task(
                 client.post("/v1/chat/completions", json={**body("mixed"), "stream": True})
             )
-            await asyncio.sleep(0.05)
+            await settle()
             gate.set()
             return await plain, await streamed
 
@@ -487,7 +488,7 @@ def test_streamed_fanout_failure_reaches_every_waiter_and_is_not_cached():
                     return "error"
 
             tasks = [asyncio.create_task(attempt()) for _ in range(3)]
-            await asyncio.sleep(0.05)
+            await settle()
             gate.set()
             return await asyncio.gather(*tasks)
 
@@ -510,7 +511,7 @@ def test_stream_coalescing_can_be_disabled():
         transport = httpx.ASGITransport(app=app)
         async with httpx.AsyncClient(transport=transport, base_url="http://gw") as client:
             tasks = [asyncio.create_task(client.post("/v1/chat/completions", json=req)) for _ in range(3)]
-            await asyncio.sleep(0.05)
+            await settle()
             gate.set()
             return await asyncio.gather(*tasks)
 
@@ -540,9 +541,9 @@ def test_batch_priority_yields_to_interactive_and_skips_default_slo():
         async with httpx.AsyncClient(transport=transport, base_url="http://gw") as client:
             post = client.post
             first = asyncio.create_task(post("/v1/chat/completions", json=body("first")))
-            await asyncio.sleep(0.02)
+            await settle()
             bulk = asyncio.create_task(post("/v1/chat/completions", json=body("bulk"), headers=batch))
-            await asyncio.sleep(0.02)
+            await settle()
             chat = asyncio.create_task(
                 post(
                     "/v1/chat/completions",
@@ -550,6 +551,7 @@ def test_batch_priority_yields_to_interactive_and_skips_default_slo():
                     headers={"X-PosteriorCache-Deadline-Ms": "5000"},
                 )
             )
+            await settle()
             await asyncio.sleep(0.3)  # past the default SLO
             gate.set()
             return await asyncio.gather(first, bulk, chat)
@@ -610,11 +612,11 @@ def test_waiters_get_the_answer_when_the_first_caller_is_cancelled(waiter_stream
         transport = httpx.ASGITransport(app=app)
         async with httpx.AsyncClient(transport=transport, base_url="http://gw") as client:
             first = asyncio.create_task(client.post(url, json=body("same")))
-            await asyncio.sleep(0.02)
+            await settle()
             joined = asyncio.create_task(
                 client.post(url, json=body("same") | {"stream": waiter_streams})
             )
-            await asyncio.sleep(0.02)
+            await settle()
             first.cancel()
             await asyncio.gather(first, return_exceptions=True)
             gate.set()

@@ -2,6 +2,7 @@ import asyncio
 import json
 
 from fastapi.testclient import TestClient
+from settling import settle
 
 from posteriorcache.gateway.app import create_app
 from posteriorcache.gateway.backends import MockBackend, prompt_tokens
@@ -196,7 +197,7 @@ def test_abandoned_cacheable_stream_bills_full_usage_when_shared_call_ends():
         await asyncio.wait_for(leave_after_first_chunk(app, req), 5)
         assert ledger.query("alice")["data"] == []  # upstream still running: nothing booked yet
         gate.set()
-        await asyncio.sleep(0.05)
+        await settle()
 
     asyncio.run(scenario())
     (row,) = ledger.query("alice")["data"]
@@ -345,7 +346,7 @@ def test_quote_sees_identical_call_in_flight_as_coalesced():
         transport = httpx.ASGITransport(app=app)
         async with httpx.AsyncClient(transport=transport, base_url="http://t") as c:
             sent = asyncio.create_task(c.post("/v1/chat/completions", json=body("x")))
-            await asyncio.sleep(0.05)
+            await settle()
             q = (await c.post("/v1/chat/completions/quote", json=body("x"))).json()
             gate.set()
             await sent

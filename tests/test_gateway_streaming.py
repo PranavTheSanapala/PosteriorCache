@@ -1,6 +1,7 @@
 import asyncio
 
 import pytest
+from settling import settle
 
 from posteriorcache.gateway.streaming import (
     DONE,
@@ -97,9 +98,9 @@ def test_fanout_late_subscriber_gets_whole_stream():
         done = []
         fan = StreamFanout(_gated(chunks, gate), on_done=done.append)
         early = asyncio.create_task(_collect(fan.subscribe()))
-        await asyncio.sleep(0.01)  # pump is parked mid-stream
+        await settle()  # pump is parked mid-stream
         late = asyncio.create_task(_collect(fan.subscribe()))
-        await asyncio.sleep(0.01)
+        await settle()
         gate.set()
         return await early, await late, await fan.result(), fan, done
 
@@ -199,7 +200,7 @@ def test_fanout_cancels_upstream_when_last_listener_leaves_if_asked():
         await b.aclose()
         assert asked == []  # the result() waiter keeps it alive
         waiter.cancel()
-        await asyncio.sleep(0.01)
+        await settle()
         return fan, closed, asked, done
 
     fan, closed, asked, done = asyncio.run(scenario())
