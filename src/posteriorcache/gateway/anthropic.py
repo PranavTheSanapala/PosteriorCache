@@ -11,7 +11,8 @@ client is a hit for an Anthropic client asking the same thing.
 Three translations live here:
 
 * ``messages_to_chat``: request body (system, text/image blocks, tool use and
-  tool results, thinking, tools, tool_choice, stop_sequences, sampling knobs),
+  tool results, thinking, tools, tool_choice, output format, stop_sequences,
+  sampling knobs),
 * ``chat_to_message``: complete response (thinking, text and tool_use blocks,
   stop_reason, usage),
 * ``MessageStream``: OpenAI ``chat.completion.chunk`` objects to the
@@ -53,6 +54,10 @@ STOP_REASONS = {
 THINKING_TYPES = ("enabled", "adaptive", "between_tools", "disabled")
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
 MIN_THINKING_BUDGET = 1024
+
+# Messages schemas have no name. A fixed one keeps equal schemas equal in the
+# cache key.
+SCHEMA_NAME = "output"
 
 ERROR_TYPES = {
     400: "invalid_request_error",
@@ -132,16 +137,53 @@ def _thinking(body: dict) -> dict | None:
     return thinking
 
 
+def _output_config(body: dict) -> dict:
+    config = body.get("output_config")
+    if config is not None and not isinstance(config, dict):
+        raise BadMessagesRequest("output_config must be an object")
+    return config or {}
+
+
+def _response_format(body: dict) -> dict | None:
+    """``output_config.format`` as the chat API's ``response_format``.
+
+    ``output_format`` is the name it had in Anthropic's beta. The chat API
+    wants a name for the schema and only enforces it with ``strict``."""
+    where, fmt = "output_config.format", _output_config(body).get("format")
+    if body.get("output_format") is not None:
+        if fmt is not None:
+            raise BadMessagesRequest("send output_config.format or output_format, not both")
+        where, fmt = "output_format", body["output_format"]
+    if fmt is None:
+        return None
+    if not isinstance(fmt, dict) or fmt.get("type") != "json_schema":
+        raise BadMessagesRequest(f"{where}.type must be json_schema")
+    if not isinstance(fmt.get("schema"), dict):
+        raise BadMessagesRequest(f"{where}.schema must be a JSON schema object")
+    if body["messages"][-1]["role"] == "assistant":
+        raise BadMessagesRequest(f"{where} cannot be combined with a prefilled assistant turn")
+    return {"type": "json_schema",
+            "json_schema": {"name": SCHEMA_NAME, "schema": fmt["schema"], "strict": True}}
+
+
+def _tool(tool: dict) -> dict:
+    function = {
+        "name": tool["name"],
+        "description": tool.get("description", ""),
+        "parameters": tool.get("input_schema", {"type": "object"}),
+    }
+    if tool.get("strict") is not None:
+        function["strict"] = tool["strict"]
+    return {"type": "function", "function": function}
+
+
 def _reasoning_fields(body: dict, dialect: str) -> dict:
     """``thinking`` and ``output_config.effort`` in the model servers' words.
 
     ``between_tools`` (no reasoning before the first answer) is ``disabled``
     here, as in vLLM: chat servers have no such mode. ``adaptive`` leaves the
     depth to the model, so it asks for nothing but reasoning itself."""
-    config = body.get("output_config")
-    if config is not None and not isinstance(config, dict):
-        raise BadMessagesRequest("output_config must be an object")
-    effort = (config or {}).get("effort")
+    effort = _output_config(body).get("effort")
     if effort is not None and effort not in EFFORTS:
         raise BadMessagesRequest(f"output_config.effort must be one of {', '.join(EFFORTS)}")
     thinking = _thinking(body)
@@ -272,19 +314,12 @@ def messages_to_chat(body: dict, reasoning_control: str = "off") -> dict:
     if user:
         chat["user"] = user
     if body.get("tools"):
-        chat["tools"] = [
-            {
-                "type": "function",
-                "function": {
-                    "name": tool["name"],
-                    "description": tool.get("description", ""),
-                    "parameters": tool.get("input_schema", {"type": "object"}),
-                },
-            }
-            for tool in body["tools"]
-        ]
+        chat["tools"] = [_tool(tool) for tool in body["tools"]]
     if body.get("tool_choice"):
         chat["tool_choice"] = _tool_choice(body["tool_choice"])
+    response_format = _response_format(body)
+    if response_format is not None:
+        chat["response_format"] = response_format
     chat.update(_reasoning_fields(body, reasoning_control))
     return chat
 
