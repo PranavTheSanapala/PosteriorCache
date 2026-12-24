@@ -10,7 +10,7 @@ Simulated; the inputs are made up (see the top of the script).
 |---|---|---|---|
 | usual waits forgotten (before) | 122.0 s | 122.0 s | 586 |
 | restored, from 500 replies | 2.0 s | 3.0 s | 26 |
-| restored, from 50 replies | 2.0 s | 8.0 s | 25 |
+| restored, from 50 replies | 2.0 s | 3.0 s | 26 |
 
 ## Nothing is wrong
 
@@ -42,10 +42,9 @@ As above with 4 categories, but from the restart on it is good enough for {'faq'
   waits are learned from replies, and a silent server sends none, so a gateway
   that had just restarted waited the full timeout for every request. With the
   waits restored the median is the large model's own 2 s.
-- With only 50 replies on record the slowest requests take 8 s. Each request the
-  large model wins is noted as a long wait, which raises a 95th percentile of few
-  samples quickly, so patience grows during the outage. Rarely used categories
-  are affected most.
+- 50 replies on record are as good as 500. The slowest requests used to take 8 s
+  then, because patience grew during the outage
+  ([fixed](cascade-outage.md#few-replies-on-record)).
 - When nothing is wrong, forgetting costs little with few categories: about 4
   points of cost over the first 100 requests, under 1 over 1,000. It adds up with
   many categories (40 here: 13 points over the first 100 requests, 4 over 1,000)

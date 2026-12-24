@@ -75,7 +75,8 @@ minor versions.
 - The cascade starts the large model when the small one has been silent for
   `--cascade-patience` times (default 2) its usual wait, and keeps the first good
   answer. A silent server no longer holds requests until the timeout. This can
-  mean a few extra large calls; `--cascade-patience 0` turns it off.
+  mean a few extra large calls; `--cascade-patience 0` turns it off. Waits during
+  an outage do not change what counts as usual.
 - The cascade keeps what it learned (acceptance per category, usual waits)
   across restarts, in `<--cache-snapshot path>.cascade`. It starts afresh for
   another small model. New flag: `--cascade-restore-weight`, to discount old
@@ -88,6 +89,7 @@ minor versions.
   `posteriorcache_cascade_format_rejected_total`,
   `posteriorcache_cascade_small_errors_total`,
   `posteriorcache_cascade_large_early_total`,
+  `posteriorcache_cascade_small_late_total`,
   `posteriorcache_cascade_small_paused_total`,
   `posteriorcache_cascade_small_healthy` and
   `posteriorcache_snapshot_restored_cascade`.

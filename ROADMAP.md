@@ -120,5 +120,6 @@ See [docs/research-notes.md](docs/research-notes.md) for the ideas behind these.
 - [x] Model cascade: answer from the large model when the small one's server is down or refuses the request, and pause a small server that keeps failing ([results](docs/results/cascade-outage.md))
 - [x] Model cascade: start the large model when the small one is silent for longer than its usual replies take, instead of waiting for `--cascade-small-timeout`: the slowest request in a silent outage takes 3 s, not 122 s ([results](docs/results/cascade-outage.md#server-silent-120-s-timeout))
 - [x] Model cascade: keep what it learned (acceptance per category, usual waits) across restarts, like the caches do (`--cascade-restore-weight`): a server that goes silent during a deploy holds requests for 3 s, not 122 s ([results](docs/results/cascade-restart.md))
-- [ ] Model cascade: stop patience from growing during an outage in categories with few replies on record (8 s instead of 3 s at p99 after 50 replies)
+- [x] Model cascade: stop patience from growing during an outage, while still noticing a small model that got slower for good: with 50 replies on record the slowest request of a 10-minute outage takes 3 s, not 158 s ([results](docs/results/cascade-outage.md#few-replies-on-record))
+- [ ] Model cascade: limit how long a small model that got slower for good may keep requests waiting (one that takes 8 s still gets 97% of them while the large one takes 2 s)
 - [ ] v1.0.0: tag and GitHub release once the release candidate has settled

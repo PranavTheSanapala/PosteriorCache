@@ -11,7 +11,11 @@ failures in a row (``--fail-threshold 3 --eject-seconds 10``), and that plus
 starting the large model beside a small one that has been silent for twice its
 usual wait (``--cascade-patience 2``).
 
-A second table prices that patience while nothing is wrong: reply times then
+Further tables compare this with a patience that counts every overtaken wait at
+once, as it did at first: a silent server with few replies on record, and one that got
+slower for good.
+
+The last table prices that patience while nothing is wrong: reply times then
 vary (lognormal), so some healthy replies are taken for silence.
 
 Made up: both models' reply times, independent of load (and constant in the
@@ -37,6 +41,9 @@ DOWN = (60.0, 180.0)
 SMALL_S, LARGE_S = 0.5, 2.0
 SPREADS = {"0.25": 0.25, "0.5": 0.5, "1.0": 1.0}  # lognormal sigma of a healthy small reply
 PATIENCES = (0, 1, 1.5, 2, 3)
+OUTAGE_S = 600.0  # with few replies on record
+RECORDS = (20, 50, 500)  # replies on record
+SLOWER = (2.5, 4.0, 8.0)  # seconds per reply, for good
 NEVER = 10**9  # a threshold no outage reaches: escalate, but keep trying
 
 FAILURES = {  # what the caller sees: (seconds until it knows, error)
@@ -77,6 +84,15 @@ class NoFallback(CascadeBackend):
 
     def _small_error(self, exc: Exception) -> bool:
         raise exc
+
+
+class Eager(CascadeBackend):
+    """Counts an overtaken wait as a usual one at once, outage or not."""
+
+    def _overtaken(self, attempt) -> bool:
+        self._small_fault()
+        self._note_wait(attempt.wait_for, attempt.category, attempt.waited())
+        return False
 
 
 SETUPS = {  # class, failures in a row before a pause, patience
@@ -137,11 +153,52 @@ async def simulate(
     }
 
 
-def run(*setup) -> dict:
+async def few_on_record(kind: type[CascadeBackend], replies: int, seconds: float) -> dict:
+    """After ``replies`` normal replies, the small model takes ``seconds`` for
+    ``OUTAGE_S``, then its usual time again."""
+    loop = asyncio.get_running_loop()
+    small = Model("small", SMALL_S)
+    cascade = kind(small, Model("large", LARGE_S), policy="cascade", clock=loop.time)
+    for _ in range(replies):
+        await cascade.complete({"model": "auto", "messages": []})
+    small.seconds = seconds
+    start, rng, tasks = loop.time(), random.Random(0), []
+    rows: list[tuple[float, float, str]] = []
+
+    async def one() -> None:
+        sent = loop.time()
+        who = (await cascade.complete({"model": "auto", "messages": []}))["model"]
+        rows.append((sent - start, loop.time() - sent, who))
+
+    while loop.time() < start + OUTAGE_S:
+        tasks.append(asyncio.create_task(one()))
+        await asyncio.sleep(rng.expovariate(RATE))
+    patience = cascade._patience_s("reply", "default")
+    await asyncio.gather(*tasks)
+    latency = sorted(r[1] for r in rows)
+    by_small = sorted(r[0] for r in rows if r[2] == "small")
+    return {
+        "p99": latency[int(0.99 * len(latency))],
+        "max": latency[-1],
+        "patience": patience,
+        "back": by_small[0] if by_small else None,
+        "share": len(by_small) / len(rows),
+    }
+
+
+async def cancel_rest() -> None:
+    rest = asyncio.all_tasks() - {asyncio.current_task()}
+    for task in rest:
+        task.cancel()
+    await asyncio.gather(*rest, return_exceptions=True)
+
+
+def run(*setup, scenario=None) -> dict:
     loop = VirtualTimeLoop()
     try:
-        return loop.run_until_complete(simulate(*setup))
+        return loop.run_until_complete((scenario or simulate)(*setup))
     finally:
+        loop.run_until_complete(cancel_rest())
         loop.close()
 
 
@@ -165,6 +222,39 @@ def main() -> None:
                 f"| {r['dead_calls']} | {r['back']:.1f} s |"
             )
         print()
+    kinds = {"counted at once (before)": Eager, "set aside (now)": CascadeBackend}
+    print("## Few replies on record\n")
+    print(
+        f"The small model's server is silent for {OUTAGE_S:.0f} s after it has answered only "
+        "this many requests. Patience is what it has grown to by the end; 1 s is right.\n"
+    )
+    print("| replies on record | overtaken waits | p99 | slowest | patience at the end |")
+    print("|---|---|---|---|---|")
+    for replies in RECORDS:
+        for name, kind in kinds.items():
+            r = run(kind, replies, 1e6, scenario=few_on_record)
+            print(
+                f"| {replies} | {name} | {r['p99']:.1f} s | {r['max']:.1f} s "
+                f"| {r['patience']:.1f} s |"
+            )
+    print("\n## Slower for good\n")
+    print(
+        f"The small model still answers, but from now on takes longer than {SMALL_S} s. Used "
+        f"again: when the first request it answers in time is sent. Share: of the "
+        f"{OUTAGE_S:.0f} s of requests, those it answers.\n"
+    )
+    print("| a reply now takes | replies on record | overtaken waits | used again after | share | p99 |")
+    print("|---|---|---|---|---|---|")
+    for seconds in SLOWER:
+        for replies in RECORDS[1:]:
+            for name, kind in kinds.items():
+                r = run(kind, replies, seconds, scenario=few_on_record)
+                back = "never" if r["back"] is None else f"{r['back']:.0f} s"
+                print(
+                    f"| {seconds} s | {replies} | {name} | {back} | {r['share']:.0%} "
+                    f"| {r['p99']:.1f} s |"
+                )
+    print()
     print("## What patience costs while nothing is wrong\n")
     print(
         f"The same traffic without an outage. The small model's median reply takes {SMALL_S} s "

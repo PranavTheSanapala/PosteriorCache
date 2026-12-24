@@ -18,7 +18,7 @@
 | error to the client (before) | 0% | 10.0 s | 10.0 s | 631 | 0.5 s |
 | large model takes over | 100% | 12.0 s | 12.0 s | 631 | 0.5 s |
 | takes over, small one paused | 100% | 2.0 s | 12.0 s | 55 | 12.4 s |
-| paused, large one started early | 100% | 2.0 s | 3.0 s | 20 | 9.4 s |
+| paused, large one started early | 100% | 2.0 s | 3.0 s | 21 | 2.4 s |
 
 ## server silent, 120 s timeout
 
@@ -27,7 +27,7 @@
 | error to the client (before) | 0% | 120.0 s | 120.0 s | 631 | 0.5 s |
 | large model takes over | 100% | 122.0 s | 122.0 s | 631 | 0.5 s |
 | takes over, small one paused | 100% | 122.0 s | 122.0 s | 631 | 0.5 s |
-| paused, large one started early | 100% | 2.0 s | 3.0 s | 20 | 9.4 s |
+| paused, large one started early | 100% | 2.0 s | 3.0 s | 21 | 2.4 s |
 
 ## server silent, 5 s timeout
 
@@ -36,7 +36,39 @@
 | error to the client (before) | 0% | 5.0 s | 5.0 s | 631 | 0.5 s |
 | large model takes over | 100% | 7.0 s | 7.0 s | 631 | 0.5 s |
 | takes over, small one paused | 100% | 2.0 s | 7.0 s | 34 | 6.7 s |
-| paused, large one started early | 100% | 2.0 s | 3.0 s | 21 | 12.8 s |
+| paused, large one started early | 100% | 2.0 s | 3.0 s | 21 | 2.4 s |
+
+## Few replies on record
+
+The small model's server is silent for 600 s after it has answered only this many requests. Patience is what it has grown to by the end; 1 s is right.
+
+| replies on record | overtaken waits | p99 | slowest | patience at the end |
+|---|---|---|---|---|
+| 20 | counted at once (before) | 78.0 s | 318.0 s | 316.0 s |
+| 20 | set aside (now) | 3.0 s | 3.0 s | 1.0 s |
+| 50 | counted at once (before) | 38.0 s | 158.0 s | 156.0 s |
+| 50 | set aside (now) | 3.0 s | 3.0 s | 1.0 s |
+| 500 | counted at once (before) | 3.0 s | 18.0 s | 16.0 s |
+| 500 | set aside (now) | 3.0 s | 3.0 s | 1.0 s |
+
+## Slower for good
+
+The small model still answers, but from now on takes longer than 0.5 s. Used again: when the first request it answers in time is sent. Share: of the 600 s of requests, those it answers.
+
+| a reply now takes | replies on record | overtaken waits | used again after | share | p99 |
+|---|---|---|---|---|---|
+| 2.5 s | 50 | counted at once (before) | 0 s | 100% | 2.5 s |
+| 2.5 s | 50 | set aside (now) | 0 s | 100% | 2.5 s |
+| 2.5 s | 500 | counted at once (before) | 0 s | 100% | 2.5 s |
+| 2.5 s | 500 | set aside (now) | 0 s | 100% | 2.5 s |
+| 4.0 s | 50 | counted at once (before) | 17 s | 97% | 4.0 s |
+| 4.0 s | 50 | set aside (now) | 17 s | 97% | 4.0 s |
+| 4.0 s | 500 | counted at once (before) | 122 s | 79% | 4.0 s |
+| 4.0 s | 500 | set aside (now) | 122 s | 79% | 4.0 s |
+| 8.0 s | 50 | counted at once (before) | 17 s | 97% | 8.0 s |
+| 8.0 s | 50 | set aside (now) | 17 s | 97% | 8.0 s |
+| 8.0 s | 500 | counted at once (before) | 122 s | 78% | 8.0 s |
+| 8.0 s | 500 | set aside (now) | 122 s | 78% | 8.0 s |
 
 ## What patience costs while nothing is wrong
 
@@ -73,7 +105,18 @@ The same traffic without an outage. The small model's median reply takes 0.5 s a
   outage, so every request waits 122 s.
 - **Starting the large model early does.** Once the small model has been silent for
   twice its usual wait (1 s here), the large one is asked too. The slowest request
-  takes 3 s, no timeout has to be tuned, and only 20 calls reach the silent server.
+  takes 3 s, no timeout has to be tuned, and only 21 calls reach the silent server.
+- **An outage must not teach what is usual.** Every dropped call used to count as a
+  long wait, so patience grew all through an outage: with 50 replies on record the
+  slowest request of a 10-minute one took 158 s, and with 500 still 18 s. These
+  waits are now set aside until the small model replies and forgotten if it was
+  paused by then. The slowest request takes 3 s, however little is on record.
+- A server that got slower for good looks silent at first. One dropped call at a
+  time is left running for up to 10 times the patience, and a late reply makes the
+  waits count after all. The small model is used again as soon as before.
+- **That is not always welcome.** A small model that now takes 8 s gets nearly all
+  its requests back, although the large one takes 2 s. The cascade weighs cost,
+  not time; `--cascade-small-timeout` is the only limit.
 - While nothing is wrong this is cheap: at the default patience of 2, under 1% of
   requests start a large call, even when reply times vary a lot (spread 1.0).
   It is meant for outages: it does not shorten the normal tail.
@@ -81,7 +124,7 @@ The same traffic without an outage. The small model's median reply takes 0.5 s a
   requests, only `--cascade-small-timeout` helps. With `--cache-snapshot` that
   is once, not after every restart ([results](cascade-restart.md)).
 - The price of pausing is a slower return: up to one pause plus one timeout after
-  the server is back (13 s at worst here), during which the large model is used.
+  the server is back (12 s at worst here), during which the large model is used.
 
 ## What counts as what
 
@@ -99,7 +142,10 @@ The same traffic without an outage. The small model's median reply takes 0.5 s a
 - A stream that breaks after `--cascade-stream-commit` tokens were relayed ends
   with an error event, because the client already has part of the answer.
 - `--cascade-policy small` has no large model to fall back on and passes errors on.
+- The one dropped call left running does not hold a `--max-concurrency` slot. If it
+  answers, `posteriorcache_cascade_small_late_total` goes up: the small model is
+  slow, not silent. If it fails, that is not counted a second time.
 - A call that is cut short is billed for its prompt (and, in a stream, for the
   tokens seen), since the server never reports its usage.
 
-Reproduce: `python benchmarks/cascade_outage.py` (about 3 s).
+Reproduce: `python benchmarks/cascade_outage.py` (about 10 s).
