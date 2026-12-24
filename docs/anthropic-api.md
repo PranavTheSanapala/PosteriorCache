@@ -125,7 +125,8 @@ msg.parsed_output  # Order(name='Ada', seats=3)
 
 - The schema is part of the cache key: an answer is only reused for the same
   schema, in the semantic cache too.
-- The gateway does not check answers against the schema. A server that does not
+- The gateway does not check answers against the schema, except a small model's
+  in the [cascade](results/cascade-formats.md). A server that does not
   know `response_format` may ignore it, or refuse it with an error that reaches
   the client.
 - OpenAI's strict mode wants every property in `required` and

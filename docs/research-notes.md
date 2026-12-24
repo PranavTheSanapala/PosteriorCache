@@ -246,3 +246,7 @@ Ideas brief from Kalyan, Dec 14, 2026; sources above checked the same day.
 - Anthropic ([structured outputs](https://platform.claude.com/docs/en/build-with-claude/structured-outputs)) takes `output_config.format` with a bare schema; the beta's `output_format` is deprecated, prefilled turns are incompatible, and refusals or the token limit can still end an answer early.
 - vLLM ([structured outputs](https://docs.vllm.ai/en/latest/features/structured_outputs.html)) and OpenAI ([guide](https://developers.openai.com/api/docs/guides/structured-outputs)) take the schema inside `response_format`, with a name. OpenAI reports a refusal in its own message field.
 - Our use: always send `strict: true`, since OpenAI only guarantees the schema with it. The price is that its strict mode refuses some schemas Anthropic accepts, such as ones with optional fields.
+
+## Small models and schemas (2026-12-24)
+- JSONSchemaBench ([arXiv:2501.10868](https://arxiv.org/abs/2501.10868), table 4): without constrained decoding, Llama-3.2-1B matches the schema 90% of the time on simple function-call schemas and 13% on hard GitHub ones. Engines that enforce schemas reach 6% to 100%, because they do not support every keyword.
+- Our use: the cascade checks the small reply itself, on by default even for servers that enforce schemas, and keeps a separate posterior for JSON since compliance differs so much from answer quality. Result ([cascade-formats.md](results/cascade-formats.md)): with those rates confidence alone passes 48% broken JSON.

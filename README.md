@@ -202,7 +202,9 @@ worth its price, so hopeless categories go straight to the large model
 ([results](docs/results/model-cascade.md)). Add `--cascade-stream-commit 16`
 so streamed requests relay the small model live once its first 16 tokens look
 confident instead of waiting for the whole reply
-([results](docs/results/cascade-streaming.md)).
+([results](docs/results/cascade-streaming.md)). Requests with a JSON schema or
+tools also have the small reply checked against it, since a model can be sure of
+JSON that does not match ([results](docs/results/cascade-formats.md)).
 
 **Anthropic clients too**: `POST /v1/messages` serves the Anthropic Messages API
 (tools, images, streaming events) by translating to chat completions, so both

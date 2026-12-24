@@ -59,7 +59,16 @@ minor versions.
   An unusable format is a 400.
 - Fixed: on `/v1/messages`, a chat server's `refusal` arrived as an empty answer
   with `end_turn`. It is now a text block with `stop_reason: "refusal"`.
-- New metric: `posteriorcache_batch_promoted_total`.
+- Fixed: the model cascade kept a small model's confident reply even when it was
+  not the JSON the request asked for. It now checks the reply against the schema
+  and escalates if it does not match. Streamed JSON is held back until checked;
+  `--cascade-trust-formats` turns the check off.
+- Fixed: the cascade escalated every tool call by the small model. Calls that
+  match the offered tools are now kept.
+- Changed: the cascade learns requests with a JSON format or tools apart from the
+  rest, as `<category>:json` and `<category>:tools` in `/stats` and `/metrics`.
+- New metrics: `posteriorcache_batch_promoted_total` and
+  `posteriorcache_cascade_format_rejected_total`.
 - CI runs `ruff check` with a pinned version; `pip install -e ".[dev]"` installs it.
 
 ## 1.0.0rc1 (2026-12-22)
