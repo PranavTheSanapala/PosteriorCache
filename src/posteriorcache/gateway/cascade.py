@@ -33,6 +33,9 @@ small-model decode time after N tokens. JSON and tool calls can only be checked
 once complete, so they are held back to the end; an unsure start, or one that
 cannot be JSON, still cuts them off early.
 
+A request for several answers (``n`` > 1) goes to the client from the small model
+only if every answer passes these checks; streamed, each needs its N tokens.
+
 A small model that cannot answer never costs the client its answer. When its
 server refuses the request (a prompt too long for it, an option it does not
 know) the large model gets it, and if that one accepts, the category's
@@ -886,10 +889,10 @@ class CascadeBackend:
 
     async def _stream_small(self, body: ChatRequest, attempt: _Attempt) -> AsyncIterator[dict]:
         """Stream the small model, holding chunks back until
-        ``stream_commit_tokens`` logprobs of every answer have been seen, or to the end when the
-        reply's format has to be checked. Yields nothing if the attempt is
-        rejected or fails (the caller then escalates); a failure after the
-        first yield is raised. Raises :class:`_SmallRefused` like
+        ``stream_commit_tokens`` logprobs of every answer have been seen, or to
+        the end when the reply's format has to be checked. Yields nothing if the
+        attempt is rejected or fails (the caller then escalates); a failure
+        after the first yield is raised. Raises :class:`_SmallRefused` like
         :meth:`_try_small`."""
         from .streaming import StreamAccumulator
 

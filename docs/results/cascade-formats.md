@@ -56,6 +56,7 @@ Acceptance learned at 50%: GitHub easy 0.89, GitHub easy:json 0.62, GitHub hard 
   its parameters. Before this, every tool call by the small model was escalated.
 - Only definite mismatches count. `pattern`, `format`, `not`, `uniqueItems`,
   `patternProperties`, remote `$ref`s and schemas too costly to check pass.
+- With `n` > 1, every answer has to pass, and all `n` have to be there.
 - The large model's reply is not checked.
 
 With `--cascade-stream-commit`, JSON and tool calls are held back until they have

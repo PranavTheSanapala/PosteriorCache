@@ -92,6 +92,14 @@ minor versions.
   evidence after an upgrade under the same name.
 - Fixed: cascade streams that the client left early were missing from the small
   model's token count.
+- Fixed: with `n` > 1, the cascade judged a small model's reply by its first
+  answer, and sent only that one to streaming clients. Every answer now has to
+  pass and all of them arrive. Good JSON is no longer escalated for having
+  several answers in one stream.
+- Fixed: `/v1/chat/completions/quote` priced one answer whatever `n` was. It
+  covers all of them and reports `n`.
+- Fixed: `"n": null` and `"n": 1` share the cache entry of a request without `n`;
+  the first was not cached at all.
 - New flag: `--cascade-small-timeout`, how long a request waits for the small
   model (default: `--upstream-timeout`).
 - New metrics: `posteriorcache_batch_promoted_total`,
