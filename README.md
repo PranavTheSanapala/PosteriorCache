@@ -468,6 +468,7 @@ GPU-only, paying only the copy time.
 | `cli.py` | `posteriorcache-bench` comparison table |
 | `calibrate.py` | `posteriorcache-calibrate`: fit cost-model constants to `vllm bench serve` runs ([guide](docs/calibration.md)) |
 | `loadgen.py` | `posteriorcache-loadgen`: streaming TTFT/TPOT benchmark of any live OpenAI-compatible endpoint ([guide](docs/live-endpoint.md)) |
+| `compare.py` | `posteriorcache-compare`: a real model server with and without the gateway ([guide](docs/gpu-benchmark.md)) |
 | `traces.py` | Loader for the Qwen Bailian production traces |
 | `plots.py` | Dependency-free SVG charts rebuilt from `docs/results/` tables (`benchmarks/make_figures.py`) |
 | `entrypoints.py` | Console-command wrappers: `--version` and the missing-extra hint |

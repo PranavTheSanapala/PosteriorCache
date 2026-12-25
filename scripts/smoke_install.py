@@ -24,7 +24,7 @@ import venv
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-COMMANDS = ("bench", "calibrate", "gateway", "loadgen", "demo")
+COMMANDS = ("bench", "calibrate", "gateway", "loadgen", "compare", "demo")
 
 
 def make_env(root: Path, name: str, requirement: str) -> Path:
@@ -75,6 +75,10 @@ def check_gateway(bin_dir: Path, version: str) -> None:
         wait_ready(f"{url}/readyz", server)
         expect("never reached the model", run(bin_dir, "demo", "--url", url, "--requests", "40"))
         run(bin_dir, "loadgen", "--base-url", url, "--num-prompts", "8")
+        results = Path(bin_dir) / "comparison"
+        run(bin_dir, "compare", "--base-url", url, "--requests", "8", "--rounds", "1",
+            "--repeats", "0.5", "--max-tokens", "8", "--out", str(results))
+        expect("| 50% | gateway | 50% |", (results / "report.md").read_text())
         with urllib.request.urlopen(f"{url}/stats") as reply:
             running = json.load(reply)["version"]
         if running != version:

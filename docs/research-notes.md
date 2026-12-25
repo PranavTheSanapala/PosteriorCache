@@ -255,3 +255,8 @@ Ideas brief from Kalyan, Dec 14, 2026; sources above checked the same day.
 - vLLM ([OpenAI-compatible server](https://docs.vllm.ai/en/latest/serving/online_serving/openai_compatible_server/)) still serves `/v1/completions`, with `suffix` only for models that can fill in the middle.
 - NVIDIA NeMo Evaluator ([log-probability evaluations](https://docs.nvidia.com/nemo/evaluator/latest/evaluation/run-evals/logprobs.html)): scoring given answers needs a completions endpoint with `echo` and `logprobs`; chat endpoints do not do.
 - Our use: pass raw prompts to the upstream's own endpoint, never through chat, and cache each prompt of a list on its own, since evaluation runs repeat prompts in different groupings.
+
+## Comparing two paths to one server (2026-12-25)
+- vLLM ([bench serve](https://docs.vllm.ai/en/latest/cli/bench/serve/)) sends its warmup requests with their own `cache_salt`, so that they do not prime the prefix cache for the measured run.
+- NVIDIA AIPerf ([cache-bust targets](https://docs.nvidia.com/aiperf/v0.14.0/reference/cache-bust-targets.md)) puts a marker in the system message instead, which works on any server, and warns that cross-session reuse skews latency.
+- Our use: `posteriorcache-compare` tags the start of every prompt per run. Without it, whichever path runs second inherits the first one's prefill.

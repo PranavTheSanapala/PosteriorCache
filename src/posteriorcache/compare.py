@@ -164,11 +164,11 @@ def report(setup: dict[str, Any], runs: Sequence[dict[str, Any]]) -> str:
         f"up to {setup['max_tokens']} output tokens",
         "",
         "Repeats are exact copies of an earlier prompt in the same run. Cells are medians over "
-        "the rounds. \"Joined\" requests asked for an answer that was still being generated: they cost "
-        "the server nothing, but wait for that answer.",
+        "the rounds. \"Joined\" requests are the part of the answered ones that asked for an answer "
+        "still being generated: they cost the server nothing, but wait for that answer.",
         "",
     ]
-    header = ["repeats", "path", "answered by the gateway", "of these, joined", "req/s", "output tok/s",
+    header = ["repeats", "path", "answered by the gateway", "joined", "req/s", "output tok/s",
               "TTFT p50 (ms)", "TTFT p99 (ms)", "E2E p50 (ms)"]
     if gpu_price:
         header.append("$ per 1M output tokens")

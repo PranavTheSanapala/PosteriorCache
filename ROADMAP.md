@@ -126,4 +126,6 @@ See [docs/research-notes.md](docs/research-notes.md) for the ideas behind these.
 - [x] Model cascade: keep the large model's times fresh (`--cascade-refresh-large`), so the limit tightens when it gets faster: a small model that then slows down to 4 s is dropped for the large one's 1 s ([results](docs/results/cascade-outage.md#a-large-model-that-gets-faster))
 - [x] Several answers per request (`n` > 1): streams keep them apart, the model cascade judges and relays every one, not just the first, and quotes price them all ([docs](docs/results/cascade-formats.md#what-is-checked))
 - [x] `/v1/completions` for code autocomplete, base models and evaluation tools: raw prompts reach the model server untouched, and each prompt of a list is cached on its own ([docs](docs/completions-api.md))
+- [x] Benchmark kit for real hardware: `posteriorcache-compare` measures a running model server with and without the gateway, keeping the server's own prefix cache from favouring either ([guide](docs/gpu-benchmark.md))
+- [ ] Run the kit on a real GPU and publish the report (needs GPU access)
 - [ ] v1.0.0: tag and GitHub release once the release candidate has settled

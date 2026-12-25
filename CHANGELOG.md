@@ -7,6 +7,9 @@ minor versions.
 
 ## Unreleased
 
+- New: `posteriorcache-compare` measures a running model server with and without
+  the gateway and writes a report. See
+  [docs/gpu-benchmark.md](docs/gpu-benchmark.md).
 - New: `POST /v1/completions` (raw prompts, token ids, `suffix`, `echo`,
   `logprobs`), for model servers that serve it, also as a batch endpoint. Each
   prompt of a list is cached on its own. See
