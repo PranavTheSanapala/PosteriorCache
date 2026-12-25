@@ -59,12 +59,13 @@ As above with 4 categories, but from the restart on it is good enough for {'faq'
 
 `--cache-snapshot PATH` now also writes `PATH.cascade`, with the other snapshots:
 
-| Changed since the save | Acceptance per category | Usual waits |
-|---|---|---|
-| nothing, or `--cascade-cost-ratio`, `--cascade-patience`, the large model | kept | kept |
-| `--cascade-small-model` (its URL if it has no name) | dropped | dropped |
-| `--cascade-min-logprob`, `--cascade-trust-formats`, to or from policy `small` | dropped | kept |
-| `--cascade-stream-commit` | kept | kept, except for early-commit streams |
+| Changed since the save | Acceptance per category | Usual waits | Large model's usual times |
+|---|---|---|---|
+| nothing, or `--cascade-cost-ratio`, `--cascade-patience`, `--cascade-max-slowdown` | kept | kept | kept |
+| `--cascade-large-model` (its URL if it has no name) | kept | kept | dropped |
+| `--cascade-small-model` (its URL if it has no name) | dropped | dropped | dropped |
+| `--cascade-min-logprob`, `--cascade-trust-formats`, to or from policy `small` | dropped | kept | kept |
+| `--cascade-stream-commit` | kept | kept, except for early-commit streams | the same |
 
 - Whether the small server was paused is not kept: it gets a new chance.
 - Categories come from a client header, so only the 1,000 with the most evidence

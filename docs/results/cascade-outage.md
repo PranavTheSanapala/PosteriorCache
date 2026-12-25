@@ -70,6 +70,22 @@ The small model still answers, but from now on takes longer than 0.5 s. Used aga
 | 8.0 s | 500 | counted at once (before) | 122 s | 78% | 8.0 s |
 | 8.0 s | 500 | set aside (now) | 122 s | 78% | 8.0 s |
 
+## Slower for good, with a limit
+
+The same with a limit on the small model's time, in multiples of the large model's usual 2 s (`--cascade-max-slowdown`, default 3), and 50 replies on record. Small calls: all that were started, used or not.
+
+| a reply now takes | limit | share | small calls | p50 | p99 | slowest |
+|---|---|---|---|---|---|---|
+| 2.5 s | none | 100% | 2947 | 2.5 s | 2.5 s | 2.5 s |
+| 2.5 s | 1.5 | 100% | 2947 | 2.5 s | 2.5 s | 2.5 s |
+| 2.5 s | 3 | 100% | 2947 | 2.5 s | 2.5 s | 2.5 s |
+| 4.0 s | none | 97% | 2876 | 4.0 s | 4.0 s | 4.0 s |
+| 4.0 s | 1.5 | 0% | 66 | 2.0 s | 2.0 s | 3.0 s |
+| 4.0 s | 3 | 97% | 2876 | 4.0 s | 4.0 s | 4.0 s |
+| 8.0 s | none | 97% | 2864 | 8.0 s | 8.0 s | 8.0 s |
+| 8.0 s | 1.5 | 0% | 66 | 2.0 s | 2.0 s | 3.0 s |
+| 8.0 s | 3 | 0% | 66 | 2.0 s | 2.0 s | 3.0 s |
+
 ## What patience costs while nothing is wrong
 
 The same traffic without an outage. The small model's median reply takes 0.5 s and its spread is the sigma of a lognormal. Every early start is a large call that was not needed; it is cancelled if the small model still answers first.
@@ -114,9 +130,18 @@ The same traffic without an outage. The small model's median reply takes 0.5 s a
 - A server that got slower for good looks silent at first. One dropped call at a
   time is left running for up to 10 times the patience, and a late reply makes the
   waits count after all. The small model is used again as soon as before.
-- **That is not always welcome.** A small model that now takes 8 s gets nearly all
-  its requests back, although the large one takes 2 s. The cascade weighs cost,
-  not time; `--cascade-small-timeout` is the only limit.
+- **That is not always welcome, so there is a limit.** Without one, a small model
+  that now takes 8 s gets nearly all its requests back, although the large one
+  takes 2 s. By default it may take 3 times as long as the large model usually does
+  (`--cascade-max-slowdown`): the median falls from 8 s to 2 s and the slowest
+  request takes 3 s. The price is that the large model answers all of them.
+- Below the limit nothing changes: 4 s beside 2 s is still used. Set it to 1.5 and
+  it is not.
+- Testing a model known to be too slow holds nobody up. One request per pause asks
+  both models at once, and the small one is used again once it replies in time.
+- The limit needs 20 large-model replies in the same category. A small model that
+  slows down gradually and answers everything itself never lets the large one be
+  timed, so it is not limited.
 - While nothing is wrong this is cheap: at the default patience of 2, under 1% of
   requests start a large call, even when reply times vary a lot (spread 1.0).
   It is meant for outages: it does not shorten the normal tail.
@@ -133,6 +158,7 @@ The same traffic without an outage. The small model's median reply takes 0.5 s a
 | no connection, timeout, 5xx, 429, unreadable reply | yes | yes | unchanged |
 | 401, 403, 404, 407, 408 (wrong key, model or path) | yes | yes | unchanged |
 | silent until the large model, started early, has answered | yes | yes | unchanged |
+| slower than `--cascade-max-slowdown` allows | yes | yes | unchanged |
 | any other 4xx, such as a prompt too long for it | yes | no | a rejection, if the large model accepts the request |
 
 - An outage does not touch the posterior, so the small model gets its old share

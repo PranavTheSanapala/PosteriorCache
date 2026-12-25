@@ -77,6 +77,9 @@ minor versions.
   answer. A silent server no longer holds requests until the timeout. This can
   mean a few extra large calls; `--cascade-patience 0` turns it off. Waits during
   an outage do not change what counts as usual.
+- The small model may take at most `--cascade-max-slowdown` times (default 3) as long
+  as the large one usually takes in the category. One that keeps needing longer is
+  paused, so more requests go to the large model; 0 turns the limit off.
 - The cascade keeps what it learned (acceptance per category, usual waits)
   across restarts, in `<--cache-snapshot path>.cascade`. It starts afresh for
   another small model. New flag: `--cascade-restore-weight`, to discount old

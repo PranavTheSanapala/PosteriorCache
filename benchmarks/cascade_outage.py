@@ -13,7 +13,8 @@ usual wait (``--cascade-patience 2``).
 
 Further tables compare this with a patience that counts every overtaken wait at
 once, as it did at first: a silent server with few replies on record, and one that got
-slower for good.
+slower for good. The latter is also run without and with a limit on how much
+longer than the large model the small one may take (``--cascade-max-slowdown``).
 
 The last table prices that patience while nothing is wrong: reply times then
 vary (lognormal), so some healthy replies are taken for silence.
@@ -44,6 +45,7 @@ PATIENCES = (0, 1, 1.5, 2, 3)
 OUTAGE_S = 600.0  # with few replies on record
 RECORDS = (20, 50, 500)  # replies on record
 SLOWER = (2.5, 4.0, 8.0)  # seconds per reply, for good
+LIMITS = (0, 1.5, 3)  # times the large model's usual time
 NEVER = 10**9  # a threshold no outage reaches: escalate, but keep trying
 
 FAILURES = {  # what the caller sees: (seconds until it knows, error)
@@ -153,12 +155,15 @@ async def simulate(
     }
 
 
-async def few_on_record(kind: type[CascadeBackend], replies: int, seconds: float) -> dict:
+async def few_on_record(
+    kind: type[CascadeBackend], replies: int, seconds: float, limit: float = 0
+) -> dict:
     """After ``replies`` normal replies, the small model takes ``seconds`` for
-    ``OUTAGE_S``, then its usual time again."""
+    ``OUTAGE_S``."""
     loop = asyncio.get_running_loop()
     small = Model("small", SMALL_S)
-    cascade = kind(small, Model("large", LARGE_S), policy="cascade", clock=loop.time)
+    large = Model("large", LARGE_S)
+    cascade = kind(small, large, policy="cascade", clock=loop.time, max_slowdown=limit)
     for _ in range(replies):
         await cascade.complete({"model": "auto", "messages": []})
     small.seconds = seconds
@@ -178,10 +183,12 @@ async def few_on_record(kind: type[CascadeBackend], replies: int, seconds: float
     latency = sorted(r[1] for r in rows)
     by_small = sorted(r[0] for r in rows if r[2] == "small")
     return {
+        "p50": latency[len(latency) // 2],
         "p99": latency[int(0.99 * len(latency))],
         "max": latency[-1],
         "patience": patience,
         "back": by_small[0] if by_small else None,
+        "small_calls": cascade.counts["small_tried"] - replies,
         "share": len(by_small) / len(rows),
     }
 
@@ -254,6 +261,21 @@ def main() -> None:
                     f"| {seconds} s | {replies} | {name} | {back} | {r['share']:.0%} "
                     f"| {r['p99']:.1f} s |"
                 )
+    print("\n## Slower for good, with a limit\n")
+    print(
+        "The same with a limit on the small model's time, in multiples of the large model's "
+        f"usual {LARGE_S:.0f} s (`--cascade-max-slowdown`, default 3), and {RECORDS[1]} replies on "
+        "record. Small calls: all that were started, used or not.\n"
+    )
+    print("| a reply now takes | limit | share | small calls | p50 | p99 | slowest |")
+    print("|---|---|---|---|---|---|---|")
+    for seconds in SLOWER:
+        for limit in LIMITS:
+            r = run(CascadeBackend, RECORDS[1], seconds, limit, scenario=few_on_record)
+            print(
+                f"| {seconds} s | {limit or 'none'} | {r['share']:.0%} | {r['small_calls']} "
+                f"| {r['p50']:.1f} s | {r['p99']:.1f} s | {r['max']:.1f} s |"
+            )
     print()
     print("## What patience costs while nothing is wrong\n")
     print(
