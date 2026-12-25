@@ -13,7 +13,7 @@ def test_simulator_commands_print_the_version(main, capsys):
     assert capsys.readouterr().out.strip() == f"posteriorcache {__version__}"
 
 
-@pytest.mark.parametrize("command", ["gateway", "demo", "loadgen"])
+@pytest.mark.parametrize("command", ["gateway", "demo", "loadgen", "compare"])
 def test_gateway_commands_print_the_version(command, monkeypatch, capsys):
     monkeypatch.setattr(sys, "argv", [command, "--version"])
     with pytest.raises(SystemExit) as exc:

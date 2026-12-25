@@ -52,3 +52,7 @@ def demo() -> None:
 
 def loadgen() -> None:
     _run("loadgen")
+
+
+def compare() -> None:
+    _run("compare")

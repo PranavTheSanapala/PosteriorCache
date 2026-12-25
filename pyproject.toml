@@ -32,6 +32,7 @@ posteriorcache-bench = "posteriorcache.cli:main"
 posteriorcache-calibrate = "posteriorcache.calibrate:main"
 posteriorcache-loadgen = "posteriorcache.entrypoints:loadgen"
 posteriorcache-gateway = "posteriorcache.entrypoints:gateway"
+posteriorcache-compare = "posteriorcache.entrypoints:compare"
 posteriorcache-demo = "posteriorcache.entrypoints:demo"
 
 [tool.setuptools.dynamic]
