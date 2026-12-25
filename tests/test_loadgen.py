@@ -2,14 +2,16 @@ import asyncio
 import json
 
 import httpx
+import pytest
 from fastapi import FastAPI, Request
-from fastapi.responses import StreamingResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 
 from posteriorcache.calibrate import point_from_vllm_result
 from posteriorcache.loadgen import (
     LoadConfig,
     RequestResult,
     run_load,
+    server_root,
     shared_prefix_prompts,
     summarize,
 )
@@ -80,6 +82,71 @@ def test_http_errors_are_counted_not_raised():
     assert any(r.error == "HTTP 500" for r in results)
 
 
+def scripted_server(events: list, status: int = 200, headers: dict | None = None) -> FastAPI:
+    """Answers every request with the same events, verbatim."""
+    app = FastAPI()
+
+    @app.post("/v1/chat/completions")
+    async def chat():
+        lines = [f"data: {e if isinstance(e, str) else json.dumps(e)}\n\n" for e in events]
+        return StreamingResponse(iter(lines), status_code=status, headers=headers)
+
+    return app
+
+
+def delta(finish=None, **fields) -> dict:
+    return {"choices": [{"index": 0, "delta": fields, "finish_reason": finish}]}
+
+
+def one_result(app) -> RequestResult:
+    results, _ = run(LoadConfig(base_url="http://x"), shared_prefix_prompts(1), app)
+    return results[0]
+
+
+@pytest.mark.parametrize("name", ["reasoning_content", "reasoning"])
+def test_reasoning_is_generated_text(name):
+    # All thinking, no answer yet: a normal end for a reasoning model on a small budget.
+    app = scripted_server([delta(**{name: "hm"}), delta(**{name: "so"}), delta("length"), "[DONE]"])
+    r = one_result(app)
+    assert r.ok and r.output_tokens == 2
+    assert r.ttft_s < r.e2e_s
+
+
+def test_error_event_in_a_stream_is_a_failure():
+    r = one_result(scripted_server([delta(content="a"), {"error": {"message": "out of memory"}}, "[DONE]"]))
+    assert not r.ok and r.error == "out of memory"
+
+
+def test_stream_that_stops_short_is_a_failure():
+    r = one_result(scripted_server([delta(content="a")]))
+    assert not r.ok and "ended before" in r.error
+
+
+def test_stream_without_done_marker_counts_when_the_answer_finished():
+    assert one_result(scripted_server([delta(content="a"), delta("stop")])).ok
+
+
+def test_http_error_keeps_the_servers_message():
+    app = FastAPI()
+
+    @app.post("/v1/chat/completions")
+    async def chat():
+        return JSONResponse({"error": {"message": "no such model"}}, status_code=404)
+
+    assert one_result(app).error == "HTTP 404: no such model"
+
+
+def test_records_how_the_gateway_served_it():
+    done = [delta(content="a"), delta("stop"), "[DONE]"]
+    assert one_result(scripted_server(done, headers={"X-PosteriorCache": "hit"})).served == "hit"
+    assert one_result(scripted_server(done)).served == ""
+
+
+@pytest.mark.parametrize("url", ["http://x:8000", "http://x:8000/", "http://x:8000/v1", "http://x:8000/v1/"])
+def test_base_url_with_or_without_v1(url):
+    assert server_root(url) == "http://x:8000"
+
+
 def test_open_loop_rate_spreads_arrivals():
     cfg = LoadConfig(base_url="http://x", max_tokens=1, concurrency=16, rate=200.0)
     results, duration = run(cfg, shared_prefix_prompts(20), fake_server())
@@ -105,13 +172,15 @@ def test_cli_sweep_writes_json_lines(tmp_path, monkeypatch):
 
     async def fake_run_load(cfg, prompts, client=None):
         seen.append(cfg.concurrency)
+        assert cfg.extra_body == {"temperature": 0.0, "ignore_eos": True}
         return [RequestResult(ok=True, prompt_tokens=50, output_tokens=4,
                               ttft_s=0.02, e2e_s=0.05)] * len(prompts), 1.0
 
     monkeypatch.setattr(loadgen, "run_load", fake_run_load)
     out = tmp_path / "sweep.jsonl"
     loadgen.main(["--base-url", "http://x", "--num-prompts", "3",
-                  "--concurrency", "1", "4", "--out", str(out)])
+                  "--concurrency", "1", "4", "--out", str(out),
+                  "--temperature", "0", "--ignore-eos"])
     assert seen == [1, 4]
     lines = [json.loads(line) for line in out.read_text().splitlines()]
     assert [line["max_concurrency"] for line in lines] == [1, 4]

@@ -11,6 +11,10 @@ minor versions.
   `logprobs`), for model servers that serve it, also as a batch endpoint. Each
   prompt of a list is cached on its own. See
   [docs/completions-api.md](docs/completions-api.md).
+- Fixed: `posteriorcache-loadgen` ignored a reasoning model's thinking when
+  timing the first token, counted streams that broke midway as successes, ran at
+  most 100 requests at once, and failed when `--base-url` ended in `/v1`. It also
+  prints the first failure, and takes `--temperature` and `--ignore-eos`.
 - Fixed: requests that joined an identical in-flight call waited forever if the
   first caller was cancelled (a timeout wrapped around the app, for example).
   The call now runs on, its joined requests get the answer, and for chat the
