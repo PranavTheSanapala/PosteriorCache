@@ -253,7 +253,7 @@ def test_fragmented_tool_call_arguments_are_joined():
         {"index": 0, "function": {"arguments": ':"SF"}'}},
     ]:
         acc.add({"choices": [{"index": 0, "delta": {"tool_calls": [piece]}, "finish_reason": None}]})
-    assert acc.message()["tool_calls"] == TOOL_CALLS
+    assert acc.answers[0].message()["tool_calls"] == TOOL_CALLS
 
 
 def _rebuild(chunks):
@@ -320,8 +320,8 @@ def test_extra_fields_of_tool_calls_are_kept():
         _delta({"tool_calls": [{"index": 0, **signed}]}),
         _delta({}, "tool_calls"),
     ])
-    assert acc.message()["tool_calls"] == [signed]
-    assert _rebuild(response_to_chunks(acc.response())).message()["tool_calls"] == [signed]
+    assert acc.answers[0].message()["tool_calls"] == [signed]
+    assert _rebuild(response_to_chunks(acc.response())).answers[0].message()["tool_calls"] == [signed]
 
 
 def test_legacy_function_call_fragments_are_joined():
@@ -330,7 +330,7 @@ def test_legacy_function_call_fragments_are_joined():
         _delta({"function_call": {"arguments": '{"city"'}}),
         _delta({"function_call": {"arguments": ':"SF"}'}}, "function_call"),
     ])
-    assert acc.message()["function_call"] == {"name": "weather", "arguments": '{"city":"SF"}'}
+    assert acc.answers[0].message()["function_call"] == {"name": "weather", "arguments": '{"city":"SF"}'}
 
 
 def test_logprobs_of_a_reply_without_text_are_replayed():
@@ -366,7 +366,7 @@ def test_cached_reasoning_reaches_streaming_and_plain_clients(first):
     if first:
         message = reply.json()["choices"][0]["message"]
     else:
-        message = _rebuild(filter(None, map(parse_sse_line, reply.text.splitlines()))).message()
+        message = _rebuild(filter(None, map(parse_sse_line, reply.text.splitlines()))).answers[0].message()
     assert message == REASONED["choices"][0]["message"]
 
 
@@ -394,5 +394,5 @@ def test_streamed_tool_call_is_cached_with_its_calls():
     for line in replay.text.splitlines():
         if (chunk := parse_sse_line(line)) is not None:
             acc.add(chunk)
-    assert acc.message()["tool_calls"] == TOOL_CALLS and acc.finish_reason == "tool_calls"
+    assert acc.answers[0].message()["tool_calls"] == TOOL_CALLS and acc.answers[0].finish_reason == "tool_calls"
     assert backend.calls == 1

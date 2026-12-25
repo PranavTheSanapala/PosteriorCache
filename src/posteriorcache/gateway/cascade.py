@@ -102,12 +102,13 @@ from collections import deque
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from contextvars import ContextVar
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from .backends import (
     Backend,
     ChatRequest,
     ChatResponse,
+    answer_count,
     approx_tokens,
     list_models,
     prompt_text,
@@ -117,6 +118,9 @@ from .formats import cannot_be_json, format_problem, wanted_format
 from .hedging import HedgePolicy, usual_time
 from .snapshot_file import Snapshot, write_snapshot
 
+if TYPE_CHECKING:
+    from .streaming import StreamedAnswer
+
 log = logging.getLogger(__name__)
 
 current_category: ContextVar[str] = ContextVar("posteriorcache_category", default="default")
@@ -124,28 +128,35 @@ current_category: ContextVar[str] = ContextVar("posteriorcache_category", defaul
 CASCADE_POLICIES = ("posterior", "cascade", "large", "small")
 
 
-def mean_logprob(response: ChatResponse) -> float | None:
-    """Mean token logprob of the first choice, or None if not returned."""
-    choices = response.get("choices") or [{}]
-    content = (choices[0].get("logprobs") or {}).get("content") or []
+def _choice_logprob(choice: dict[str, Any]) -> float | None:
+    content = (choice.get("logprobs") or {}).get("content") or []
     values = [t["logprob"] for t in content if isinstance(t, dict) and "logprob" in t]
     return sum(values) / len(values) if values else None
 
 
+def mean_logprob(response: ChatResponse) -> float | None:
+    """Mean token logprob of the reply, or None if not returned. With several
+    answers (``n`` > 1), that of the least confident one."""
+    means = [_choice_logprob(c) for c in response.get("choices") or []]
+    return min((m for m in means if m is not None), default=None)
+
+
 def default_accept(response: ChatResponse, min_logprob: float = -1.0) -> bool:
     """Accept a small-model reply that stopped normally, said something or
-    called a tool and, if logprobs came back, was confident on average."""
+    called a tool and, if logprobs came back, was confident on average. Every
+    answer of the reply has to pass."""
     choices = response.get("choices") or []
-    if not choices:
-        return False
-    choice = choices[0]
+    return bool(choices) and all(_choice_ok(c, min_logprob) for c in choices)
+
+
+def _choice_ok(choice: dict[str, Any], min_logprob: float) -> bool:
     message = choice.get("message") or {}
     calls_tools = bool(message.get("tool_calls"))
     if choice.get("finish_reason") not in (None, "stop", *(["tool_calls"] if calls_tools else [])):
         return False
     if not calls_tools and not (message.get("content") or "").strip():
         return False
-    lp = mean_logprob(response)
+    lp = _choice_logprob(choice)
     return lp is None or lp >= min_logprob
 
 
@@ -670,6 +681,8 @@ class CascadeBackend:
     def _accepts(self, body: ChatRequest, reply: ChatResponse) -> bool:
         if self.policy == "small":
             return True
+        if len(reply.get("choices") or []) < answer_count(body):
+            return False  # some servers ignore ``n``
         if not self.accept(reply):
             return False
         if self.check_formats and format_problem(body, reply):
@@ -810,7 +823,8 @@ class CascadeBackend:
         started = asyncio.get_running_loop().time()
         checking = self.check_formats
         whole = wait_for == "reply" or (checking and wanted_format(body) is not None)
-        seen, noted = 0, False
+        seen: dict[int, int] = {}  # chunks per answer
+        answers, noted = answer_count(body), False
 
         def note() -> None:
             took = asyncio.get_running_loop().time() - started
@@ -820,10 +834,14 @@ class CascadeBackend:
         try:
             async for chunk in relay:
                 if not whole and not noted:
-                    deltas = [c.get("delta") or {} for c in chunk.get("choices") or []]
-                    whole = checking and any(d.get("tool_calls") for d in deltas)
-                    seen += any(v for d in deltas for k, v in d.items() if k != "role")
-                    if not whole and seen >= self.stream_commit_tokens:
+                    for c in chunk.get("choices") or []:
+                        delta = c.get("delta") or {}
+                        whole = whole or bool(checking and delta.get("tool_calls"))
+                        if any(v for k, v in delta.items() if k != "role"):
+                            index = c.get("index") or 0
+                            seen[index] = seen.get(index, 0) + 1
+                    far = len(seen) >= answers and min(seen.values()) >= self.stream_commit_tokens
+                    if not whole and far:
                         note()
                         noted = True
                         if only_time:
@@ -855,13 +873,20 @@ class CascadeBackend:
             else:
                 self.small_tokens += tokens
 
-    def _prefix_ok(self, logprobs: list[dict]) -> bool:
-        values = [t["logprob"] for t in logprobs if isinstance(t, dict) and "logprob" in t]
-        return not values or sum(values) / len(values) >= self.min_logprob
+    def _confident(self, answers: list[StreamedAnswer], wanted: int) -> bool | None:
+        """Whether the first ``stream_commit_tokens`` tokens of every answer are
+        confident. None while one of them is still shorter than that."""
+        long_enough = [a for a in answers if len(a.logprobs) >= self.stream_commit_tokens]
+        if self.policy != "small":
+            for answer in long_enough:
+                mean = _choice_logprob({"logprobs": {"content": answer.logprobs}})
+                if mean is not None and mean < self.min_logprob:
+                    return False
+        return True if len(long_enough) == len(answers) >= wanted else None
 
     async def _stream_small(self, body: ChatRequest, attempt: _Attempt) -> AsyncIterator[dict]:
         """Stream the small model, holding chunks back until
-        ``stream_commit_tokens`` logprobs have been seen, or to the end when the
+        ``stream_commit_tokens`` logprobs of every answer have been seen, or to the end when the
         reply's format has to be checked. Yields nothing if the attempt is
         rejected or fails (the caller then escalates); a failure after the
         first yield is raised. Raises :class:`_SmallRefused` like
@@ -879,6 +904,7 @@ class CascadeBackend:
         # be a remark before a call, so it rules nothing out.
         may_be_json = bool(body.get("tools"))
         json_only = checking and wanted_format(body) is not None
+        wanted = answer_count(body)
         failure: Exception | None = None
         source = self.small.stream(self._with_model(body, self.small_model, logprobs=True))
         try:
@@ -889,18 +915,20 @@ class CascadeBackend:
                     yield out
                     continue
                 held.append(out)
+                answers = list(acc.answers.values())
                 if json_only and not may_be_json:
-                    may_be_json = bool("".join(acc.parts).strip())
-                    if cannot_be_json("".join(acc.parts)):
+                    may_be_json = len(answers) >= wanted and all(a.text.strip() for a in answers)
+                    if any(cannot_be_json(a.text) for a in answers):
                         self.counts["format_rejected"] += 1
                         decided = False
                         break
-                if not sure and len(acc.logprobs) >= self.stream_commit_tokens:
-                    sure = self.policy == "small" or self._prefix_ok(acc.logprobs)
-                    if not sure:
+                if not sure:
+                    confident = self._confident(answers, wanted)
+                    if confident is False:
                         decided = False
                         break
-                if sure and not json_only and not (checking and acc.tool_calls):
+                    sure = bool(confident)
+                if sure and not json_only and not (checking and any(a.tool_calls for a in answers)):
                     if attempt.late:
                         self._late_reply(attempt)
                         return
@@ -931,7 +959,9 @@ class CascadeBackend:
                 await aclose()
             # Also when the client or the large model cut this short.
             seen = (acc.usage or {}).get("total_tokens") or (
-                approx_tokens(prompt_text(body)) + max(len(acc.logprobs), len(acc.parts))
+                approx_tokens(prompt_text(body)) + sum(
+                    max(len(a.logprobs), len(a.parts)) for a in acc.answers.values()
+                )
             )
             if failure is None or acc.chunks:  # a call that never started cost nothing
                 self.small_tokens += int(seen)

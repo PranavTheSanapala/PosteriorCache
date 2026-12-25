@@ -541,7 +541,7 @@ def create_app(
     def streamed_usage(body: dict, acc: StreamAccumulator) -> dict[str, Any]:
         """What a streamed call used: the server's own count, else an estimate."""
         return acc.usage or partial_usage(
-            prompt_tokens(body), acc.generated_text(), len(acc.logprobs) or None
+            prompt_tokens(body), acc.generated_text(), acc.logprob_count or None
         )
 
     def stream_reply(chunks, outcome: str, body: dict, from_backend: bool = False,
