@@ -133,7 +133,8 @@ CASCADE_POLICIES = ("posterior", "cascade", "large", "small")
 
 def _choice_logprob(choice: dict[str, Any]) -> float | None:
     content = (choice.get("logprobs") or {}).get("content") or []
-    values = [t["logprob"] for t in content if isinstance(t, dict) and "logprob" in t]
+    # the first token of an echoed prompt has none
+    values = [t["logprob"] for t in content if isinstance(t, dict) and t.get("logprob") is not None]
     return sum(values) / len(values) if values else None
 
 

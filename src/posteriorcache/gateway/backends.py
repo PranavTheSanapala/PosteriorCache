@@ -11,6 +11,13 @@ from collections.abc import AsyncIterator, Callable
 from typing import Any, Protocol
 
 from ..costmodel import CostModel
+from .completions import (
+    chunk_to_chat,
+    is_completion,
+    raw_prompt,
+    reply_to_chat,
+    upstream_body,
+)
 from .reasoning import reasoning_of
 
 ChatRequest = dict[str, Any]
@@ -40,6 +47,9 @@ def approx_tokens(text: str) -> int:
 
 
 def prompt_text(body: ChatRequest) -> str:
+    if is_completion(body):  # a raw prompt, as text or token ids
+        prompt = raw_prompt(body)
+        return prompt if isinstance(prompt, str) else " ".join(map(str, prompt))
     parts = []
     for m in body.get("messages", []):
         content = m.get("content", "")
@@ -53,6 +63,8 @@ def prompt_tokens(body: ChatRequest) -> int:
     """Approximate input tokens of a chat request: the conversation plus any
     tool definitions (sent to the model as part of the prompt) and, with
     tools, the reasoning of earlier turns (ignored by servers otherwise)."""
+    if is_completion(body) and isinstance(raw_prompt(body), list):
+        return len(raw_prompt(body))
     n = approx_tokens(prompt_text(body))
     tools = body.get("tools")
     if tools:
@@ -235,9 +247,12 @@ class MockBackend:
         """Answer number ``index``; each differs, and is good or bad on its own."""
         seed = f"{prompt}\x00{index}" if index else prompt
         digest = hashlib.sha256(seed.encode()).hexdigest()[:12]
+        text = f"mock reply {digest}"
+        if is_completion(body) and body.get("echo") and isinstance(raw_prompt(body), str):
+            text = raw_prompt(body) + text
         choice: dict[str, Any] = {
             "index": index,
-            "message": {"role": "assistant", "content": f"mock reply {digest}"},
+            "message": {"role": "assistant", "content": text},
             "finish_reason": "stop",
         }
         if body.get("logprobs"):
@@ -280,6 +295,10 @@ class OpenAICompatibleBackend:
         self.base_url = str(self.client.base_url.copy_with(userinfo=b""))
 
     async def complete(self, body: ChatRequest) -> ChatResponse:
+        if is_completion(body):
+            resp = await self.client.post("/completions", json=upstream_body(body))
+            resp.raise_for_status()
+            return reply_to_chat(resp.json())
         resp = await self.client.post("/chat/completions", json=body)
         resp.raise_for_status()
         return resp.json()
@@ -296,7 +315,9 @@ class OpenAICompatibleBackend:
         options = body.get("stream_options") or {}
         if isinstance(options, dict):  # anything else is for the upstream to refuse
             body["stream_options"] = {**options, "include_usage": True}
-        async with self.client.stream("POST", "/chat/completions", json=body) as resp:
+        raw = is_completion(body)
+        path = "/completions" if raw else "/chat/completions"
+        async with self.client.stream("POST", path, json=upstream_body(body) if raw else body) as resp:
             if resp.is_error:
                 await resp.aread()  # the error keeps the body, which says what is wrong
             resp.raise_for_status()
@@ -306,7 +327,7 @@ class OpenAICompatibleBackend:
                     continue
                 if chunk.get("error"):
                     raise UpstreamStreamError(chunk["error"])
-                yield chunk
+                yield chunk_to_chat(chunk) if raw else chunk
 
     async def embed(self, body: dict[str, Any]) -> dict[str, Any]:
         resp = await self.client.post("/embeddings", json=body)
