@@ -154,7 +154,6 @@ from fastapi.testclient import TestClient  # noqa: E402
 
 from posteriorcache.gateway.app import create_app  # noqa: E402
 from posteriorcache.gateway.backends import MockBackend  # noqa: E402
-from posteriorcache.gateway.scheduler import DeadlineScheduler  # noqa: E402
 from posteriorcache.gateway.tenants import TenantLimiter  # noqa: E402
 
 
@@ -181,7 +180,7 @@ def test_messages_route_shares_cache_with_chat():
     assert r2.json()["choices"][0]["message"]["content"] == msg["content"][0]["text"]
     assert backend.calls == 1
     stats = client.get("/stats").json()
-    assert stats["gateway"]["requests_by_api"] == {"openai": 1, "anthropic": 1, "responses": 0}
+    assert stats["gateway"]["requests_by_api"] == {"openai": 1, "anthropic": 1, "responses": 0, "completions": 0}
     assert 'posteriorcache_api_requests_total{api="anthropic"} 1' in client.get("/metrics").text
 
 

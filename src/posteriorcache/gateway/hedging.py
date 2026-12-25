@@ -26,6 +26,13 @@ lower bound on its latency, so the window does not only learn from winners.
 from __future__ import annotations
 
 from collections import deque
+from collections.abc import Iterable
+
+
+def usual_time(samples: Iterable[float], quantile: float) -> float:
+    """The ``quantile`` of some latencies (at least one)."""
+    ordered = sorted(samples)
+    return ordered[min(len(ordered) - 1, int(quantile * len(ordered)))]
 
 
 class HedgePolicy:
@@ -61,14 +68,22 @@ class HedgePolicy:
     def observe(self, latency_s: float, size: float = 1.0) -> None:
         self._samples.append(latency_s / self._unit(size))
 
+    def samples(self) -> list[float]:
+        """The latencies in the window, oldest first (per unit of size)."""
+        return list(self._samples)
+
+    def restore(self, samples: list[float]) -> None:
+        """Put back what :meth:`samples` returned earlier, as older than
+        everything observed since."""
+        self._samples = deque([*samples, *self._samples], maxlen=self._samples.maxlen)
+
     def delay(self, size: float = 1.0) -> float | None:
         """Seconds to wait before hedging a request of ``size``, or None
         while there are too few samples."""
         if len(self._samples) < self.min_samples:
             return None
-        ordered = sorted(self._samples)
-        k = min(len(ordered) - 1, int(self.quantile * len(ordered)))
-        return max(self.min_delay_s, ordered[k] * self._unit(size))
+        usual = usual_time(self._samples, self.quantile)
+        return max(self.min_delay_s, usual * self._unit(size))
 
     def allow(self) -> bool:
         """Spend one hedge from the budget if there is one left."""

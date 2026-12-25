@@ -7,9 +7,18 @@ import hashlib
 import json
 import time
 from collections import OrderedDict
-from typing import Any, AsyncIterator, Callable, Protocol
+from collections.abc import AsyncIterator, Callable
+from typing import Any, Protocol
 
 from ..costmodel import CostModel
+from .completions import (
+    chunk_to_chat,
+    is_completion,
+    raw_prompt,
+    reply_to_chat,
+    upstream_body,
+)
+from .reasoning import reasoning_of
 
 ChatRequest = dict[str, Any]
 ChatResponse = dict[str, Any]
@@ -38,6 +47,9 @@ def approx_tokens(text: str) -> int:
 
 
 def prompt_text(body: ChatRequest) -> str:
+    if is_completion(body):  # a raw prompt, as text or token ids
+        prompt = raw_prompt(body)
+        return prompt if isinstance(prompt, str) else " ".join(map(str, prompt))
     parts = []
     for m in body.get("messages", []):
         content = m.get("content", "")
@@ -49,10 +61,14 @@ def prompt_text(body: ChatRequest) -> str:
 
 def prompt_tokens(body: ChatRequest) -> int:
     """Approximate input tokens of a chat request: the conversation plus any
-    tool definitions (sent to the model as part of the prompt)."""
+    tool definitions (sent to the model as part of the prompt) and, with
+    tools, the reasoning of earlier turns (ignored by servers otherwise)."""
+    if is_completion(body) and isinstance(raw_prompt(body), list):
+        return len(raw_prompt(body))
     n = approx_tokens(prompt_text(body))
     tools = body.get("tools")
     if tools:
+        n += sum(len(reasoning_of(m)) for m in body.get("messages", [])) // 4
         n += approx_tokens(json.dumps(tools, separators=(",", ":"), sort_keys=True))
     return n
 
@@ -60,6 +76,16 @@ def prompt_tokens(body: ChatRequest) -> int:
 def max_output_tokens(body: ChatRequest, default: int = 32) -> int:
     """Output bound of a chat request under either of its two names."""
     return int(body.get("max_completion_tokens") or body.get("max_tokens") or default)
+
+
+MAX_ANSWERS = 128  # OpenAI's limit on ``n``
+
+
+def answer_count(body: ChatRequest) -> int:
+    """How many answers (``n``) a chat request asks for. A value that is not a
+    count is for the model server to refuse, and reads as one here."""
+    n = body.get("n")
+    return min(n, MAX_ANSWERS) if type(n) is int and n > 1 else 1
 
 
 BLOCK_CHARS = 64  # about 16 tokens, the usual paged-KV block size
@@ -153,9 +179,8 @@ class MockBackend:
 
     async def complete(self, body: ChatRequest) -> ChatResponse:
         prompt, n_prompt, n_out, n_prefill = self._account(body)
-        await self._sleep(
-            self.cost.prefill_time(n_prefill) + n_out * self.cost.decode_step_time(1, n_prompt)
-        )
+        step = self.cost.decode_step_time(answer_count(body), n_prompt)
+        await self._sleep(self.cost.prefill_time(n_prefill) + n_out * step)
         return self._response(body, prompt, n_prompt, n_out)
 
     async def stream(self, body: ChatRequest) -> AsyncIterator[dict[str, Any]]:
@@ -166,7 +191,8 @@ class MockBackend:
         prompt, n_prompt, n_out, n_prefill = self._account(body)
         await self._sleep(self.cost.prefill_time(n_prefill))
         chunks = list(response_to_chunks(self._response(body, prompt, n_prompt, n_out)))
-        step = n_out * self.cost.decode_step_time(1, n_prompt) / max(1, len(chunks) - 1)
+        decode = n_out * self.cost.decode_step_time(answer_count(body), n_prompt)
+        step = decode / max(1, len(chunks) - 1)
         for i, chunk in enumerate(chunks):
             if i:
                 await self._sleep(step)
@@ -202,9 +228,30 @@ class MockBackend:
 
     def _response(self, body: ChatRequest, prompt: str, n_prompt: int, n_out: int) -> ChatResponse:
         digest = hashlib.sha256(prompt.encode()).hexdigest()[:12]
+        n = answer_count(body)
+        choices = [self._choice(body, prompt, i, n_out) for i in range(n)]
+        return {
+            "id": f"chatcmpl-mock-{digest}",
+            "object": "chat.completion",
+            "created": int(time.time()),
+            "model": body.get("model", "mock"),
+            "choices": choices,
+            "usage": {
+                "prompt_tokens": n_prompt,
+                "completion_tokens": n * n_out,
+                "total_tokens": n_prompt + n * n_out,
+            },
+        }
+
+    def _choice(self, body: ChatRequest, prompt: str, index: int, n_out: int) -> dict[str, Any]:
+        """Answer number ``index``; each differs, and is good or bad on its own."""
+        seed = f"{prompt}\x00{index}" if index else prompt
+        digest = hashlib.sha256(seed.encode()).hexdigest()[:12]
         text = f"mock reply {digest}"
+        if is_completion(body) and body.get("echo") and isinstance(raw_prompt(body), str):
+            text = raw_prompt(body) + text
         choice: dict[str, Any] = {
-            "index": 0,
+            "index": index,
             "message": {"role": "assistant", "content": text},
             "finish_reason": "stop",
         }
@@ -214,49 +261,73 @@ class MockBackend:
             choice["logprobs"] = {
                 "content": [{"token": f"t{i}", "logprob": lp} for i in range(min(n_out, 16))]
             }
-        return {
-            "id": f"chatcmpl-mock-{digest}",
-            "object": "chat.completion",
-            "created": int(time.time()),
-            "model": body.get("model", "mock"),
-            "choices": [choice],
-            "usage": {
-                "prompt_tokens": n_prompt,
-                "completion_tokens": n_out,
-                "total_tokens": n_prompt + n_out,
-            },
-        }
+        return choice
 
 
 class OpenAICompatibleBackend:
-    """Forwards to any OpenAI-compatible server (vLLM, SGLang, OpenAI, ...)."""
+    """Forwards to any OpenAI-compatible server (vLLM, SGLang, OpenAI, ...).
+
+    ``timeout`` is the longest silence to accept, in seconds: the whole wait
+    for a plain reply, the gap between chunks for a streamed one. Connecting
+    gets at most ``CONNECT_TIMEOUT``, so a dead host fails over quickly.
+
+    The client opens as many connections as there are calls. httpx would stop
+    at 100 and queue the rest where neither the scheduler nor the metrics see
+    them; ``--max-concurrency`` is the place to set a limit.
+    """
+
+    CONNECT_TIMEOUT = 10.0
+    IDLE_CONNECTIONS = 100  # kept open for reuse between bursts
 
     def __init__(self, base_url: str, api_key: str | None = None, timeout: float = 120.0):
         import httpx
 
         headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
         self.client = httpx.AsyncClient(
-            base_url=base_url.rstrip("/"), headers=headers, timeout=timeout
+            base_url=base_url.rstrip("/"),
+            headers=headers,
+            timeout=httpx.Timeout(timeout, connect=min(timeout, self.CONNECT_TIMEOUT)),
+            limits=httpx.Limits(
+                max_connections=None, max_keepalive_connections=self.IDLE_CONNECTIONS
+            ),
         )
+        # Says which server this is, in files too, so without any password in it.
+        self.base_url = str(self.client.base_url.copy_with(userinfo=b""))
 
     async def complete(self, body: ChatRequest) -> ChatResponse:
+        if is_completion(body):
+            resp = await self.client.post("/completions", json=upstream_body(body))
+            resp.raise_for_status()
+            return reply_to_chat(resp.json())
         resp = await self.client.post("/chat/completions", json=body)
         resp.raise_for_status()
         return resp.json()
 
     async def stream(self, body: ChatRequest) -> AsyncIterator[dict[str, Any]]:
-        """Relay the upstream SSE stream chunk by chunk. Asks for a final usage
-        chunk (``stream_options.include_usage``) unless the client set it."""
+        """Relay the upstream SSE stream chunk by chunk. Always asks for the
+        final usage chunk, which billing needs; the gateway passes it on only
+        to clients that asked. An error event in the stream is raised, not
+        relayed as a chunk."""
+        from .errors import UpstreamStreamError
         from .streaming import parse_sse_line
 
         body = {**body, "stream": True}
-        body.setdefault("stream_options", {"include_usage": True})
-        async with self.client.stream("POST", "/chat/completions", json=body) as resp:
+        options = body.get("stream_options") or {}
+        if isinstance(options, dict):  # anything else is for the upstream to refuse
+            body["stream_options"] = {**options, "include_usage": True}
+        raw = is_completion(body)
+        path = "/completions" if raw else "/chat/completions"
+        async with self.client.stream("POST", path, json=upstream_body(body) if raw else body) as resp:
+            if resp.is_error:
+                await resp.aread()  # the error keeps the body, which says what is wrong
             resp.raise_for_status()
             async for line in resp.aiter_lines():
                 chunk = parse_sse_line(line)
-                if chunk is not None:
-                    yield chunk
+                if chunk is None:
+                    continue
+                if chunk.get("error"):
+                    raise UpstreamStreamError(chunk["error"])
+                yield chunk_to_chat(chunk) if raw else chunk
 
     async def embed(self, body: dict[str, Any]) -> dict[str, Any]:
         resp = await self.client.post("/embeddings", json=body)

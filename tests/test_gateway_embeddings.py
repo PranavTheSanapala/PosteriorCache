@@ -277,3 +277,99 @@ def test_cli_sizes_embedding_cache():
 
     app = build_app(parse_args(["--embedding-cache-size", "7"]))
     assert app.state.embeddings.cache.capacity == 7
+
+
+def test_waiters_get_vectors_when_the_first_caller_is_cancelled():
+    backend = MockBackend(time_scale=0)
+    gate = asyncio.Event()
+
+    async def slow_embed(body):
+        await gate.wait()
+        return await backend.embed(body)
+
+    async def main():
+        svc = EmbeddingService(slow_embed)
+        first = asyncio.create_task(svc.embed({"model": "m", "input": "a"}))
+        await asyncio.sleep(0)
+        joined = asyncio.create_task(svc.embed({"model": "m", "input": "a"}))
+        await asyncio.sleep(0)
+        first.cancel()
+        await asyncio.gather(first, return_exceptions=True)
+        gate.set()
+        return await asyncio.wait_for(joined, 2)
+
+    reply, out = run(main())
+    assert out.label == "coalesced"
+    assert len(reply["data"]) == 1
+    assert backend.embed_calls == 1
+
+
+def test_malformed_usage_fails_waiters_instead_of_hanging_them():
+    async def bad_usage(body):
+        await asyncio.sleep(0.01)
+        return {"data": [{"index": 0, "embedding": [1.0]}], "usage": {"prompt_tokens": "many"}}
+
+    async def main():
+        svc = EmbeddingService(bad_usage)
+        calls = (svc.embed({"model": "m", "input": "a"}) for _ in range(2))
+        return await asyncio.wait_for(asyncio.gather(*calls, return_exceptions=True), 2)
+
+    assert [type(r) for r in run(main())] == [ValueError, ValueError]
+
+
+def _embedding_race(arrivals, first_headers, joiner_input):
+    """One slot, held by a chat call; ``first`` queues an embedding and a
+    patient interactive request joins it, then a batch-only rival is behind."""
+    import httpx
+
+    from posteriorcache.gateway.ledger import SpendLedger
+    from posteriorcache.gateway.scheduler import DeadlineScheduler
+
+    backend = MockBackend(time_scale=0)
+    gate, order = asyncio.Event(), []
+    inner = backend.embed
+
+    async def slow_embed(b):
+        order.append(b["input"])
+        await gate.wait()
+        return await inner(b)
+
+    backend.embed = slow_embed
+    ledger = SpendLedger(prices={"m": (1.0, 0.0)})
+    scheduler = DeadlineScheduler(1)
+    arrived = arrivals(scheduler)
+    app = create_app(backend, scheduler=scheduler, ledger=ledger)
+    batch = {"X-PosteriorCache-Priority": "batch"}
+
+    async def scenario():
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://gw") as client:
+            calls = []
+            for text, headers in [
+                ("running", {}), ("bulk", batch), (["x", "y"], first_headers), (joiner_input, {}),
+            ]:
+                post = client.post("/v1/embeddings", json={"model": "m", "input": text}, headers=headers)
+                calls.append(asyncio.create_task(post))
+                await arrived(len(calls))
+            await asyncio.sleep(0.1)  # past any 50 ms deadline
+            gate.set()
+            return await asyncio.wait_for(asyncio.gather(*calls), 5)
+
+    return run(scenario()), order, ledger, app
+
+
+def test_interactive_embedding_joiner_lifts_a_queued_batch_call(arrivals):
+    replies, order, _, _ = _embedding_race(arrivals, {"X-PosteriorCache-Priority": "batch"}, ["y"])
+    assert [r.status_code for r in replies] == [200] * 4
+    assert order == [["running"], ["x", "y"], ["bulk"]]
+    assert replies[3].headers["x-posteriorcache"] == "coalesced"
+
+
+def test_embedding_joiner_outlives_a_shed_first_caller_and_pays(arrivals):
+    replies, order, ledger, app = _embedding_race(arrivals, {"X-PosteriorCache-Deadline-Ms": "50"}, ["y"])
+    assert [r.status_code for r in replies] == [200, 200, 429, 200]
+    assert order == [["running"], ["x", "y"], ["bulk"]]
+    assert replies[3].headers["x-posteriorcache"] == "miss"
+    billed = sum(row.billed_input_tokens for row in ledger.rows.values())
+    assert billed == app.state.embeddings.totals.upstream_tokens
+    assert app.state.embeddings._inflight == {}

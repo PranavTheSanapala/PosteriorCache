@@ -127,6 +127,14 @@ hits skip the queue. `/stats` and `/metrics` report queue depth, wait time and
 shed counts. Under 2x overload this keeps chat turns 100% inside their SLO
 versus 4% with FIFO ([results](docs/results/gateway-scheduling.md)).
 
+A model server's own errors reach the client with their status and message, in
+streams too ([docs/errors.md](docs/errors.md)). `--upstream-timeout` sets how
+long a silent server is given.
+
+For reasoning models, `--reasoning-control openai|vllm|deepseek` lets Anthropic
+SDK clients set how much the model reasons
+([docs](docs/anthropic-api.md#how-much-the-model-reasons)).
+
 ### Streaming
 
 `stream: true` requests are served as server-sent events. Cache hits replay as
@@ -170,7 +178,13 @@ cache (and the admission policy's learned priors) at startup, saves it every
 hot prompt back to the GPUs (2.6x fewer backend calls and 6x lower p99 right
 after a restart; [results](docs/results/gateway-restart.md)). The semantic
 cache and its verifier's learned thresholds are saved alongside, so a deploy
-does not restart the verifier's learning ([results](docs/results/verified-semantic-cache.md#surviving-a-restart)).
+does not restart the verifier's learning ([results](docs/results/verified-semantic-cache.md#surviving-a-restart)),
+and so are the Responses API's stored conversations ([docs](docs/responses-api.md#across-restarts)).
+What the model cascade learned about its small model is kept too, so a server
+that goes silent during a deploy does not hold requests until the timeout
+([results](docs/results/cascade-restart.md)).
+Saves run off the event loop: writing 63 MB of caches delays open streams by
+about 3 ms at p99 instead of over 500 ms ([results](docs/results/snapshot-pause.md)).
 
 Zero-downtime deploys: on SIGTERM `/readyz` turns 503 while the gateway keeps
 serving for `--drain-delay` seconds, then open streams get `--drain-timeout`
@@ -191,7 +205,16 @@ worth its price, so hopeless categories go straight to the large model
 ([results](docs/results/model-cascade.md)). Add `--cascade-stream-commit 16`
 so streamed requests relay the small model live once its first 16 tokens look
 confident instead of waiting for the whole reply
-([results](docs/results/cascade-streaming.md)).
+([results](docs/results/cascade-streaming.md)). Requests with a JSON schema or
+tools also have the small reply checked against it, since a model can be sure of
+JSON that does not match ([results](docs/results/cascade-formats.md)). If the
+small server is down or refuses a request, the large model answers; if it goes silent
+for twice its usual reply time (`--cascade-patience`), the large model is started
+beside it and the first good answer wins. A small model that got slower for good is
+dropped once it needs over 3 times as long as the large one usually does
+(`--cascade-max-slowdown`), also when it slows down little by little
+or the large one gets faster
+([results](docs/results/cascade-outage.md)).
 
 **Anthropic clients too**: `POST /v1/messages` serves the Anthropic Messages API
 (tools, images, streaming events) by translating to chat completions, so both
@@ -202,6 +225,10 @@ SDKs share one cache, one scheduler and one set of tenant keys
 upstream, with streaming events, function tools and stored conversations
 (`previous_response_id`), on the same shared cache
 ([docs/responses-api.md](docs/responses-api.md)).
+
+**Raw prompts**: `POST /v1/completions` serves code autocomplete, base models and
+evaluation tools with the same cache and scheduler. Each prompt of a list is cached
+on its own ([docs/completions-api.md](docs/completions-api.md)).
 
 **Honest usage**: replies served from cache report their prompt as
 `cached_tokens` plus billed vs saved tokens (and dollars), so client-side cost
@@ -441,13 +468,16 @@ GPU-only, paying only the copy time.
 | `cli.py` | `posteriorcache-bench` comparison table |
 | `calibrate.py` | `posteriorcache-calibrate`: fit cost-model constants to `vllm bench serve` runs ([guide](docs/calibration.md)) |
 | `loadgen.py` | `posteriorcache-loadgen`: streaming TTFT/TPOT benchmark of any live OpenAI-compatible endpoint ([guide](docs/live-endpoint.md)) |
+| `compare.py` | `posteriorcache-compare`: a real model server with and without the gateway ([guide](docs/gpu-benchmark.md)) |
 | `traces.py` | Loader for the Qwen Bailian production traces |
 | `plots.py` | Dependency-free SVG charts rebuilt from `docs/results/` tables (`benchmarks/make_figures.py`) |
+| `entrypoints.py` | Console-command wrappers: `--version` and the missing-extra hint |
 | `gateway/` | FastAPI gateway: backends, response cache, coalescing, metrics |
 
 ## Status
 
-Early development. See [ROADMAP.md](ROADMAP.md) for what is done and what is next.
+Release candidate for 1.0. [CHANGELOG.md](CHANGELOG.md) lists what is in it and its
+known limits; [ROADMAP.md](ROADMAP.md) has what is next.
 
 ## License
 

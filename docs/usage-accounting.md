@@ -30,8 +30,11 @@ the default):
 - Dollar fields appear when the gateway runs with `--price-per-mtok`.
 - JSON replies also carry `X-PosteriorCache-Billed-Tokens` and
   `X-PosteriorCache-Saved-Tokens` headers, readable without parsing the body.
-- Streamed replies (`stream: true`) get the same
-  rewrite on their final usage chunk.
+- Streamed replies get the same rewrite on their final usage chunk. As with
+  OpenAI, that chunk is only sent to clients that set
+  `stream_options: {"include_usage": true}`: it has no `choices`, and code that
+  reads `choices[0]` of every chunk would crash on it. `/v1/messages` and
+  `/v1/responses` streams always end with usage.
 - The cache stores the backend's original response, so a hit never inherits a
   previous request's accounting.
 
@@ -72,10 +75,19 @@ posteriorcache-gateway --api-keys sk-a=search,sk-b=support,sk-ops=ops \
   `Retry-After` pointing at UTC midnight, but only for requests that need the
   backend. Cache answers stay free and keep flowing.
 - With a path, the ledger is loaded at startup and saved on shutdown, so a
-  deploy doesn't reset anyone's budget.
+  deploy doesn't reset anyone's budget. While the gateway runs, changed rows
+  are appended to `<path>.journal` every `--ledger-interval` seconds (default
+  5, `0` turns it off), so a crash loses at most that much spend
+  ([results](results/ledger-journal.md)). Run one gateway process per path.
+- Spend is kept per hour for `--ledger-hourly-days` (default 31, `0` for
+  ever) and per UTC day before that, so the ledger stays quick to load after
+  months of traffic ([results](results/ledger-history.md)). Totals don't
+  change; with `group_by=bucket`, `bucket_end` shows which rows are days.
 - `/stats` has a `ledger` section; `/metrics` adds
   `posteriorcache_tenant_dollars_total{tenant,kind="billed|saved"}` and
-  `posteriorcache_spend_cap_refused_total`.
+  `posteriorcache_spend_cap_refused_total`, and
+  `posteriorcache_ledger_journal_flushes_total` / `_failures_total` for the
+  journal and `posteriorcache_ledger_rows` for its size.
 
 Because cache answers are free against the cap, a team whose traffic repeats
 gets far more out of the same budget. `python benchmarks/spend_cap.py` (~2 s)
@@ -91,6 +103,14 @@ sends 300 requests from one tenant with a $0.02/day cap at gpt-4o prices:
 Every row bills about the cap (the request that crosses it is charged after
 the fact, so spend can overshoot by one request). At 70% repeats the same
 $0.02 answers 27x more requests than with no repeats.
+
+### Streams without a usage block
+
+The gateway asks the model server for usage on every stream, whatever the
+client asked for, so `include_usage: false` does not make a stream free. If the
+server does not report it, the call is billed an estimate: the prompt, plus the
+reasoning, text and tool-call arguments it generated (per-token logprobs when
+present, else ~4 chars/token).
 
 ### Streams the client abandons
 
@@ -127,7 +147,7 @@ curl -s localhost:8000/v1/chat/completions/quote -H "Authorization: Bearer sk-a"
 
 ```json
 {"object": "chat.completion.quote", "model": "gpt-4o", "cache": "miss",
- "prompt_tokens": 12, "max_completion_tokens": 256,
+ "prompt_tokens": 12, "max_completion_tokens": 256, "n": 1,
  "cost": {"billed_dollars": {"min": 0.00003, "max": 0.00259},
           "saved_dollars": {"min": 0.0, "max": 0.0},
           "refused": false, "may_exceed_cap": false,
@@ -140,6 +160,8 @@ curl -s localhost:8000/v1/chat/completions/quote -H "Authorization: Bearer sk-a"
   e.g. `temperature > 0`, or `Cache-Control: no-cache`). It is also sent as
   `X-PosteriorCache-Preview`. Semantic matches are not previewed: deciding one
   feeds the verifier, so a quote can only under-promise.
+- `max_completion_tokens` is per answer, as in the request. With `n` > 1 the
+  dollar range covers all `n` answers.
 - `cost` needs `--usage-ledger`. Input is priced exactly, output at the
   `max_completion_tokens`/`max_tokens` bound (`max` is `null` without one).
   Free answers bill `0` and show the list price as `saved_dollars`.

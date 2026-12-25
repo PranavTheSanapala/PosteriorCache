@@ -10,7 +10,7 @@ shared prefix of 30 tokens with 16-token blocks reuses just 16.
 from __future__ import annotations
 
 from collections import OrderedDict
-from typing import Sequence
+from collections.abc import Sequence
 
 from ..workload import Request
 

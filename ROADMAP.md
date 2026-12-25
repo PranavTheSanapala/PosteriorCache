@@ -88,7 +88,10 @@ See [docs/research-notes.md](docs/research-notes.md) for the ideas behind these.
 - [x] Anthropic `count_tokens` with a read-only cache-hit preview (`X-PosteriorCache-Preview`), so clients see which requests would be free before sending ([docs](docs/anthropic-api.md#counting-tokens-with-a-cost-preview))
 - [x] OpenAI Responses API (`/v1/responses`): streaming events, function tools and tenant-private stored conversations (`previous_response_id`) on any chat upstream ([docs](docs/responses-api.md))
 - [x] Cache correctness: streamed tool calls survive caching and replay; the key covers every option that can change an answer
-- [ ] Keep stored responses across restarts (snapshot alongside the response cache)
+- [x] Keep stored responses across restarts (snapshot alongside the response cache, each message written once, deletions survive a crash) ([docs](docs/responses-api.md#across-restarts))
+- [x] Save snapshots on a worker thread: p99 token delay during a save of full caches falls from over 500 ms to about 3 ms ([results](docs/results/snapshot-pause.md))
+- [x] Journal the spend ledger while the gateway runs (`--ledger-interval`), so a crash cannot reset a tenant's daily cap; cap checks no longer scan the history ([results](docs/results/ledger-journal.md))
+- [x] Fold spend older than a month into daily rows (`--ledger-hourly-days`) and serve `/stats` and `/metrics` from running totals: a restart after a year of traffic takes 3.5 s instead of 24 s ([results](docs/results/ledger-history.md))
 - [x] Honest usage on cached replies: prompt reported as `cached_tokens`, billed vs saved tokens/dollars per reply (`--raw-usage` to opt out) ([docs](docs/usage-accounting.md))
 - [x] Per-tenant spend ledger (`GET /v1/usage`, per-model prices, billed vs saved dollars) and daily dollar caps (`--tenant-daily-dollars`, 429 `spend_cap`, cache hits stay free) ([docs](docs/usage-accounting.md#spend-ledger-and-daily-dollar-caps))
 - [x] Bill streams the client abandons mid-response (partial usage for uncacheable streams, full usage when a shared cacheable miss finishes), closing a spend-cap loophole ([docs](docs/usage-accounting.md#streams-the-client-abandons))
@@ -103,3 +106,26 @@ See [docs/research-notes.md](docs/research-notes.md) for the ideas behind these.
 - [x] `vllm bench` calibration script that fits CostModel constants on real hardware
 - [x] Optional adapter to benchmark a live OpenAI-compatible endpoint (`posteriorcache-loadgen`, docs/live-endpoint.md)
 - [x] Plots and a results report in docs/ (docs/report.md, docs/figures/, `benchmarks/make_figures.py`)
+- [x] 1.0.0rc1: changelog, `--version` and version metrics, and a CI job that installs the built wheel in clean environments and drives every command ([changelog](CHANGELOG.md))
+- [x] Run lint in CI (ruff bug-finding rules) and fix what it finds
+- [x] Requests that joined another caller's upstream call no longer hang if that caller is cancelled, for chat and embeddings
+- [x] Requests that join a queued call keep their own priority and deadline, and identical streams share a call that is still queued: chat over a batch job goes from 36% to 100% in SLO ([results](docs/results/queued-joins.md))
+- [x] Faithful errors: the model server's status and message reach the client, in streams too, without its address; malformed requests are a 400 ([docs](docs/errors.md))
+- [x] Lift the HTTP client's hidden limit of 100 calls per model server, and add `--upstream-timeout`
+- [x] Lossless streams: reasoning, thought signatures and other server-specific fields survive caching and replay; every streamed token is billed, and the usage chunk goes only to clients that ask ([docs](docs/usage-accounting.md#streams-without-a-usage-block))
+- [x] Reasoning on the translated APIs: `thinking` blocks on `/v1/messages` and `reasoning` items on `/v1/responses`, streamed, cached and sent back in tool loops ([Messages](docs/anthropic-api.md#thinking), [Responses](docs/responses-api.md#reasoning))
+- [x] Let `/v1/messages` clients control reasoning, not just its display: `--reasoning-control` passes `thinking` and `output_config.effort` on in the words of OpenAI-style, vLLM or DeepSeek servers ([docs](docs/anthropic-api.md#how-much-the-model-reasons))
+- [x] Structured outputs on `/v1/messages`: `output_config.format` and strict tools reach the model server, and refusals are reported as refusals ([docs](docs/anthropic-api.md#structured-outputs))
+- [x] Model cascade: escalate a small model's answer that breaks the request's JSON schema, however confident its logprobs, accept its tool calls when they match the tools, and learn JSON and tools apart from chat ([results](docs/results/cascade-formats.md))
+- [x] Model cascade: answer from the large model when the small one's server is down or refuses the request, and pause a small server that keeps failing ([results](docs/results/cascade-outage.md))
+- [x] Model cascade: start the large model when the small one is silent for longer than its usual replies take, instead of waiting for `--cascade-small-timeout`: the slowest request in a silent outage takes 3 s, not 122 s ([results](docs/results/cascade-outage.md#server-silent-120-s-timeout))
+- [x] Model cascade: keep what it learned (acceptance per category, usual waits) across restarts, like the caches do (`--cascade-restore-weight`): a server that goes silent during a deploy holds requests for 3 s, not 122 s ([results](docs/results/cascade-restart.md))
+- [x] Model cascade: stop patience from growing during an outage, while still noticing a small model that got slower for good: with 50 replies on record the slowest request of a 10-minute outage takes 3 s, not 158 s ([results](docs/results/cascade-outage.md#few-replies-on-record))
+- [x] Model cascade: limit how long a small model that got slower for good may keep requests waiting, relative to the large one (`--cascade-max-slowdown`): when it takes 8 s and the large one 2 s, the median falls from 8 s to 2 s ([results](docs/results/cascade-outage.md#slower-for-good-with-a-limit))
+- [x] Model cascade: time the large model on a few requests when the small one answers everything (`--cascade-time-large`), so the limit also catches a small model that slows down gradually: it is dropped at 6 s instead of keeping every request at 8 s ([results](docs/results/cascade-outage.md#slower-little-by-little))
+- [x] Model cascade: keep the large model's times fresh (`--cascade-refresh-large`), so the limit tightens when it gets faster: a small model that then slows down to 4 s is dropped for the large one's 1 s ([results](docs/results/cascade-outage.md#a-large-model-that-gets-faster))
+- [x] Several answers per request (`n` > 1): streams keep them apart, the model cascade judges and relays every one, not just the first, and quotes price them all ([docs](docs/results/cascade-formats.md#what-is-checked))
+- [x] `/v1/completions` for code autocomplete, base models and evaluation tools: raw prompts reach the model server untouched, and each prompt of a list is cached on its own ([docs](docs/completions-api.md))
+- [x] Benchmark kit for real hardware: `posteriorcache-compare` measures a running model server with and without the gateway, keeping the server's own prefix cache from favouring either ([guide](docs/gpu-benchmark.md))
+- [ ] Run the kit on a real GPU and publish the report (needs GPU access)
+- [ ] v1.0.0: tag and GitHub release once the release candidate has settled

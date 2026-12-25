@@ -25,8 +25,8 @@ Unknown directives are ignored, as HTTP caches do.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Mapping
 
 TTL_HEADER = "x-posteriorcache-ttl"
 

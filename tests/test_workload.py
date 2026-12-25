@@ -1,3 +1,5 @@
+from itertools import pairwise
+
 import pytest
 
 from posteriorcache.workload import poisson_workload
@@ -52,7 +54,7 @@ def test_session_turns_extend_history():
     multi = [turns for turns in by_session.values() if len(turns) > 1]
     assert multi, "expected some multi-turn sessions"
     for turns in multi:
-        for prev, nxt in zip(turns, turns[1:]):
+        for prev, nxt in pairwise(turns):
             history = prev.prompt_tokens + prev.output_tokens
             assert nxt.prompt_tokens[: len(history)] == history
             assert nxt.arrival_time >= prev.arrival_time

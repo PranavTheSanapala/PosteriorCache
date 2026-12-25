@@ -53,6 +53,7 @@ posteriorcache-demo --url http://localhost:8080
 ```
 
 Then point your application's OpenAI base URL at `http://localhost:8080/v1`.
-To measure latency against the upstream directly, use `posteriorcache-loadgen`
-([live-endpoint.md](live-endpoint.md)); to fit the simulator's cost model to
+To measure what the gateway changes on your model server, use
+`posteriorcache-compare` ([gpu-benchmark.md](gpu-benchmark.md)); for one endpoint on
+its own, `posteriorcache-loadgen` ([live-endpoint.md](live-endpoint.md)); to fit the simulator's cost model to
 your hardware, see [calibration.md](calibration.md).

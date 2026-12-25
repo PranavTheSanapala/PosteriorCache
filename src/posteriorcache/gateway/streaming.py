@@ -17,7 +17,8 @@ from __future__ import annotations
 
 import asyncio
 import json
-from typing import Any, AsyncIterator, Callable, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator
+from typing import Any
 
 from .backends import ChatResponse
 
@@ -49,77 +50,151 @@ def split_text(text: str) -> list[str]:
     return pieces
 
 
-def _chunk(response: ChatResponse, delta: dict, finish: str | None = None) -> Chunk:
+# Parts of a chat completion this module handles by name. Servers add their own
+# (``reasoning_content``, ``system_fingerprint``, Gemini's thought signatures);
+# those are carried through as they are, in both directions.
+_RESPONSE_FIELDS = frozenset({"id", "object", "created", "model", "choices", "usage"})
+_CHOICE_FIELDS = frozenset({"index", "message", "delta", "finish_reason", "logprobs"})
+_MESSAGE_FIELDS = frozenset({"role", "content", "refusal", "tool_calls"})
+# Padding that means nothing outside the chunk it came in.
+_CHUNK_ONLY = frozenset({"obfuscation"})
+# Values that name something: a repeat replaces the old one, never extends it.
+_NAMES = frozenset({"id", "name", "type", "role", "index", "format", "signature"})
+
+
+def _extras(obj: dict, known: frozenset[str]) -> dict[str, Any]:
+    """The fields of ``obj`` that have a value and no code of their own here."""
+    return {k: v for k, v in obj.items() if k not in known and k not in _CHUNK_ONLY and v is not None}
+
+
+def _merge(into: dict[str, Any], delta: dict[str, Any]) -> None:
+    """Fold a streamed fragment into what came before it: text and lists
+    continue, objects merge field by field, anything else is replaced."""
+    for k, new in delta.items():
+        if new is None:
+            continue
+        old = into.get(k)
+        if isinstance(new, dict):
+            if not isinstance(old, dict):
+                old = into[k] = {}
+            _merge(old, new)
+        elif isinstance(new, list):
+            into[k] = [*old, *new] if isinstance(old, list) else list(new)
+        elif isinstance(new, str) and isinstance(old, str) and k not in _NAMES:
+            into[k] = old + new
+        else:
+            into[k] = new
+
+
+def is_reasoning(field: str) -> bool:
+    """``reasoning_content`` (DeepSeek, SGLang) or ``reasoning`` (vLLM)."""
+    return field.startswith("reasoning")
+
+
+def _chunk(response: ChatResponse, delta: dict, finish: str | None = None, index: int = 0) -> Chunk:
+    labels = {
+        k: v for k, v in _extras(response, _RESPONSE_FIELDS).items() if not isinstance(v, (dict, list))
+    }
     return {
         "id": response.get("id", "chatcmpl"),
         "object": "chat.completion.chunk",
         "created": response.get("created", 0),
         "model": response.get("model", ""),
-        "choices": [{"index": 0, "delta": delta, "finish_reason": finish}],
+        **labels,
+        "choices": [{"index": index, "delta": delta, "finish_reason": finish}],
     }
 
 
 def response_to_chunks(response: ChatResponse) -> Iterator[Chunk]:
-    """Turn a complete (single-choice) response into the chunks a server
-    would have streamed: a role chunk, content pieces, a finish chunk and a
-    final usage chunk when the response has usage.
+    """Turn a complete response into the chunks a server would have streamed:
+    for each answer a role chunk, content pieces and a finish chunk, then a
+    final usage chunk when the response has usage. With several answers
+    (``n`` > 1) they come one after the other, told apart by ``index``.
 
     Token logprobs, when the response has them, are spread over the content
     chunks in order (``choices[0].logprobs.content`` on each chunk, as OpenAI
     streams them), so a consumer can judge confidence before the end. Tool
-    calls follow the text, one chunk each with the whole call."""
-    choice = (response.get("choices") or [{}])[0]
-    message = choice.get("message", {})
-    yield _chunk(response, {"role": message.get("role", "assistant"), "content": ""})
-    pieces = split_text(message.get("content") or "")
-    tokens = list((choice.get("logprobs") or {}).get("content") or [])
-    for i, piece in enumerate(pieces):
-        chunk = _chunk(response, {"content": piece})
-        if tokens:
-            lo, hi = len(tokens) * i // len(pieces), len(tokens) * (i + 1) // len(pieces)
-            chunk["choices"][0]["logprobs"] = {"content": tokens[lo:hi]}
-        yield chunk
-    for i, call in enumerate(message.get("tool_calls") or []):
-        yield _chunk(response, {"tool_calls": [{"index": i, **call}]})
-    if message.get("refusal"):
-        yield _chunk(response, {"refusal": message["refusal"]})
-    yield _chunk(response, {}, choice.get("finish_reason") or "stop")
+    calls follow the text, one chunk each with the whole call.
+
+    Fields only some servers send are replayed too: reasoning before the
+    answer, as it was generated, and the rest where a client that reads the
+    stream to its end finds them."""
+    choices = response.get("choices") or [{}]
+    for i, choice in enumerate(choices):
+        *chunks, last = _choice_chunks(response, choice, i)
+        yield from chunks
+        if i == len(choices) - 1:
+            for k, v in _extras(response, _RESPONSE_FIELDS).items():
+                last.setdefault(k, v)
+        yield last
     if "usage" in response:
         yield {**_chunk(response, {}), "choices": [], "usage": response["usage"]}
 
 
-class StreamAccumulator:
-    """Folds streamed chunks back into a ``chat.completion`` response."""
+def _choice_chunks(response: ChatResponse, choice: dict, position: int) -> Iterator[Chunk]:
+    """The chunks of one answer; the last one carries its finish reason."""
+    index = choice.get("index", position)
+
+    def chunk(delta: dict, finish: str | None = None) -> Chunk:
+        return _chunk(response, delta, finish, index)
+
+    message = choice.get("message", {})
+    yield chunk({"role": message.get("role", "assistant"), "content": ""})
+    extras = _extras(message, _MESSAGE_FIELDS)
+    for name in [k for k, v in extras.items() if is_reasoning(k) and isinstance(v, str)]:
+        for piece in split_text(extras.pop(name)):
+            yield chunk({name: piece})
+    pieces = split_text(message.get("content") or "")
+    tokens = list((choice.get("logprobs") or {}).get("content") or [])
+    for i, piece in enumerate(pieces):
+        out = chunk({"content": piece})
+        if tokens:
+            lo, hi = len(tokens) * i // len(pieces), len(tokens) * (i + 1) // len(pieces)
+            out["choices"][0]["logprobs"] = {"content": tokens[lo:hi]}
+        yield out
+    for i, call in enumerate(message.get("tool_calls") or []):
+        yield chunk({"tool_calls": [{"index": i, **call}]})
+    if message.get("refusal"):
+        yield chunk({"refusal": message["refusal"]})
+    if extras:
+        yield chunk(extras)
+    last = chunk({}, choice.get("finish_reason") or "stop")
+    last["choices"][0].update(_extras(choice, _CHOICE_FIELDS))
+    if tokens and not pieces:  # no text to spread them over
+        last["choices"][0]["logprobs"] = {"content": tokens}
+    yield last
+
+
+class StreamedAnswer:
+    """One answer (``choices`` entry) of a streamed response, so far."""
 
     def __init__(self) -> None:
-        self.meta: dict[str, Any] = {}
         self.role = "assistant"
         self.parts: list[str] = []
         self.refusal: list[str] = []
         self.tool_calls: dict[int, dict] = {}  # by streamed index
         self.finish_reason: str | None = None
-        self.usage: dict | None = None
         self.logprobs: list[dict] = []
-        self.chunks = 0
+        self.extras: dict[str, Any] = {}
+        self.message_extras: dict[str, Any] = {}
 
-    def add(self, chunk: Chunk) -> None:
-        self.chunks += 1
-        for k in ("id", "created", "model"):
-            if k in chunk:
-                self.meta.setdefault(k, chunk[k])
-        if chunk.get("usage"):
-            self.usage = chunk["usage"]
-        for choice in chunk.get("choices") or []:
-            delta = choice.get("delta") or {}
-            self.role = delta.get("role") or self.role
-            if delta.get("content"):
-                self.parts.append(delta["content"])
-            if delta.get("refusal"):
-                self.refusal.append(delta["refusal"])
-            for piece in delta.get("tool_calls") or []:
-                self._add_tool_call(piece)
-            self.logprobs.extend((choice.get("logprobs") or {}).get("content") or [])
-            self.finish_reason = choice.get("finish_reason") or self.finish_reason
+    @property
+    def text(self) -> str:
+        return "".join(self.parts)
+
+    def add(self, choice: dict) -> None:
+        delta = choice.get("delta") or {}
+        self.role = delta.get("role") or self.role
+        if delta.get("content"):
+            self.parts.append(delta["content"])
+        if delta.get("refusal"):
+            self.refusal.append(delta["refusal"])
+        for piece in delta.get("tool_calls") or []:
+            self._add_tool_call(piece)
+        _merge(self.message_extras, _extras(delta, _MESSAGE_FIELDS))
+        _merge(self.extras, _extras(choice, _CHOICE_FIELDS))
+        self.logprobs.extend((choice.get("logprobs") or {}).get("content") or [])
+        self.finish_reason = choice.get("finish_reason") or self.finish_reason
 
     def _add_tool_call(self, piece: dict) -> None:
         """The first piece of a call carries its id and name; ``arguments``
@@ -133,21 +208,83 @@ class StreamAccumulator:
         fn = piece.get("function") or {}
         call["function"]["name"] = fn.get("name") or call["function"]["name"]
         call["function"]["arguments"] += fn.get("arguments") or ""
+        _merge(call["function"], _extras(fn, frozenset({"name", "arguments"})))
+        _merge(call, _extras(piece, frozenset({"index", "id", "type", "function"})))
 
     def message(self) -> dict[str, Any]:
-        text = "".join(self.parts)
-        out: dict[str, Any] = {"role": self.role, "content": text}
+        out: dict[str, Any] = {"role": self.role, "content": self.text}
         if self.tool_calls:
-            out["content"] = text or None
+            out["content"] = self.text or None
             out["tool_calls"] = [self.tool_calls[i] for i in sorted(self.tool_calls)]
         if self.refusal:
             out["refusal"] = "".join(self.refusal)
+        out.update(self.message_extras)
         return out
+
+    def generated_text(self) -> str:
+        """The reasoning, the answer and the arguments of its calls. Servers
+        that send the reasoning under two names are counted once."""
+        reasoning = [v for k, v in self.message_extras.items() if is_reasoning(k) and isinstance(v, str)]
+        calls = [c["function"] for c in self.tool_calls.values()]
+        calls.append(self.message_extras.get("function_call") or {})
+        return "".join([
+            max(reasoning, key=len, default=""), *self.parts, *self.refusal,
+            *(c.get("name", "") + c.get("arguments", "") for c in calls),
+        ])
+
+    def as_choice(self, index: int) -> dict[str, Any]:
+        out = {
+            "index": index,
+            "message": self.message(),
+            "finish_reason": self.finish_reason,
+            **self.extras,
+        }
+        if self.logprobs:
+            out["logprobs"] = {"content": list(self.logprobs)}
+        return out
+
+
+class StreamAccumulator:
+    """Folds streamed chunks back into a ``chat.completion`` response, with
+    any fields the server added to the message, the choice or the response.
+
+    A request with ``n`` > 1 streams its answers interleaved, each chunk
+    naming its answer by ``index``; ``answers`` keeps them apart."""
+
+    def __init__(self) -> None:
+        self.meta: dict[str, Any] = {}
+        self.answers: dict[int, StreamedAnswer] = {}  # by streamed index
+        self.usage: dict | None = None
+        self.extras: dict[str, Any] = {}  # of the response, as first sent
+        self.chunks = 0
+
+    def add(self, chunk: Chunk) -> None:
+        self.chunks += 1
+        for k in ("id", "created", "model"):
+            if k in chunk:
+                self.meta.setdefault(k, chunk[k])
+        for k, v in _extras(chunk, _RESPONSE_FIELDS).items():
+            self.extras.setdefault(k, v)
+        if chunk.get("usage"):
+            self.usage = chunk["usage"]
+        for choice in chunk.get("choices") or []:
+            self.answers.setdefault(choice.get("index") or 0, StreamedAnswer()).add(choice)
+
+    def generated_text(self) -> str:
+        """Everything the model wrote so far, for estimating its tokens."""
+        return "".join(a.generated_text() for a in self.answers.values())
+
+    @property
+    def logprob_count(self) -> int:
+        """Tokens that came with a logprob, over all answers."""
+        return sum(len(a.logprobs) for a in self.answers.values())
 
     @property
     def complete(self) -> bool:
-        """True once the stream reached a finish reason."""
-        return self.finish_reason is not None
+        """True once every answer that was started has its finish reason."""
+        return bool(self.answers) and all(
+            a.finish_reason is not None for a in self.answers.values()
+        )
 
     def response(self) -> ChatResponse:
         out: ChatResponse = {
@@ -155,16 +292,11 @@ class StreamAccumulator:
             "object": "chat.completion",
             "created": self.meta.get("created", 0),
             "model": self.meta.get("model", ""),
-            "choices": [
-                {
-                    "index": 0,
-                    "message": self.message(),
-                    "finish_reason": self.finish_reason,
-                }
-            ],
+            **self.extras,
+            # An empty stream still reads as one, unfinished, answer.
+            "choices": [self.answers[i].as_choice(i) for i in sorted(self.answers)]
+            or [StreamedAnswer().as_choice(0)],
         }
-        if self.logprobs:
-            out["choices"][0]["logprobs"] = {"content": list(self.logprobs)}
         if self.usage is not None:
             out["usage"] = self.usage
         return out
@@ -195,8 +327,8 @@ class StreamFanout:
     def __init__(
         self,
         source: AsyncIterator[Chunk],
-        on_done: Callable[["StreamFanout"], None] | None = None,
-        on_orphan: Callable[["StreamFanout"], bool] | None = None,
+        on_done: Callable[[StreamFanout], None] | None = None,
+        on_orphan: Callable[[StreamFanout], bool] | None = None,
     ) -> None:
         self.chunks: list[Chunk] = []
         self.accumulator = StreamAccumulator()
@@ -208,7 +340,7 @@ class StreamFanout:
         self._on_orphan = on_orphan
         self._changed = asyncio.Condition()
         self._on_done = on_done
-        self._callbacks: list[Callable[["StreamFanout"], None]] = []
+        self._callbacks: list[Callable[[StreamFanout], None]] = []
         self.task = asyncio.create_task(self._pump(source))
 
     async def _pump(self, source: AsyncIterator[Chunk]) -> None:
@@ -234,7 +366,7 @@ class StreamFanout:
             for fn in callbacks:
                 fn(self)
 
-    def add_done_callback(self, fn: Callable[["StreamFanout"], None]) -> None:
+    def add_done_callback(self, fn: Callable[[StreamFanout], None]) -> None:
         """Run ``fn(self)`` once the upstream ends (at once if it already has).
 
         Lets a subscriber that leaves early still settle up when the shared
@@ -259,7 +391,7 @@ class StreamFanout:
                 if self.done:
                     break
                 async with self._changed:
-                    await self._changed.wait_for(lambda: self.done or len(self.chunks) > sent)
+                    await self._changed.wait_for(lambda n=sent: self.done or len(self.chunks) > n)
         finally:
             self._leave()
         if self.error is not None:

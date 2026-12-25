@@ -231,3 +231,32 @@ Ideas brief from Kalyan, Dec 14, 2026; sources above checked the same day.
 ## Draining before shutdown (2026-12-21)
 - Learnkube, "Graceful shutdown in Kubernetes" (https://learnkube.com/graceful-shutdown): after SIGTERM an app should keep processing incoming traffic for a while (they suggest 15 s), because other components may still route to the pod; the kubelet force-kills after 30 s by default.
 - Our use: `--drain-delay` keeps accepting while `/readyz` fails, `--drain-timeout` bounds open streams so the snapshot is saved before the kill. Result ([rolling-restart.md](results/rolling-restart.md)): a rolling restart of two gateways drops 40 requests without the delay and 0 with 1.5 probe intervals.
+
+## Reasoning in tool loops (2026-12-23)
+- DeepSeek ([thinking mode](https://api-docs.deepseek.com/guides/thinking_mode)): with `tools` in the request, every earlier turn's `reasoning_content` must be sent back or the API answers 400; without `tools` it is ignored.
+- vLLM ([reasoning outputs](https://docs.vllm.ai/en/latest/features/reasoning_outputs/), [chat utils](https://docs.vllm.ai/en/latest/api/vllm/renderers/chat_utils/)) renamed the field to `reasoning` and reads it on input for interleaved thinking; `reasoning_content` is deprecated there.
+- Our use: the translated APIs send reasoning back under both names exactly when the request has tools. Leaving it out otherwise costs nothing and keeps the cache key equal for clients that dropped it.
+
+## Asking for less reasoning (2026-12-23)
+- vLLM ([reasoning outputs](https://docs.vllm.ai/en/latest/features/reasoning_outputs/)) maps Messages `disabled` and `between_tools` to `reasoning_effort: none`, `budget_tokens` to `thinking_token_budget`, and lets `adaptive` pin nothing.
+- DeepSeek ([thinking mode](https://api-docs.deepseek.com/guides/thinking_mode)) has its own `thinking: {type}` switch, and `low`/`high`/`max` efforts it maps the other names onto. It documents no token budget.
+- Our use: one operator setting picks the wording, off by default because strict servers refuse unknown fields. Guessing per upstream would turn a wrong guess into a 400 for every request.
+
+## Structured outputs across APIs (2026-12-24)
+- Anthropic ([structured outputs](https://platform.claude.com/docs/en/build-with-claude/structured-outputs)) takes `output_config.format` with a bare schema; the beta's `output_format` is deprecated, prefilled turns are incompatible, and refusals or the token limit can still end an answer early.
+- vLLM ([structured outputs](https://docs.vllm.ai/en/latest/features/structured_outputs.html)) and OpenAI ([guide](https://developers.openai.com/api/docs/guides/structured-outputs)) take the schema inside `response_format`, with a name. OpenAI reports a refusal in its own message field.
+- Our use: always send `strict: true`, since OpenAI only guarantees the schema with it. The price is that its strict mode refuses some schemas Anthropic accepts, such as ones with optional fields.
+
+## Small models and schemas (2026-12-24)
+- JSONSchemaBench ([arXiv:2501.10868](https://arxiv.org/abs/2501.10868), table 4): without constrained decoding, Llama-3.2-1B matches the schema 90% of the time on simple function-call schemas and 13% on hard GitHub ones. Engines that enforce schemas reach 6% to 100%, because they do not support every keyword.
+- Our use: the cascade checks the small reply itself, on by default even for servers that enforce schemas, and keeps a separate posterior for JSON since compliance differs so much from answer quality. Result ([cascade-formats.md](results/cascade-formats.md)): with those rates confidence alone passes 48% broken JSON.
+
+## Raw prompts next to chat (2026-12-25)
+- vLLM ([OpenAI-compatible server](https://docs.vllm.ai/en/latest/serving/online_serving/openai_compatible_server/)) still serves `/v1/completions`, with `suffix` only for models that can fill in the middle.
+- NVIDIA NeMo Evaluator ([log-probability evaluations](https://docs.nvidia.com/nemo/evaluator/latest/evaluation/run-evals/logprobs.html)): scoring given answers needs a completions endpoint with `echo` and `logprobs`; chat endpoints do not do.
+- Our use: pass raw prompts to the upstream's own endpoint, never through chat, and cache each prompt of a list on its own, since evaluation runs repeat prompts in different groupings.
+
+## Comparing two paths to one server (2026-12-25)
+- vLLM ([bench serve](https://docs.vllm.ai/en/latest/cli/bench/serve/)) sends its warmup requests with their own `cache_salt`, so that they do not prime the prefix cache for the measured run.
+- NVIDIA AIPerf ([cache-bust targets](https://docs.nvidia.com/aiperf/v0.14.0/reference/cache-bust-targets.md)) puts a marker in the system message instead, which works on any server, and warns that cross-session reuse skews latency.
+- Our use: `posteriorcache-compare` tags the start of every prompt per run. Without it, whichever path runs second inherits the first one's prefill.

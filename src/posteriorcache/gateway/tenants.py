@@ -24,8 +24,8 @@ from __future__ import annotations
 
 import math
 import time
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
-from typing import Callable, Mapping
 
 TENANT_HEADER = "X-PosteriorCache-Tenant"
 ANONYMOUS = "anonymous"

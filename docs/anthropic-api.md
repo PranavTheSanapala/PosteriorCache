@@ -29,15 +29,19 @@ vice versa (covered by `tests/test_gateway_anthropic.py`).
 | `system` (string or text blocks) | leading `system` message |
 | text / image blocks (base64 or url) | text / `image_url` parts |
 | assistant `tool_use` blocks | `tool_calls` |
+| `thinking` blocks | `reasoning_content` / `reasoning` ([below](#thinking)) |
 | user `tool_result` blocks | `tool` messages (before the user's text) |
 | `tools[].input_schema`, `tool_choice` auto/any/none/tool | function tools, `auto`/`required`/`none`/named |
+| `tools[].strict` | `strict` on the function |
+| `output_config.format` | `response_format` ([below](#structured-outputs)) |
 | `stop_sequences`, `metadata.user_id` | `stop`, `user` |
 | `x-api-key` header | `Authorization: Bearer` (tenant keys work unchanged) |
 | `stop_reason` end_turn / max_tokens / tool_use | `finish_reason` stop / length / tool_calls |
 | `usage.cache_read_input_tokens` | `prompt_tokens_details.cached_tokens` |
 
 `stream: true` returns the Messages event sequence (`message_start`, `ping`,
-`content_block_start/delta/stop` with `text_delta` or `input_json_delta`,
+`content_block_start/delta/stop` with `text_delta`, `thinking_delta`,
+`signature_delta` or `input_json_delta`,
 `message_delta` with stop reason and usage, `message_stop`). Cache hits are
 replayed as events too. Gateway headers (`X-PosteriorCache`, `Age`,
 `Retry-After`) pass through, and errors use Anthropic's shape
@@ -46,6 +50,94 @@ shedding reported as `overloaded_error`).
 
 `/stats` reports `gateway.requests_by_api` and `/metrics` exports
 `posteriorcache_api_requests_total{api="openai"|"anthropic"|"responses"}`.
+
+## Thinking
+
+What a reasoning model writes before its answer comes back as a `thinking`
+block ahead of the text, streamed as `thinking_delta` events. The request's
+`thinking` setting decides what the client sees:
+
+| `thinking` | reply |
+| --- | --- |
+| not set, `enabled`, `adaptive`, `between_tools` | `thinking` blocks with the text |
+| any of these with `display: "omitted"` | `thinking` blocks with empty text |
+| `{"type": "disabled"}` | no `thinking` blocks |
+
+Code that reads `content[0].text` should look for the `text` block instead, or
+set `disabled`. Unless the setting is [sent on](#how-much-the-model-reasons), it
+is not part of the cache key: one cached answer serves clients that want the
+reasoning and clients that do not.
+
+In a tool loop, send the assistant's blocks back unchanged, as with Anthropic's
+own API. With `tools` in the request, their reasoning goes to the model server
+under both names in use: DeepSeek
+[refuses the request without it](https://api-docs.deepseek.com/guides/thinking_mode),
+and vLLM uses it for interleaved thinking. Without tools it is left out, so
+clients that keep the blocks and clients that drop them share cached answers.
+The `signature` proves nothing here. With `display: "omitted"` it carries the
+reasoning in base64, readable by the client, so that the loop still works.
+
+### How much the model reasons
+
+By default those settings stop at the gateway, because a server may refuse
+fields it does not know. Say which server you run with `--reasoning-control`
+(`reasoning_control` in the TOML file) and they are sent on in its words:
+
+| Messages request | `openai` | `vllm` | `deepseek` |
+| --- | --- | --- | --- |
+| `output_config.effort` | `reasoning_effort` | `reasoning_effort` | `reasoning_effort` |
+| `thinking: disabled` or `between_tools` | `reasoning_effort: "none"` | `reasoning_effort: "none"` | `thinking: disabled` |
+| `thinking: enabled` with `budget_tokens` | nothing sent | `thinking_token_budget` | `thinking: enabled` |
+| `thinking: adaptive` | nothing sent | nothing sent | `thinking: enabled` |
+
+- Turning thinking off wins over an effort in the same request.
+- What is sent is part of the cache key, so an answer the model reasoned about
+  is never served to a request that asked for none. `display` is not.
+- vLLM follows the same mapping on
+  [its own endpoint](https://docs.vllm.ai/en/latest/features/reasoning_outputs/).
+  It needs `--reasoning-parser`, and a chat template that knows
+  `enable_thinking`; other templates keep reasoning.
+- DeepSeek has [three levels](https://api-docs.deepseek.com/guides/thinking_mode)
+  and maps `medium` and `xhigh` to `high`.
+- The setting covers every upstream behind the gateway, both cascade models
+  included. `/v1/responses` uses it for the wording of `reasoning.effort`, which
+  is sent in any case. `/v1/chat/completions` bodies are never rewritten.
+
+With any setting, an unknown `thinking.type` or effort, or a `budget_tokens`
+under 1024, is a 400.
+
+## Structured outputs
+
+`output_config.format` is sent on as a strict `response_format`, so the SDK's
+`parse` helper works against any model server that enforces JSON schemas:
+
+```python
+class Order(pydantic.BaseModel):
+    name: str
+    seats: int
+
+msg = client.messages.parse(
+    model="my-model", max_tokens=256, output_format=Order,
+    messages=[{"role": "user", "content": "Ada wants 3 seats"}],
+)
+msg.parsed_output  # Order(name='Ada', seats=3)
+```
+
+- The schema is part of the cache key: an answer is only reused for the same
+  schema, in the semantic cache too.
+- The gateway does not check answers against the schema, except a small model's
+  in the [cascade](results/cascade-formats.md). A server that does not
+  know `response_format` may ignore it, or refuse it with an error that reaches
+  the client.
+- OpenAI's strict mode wants every property in `required` and
+  `additionalProperties: false`. It refuses schemas with optional fields that
+  Anthropic's API accepts.
+- When the model declines, `stop_reason` is `refusal` and the text block holds
+  its explanation. Check it before parsing, and check for `max_tokens`, which
+  can cut the JSON short.
+- The beta's top-level `output_format` is accepted. A format that is not
+  `json_schema`, one without a schema, or one combined with a prefilled
+  assistant turn is a 400.
 
 ## Counting tokens, with a cost preview
 
@@ -76,7 +168,12 @@ Tenant API keys apply as on `/v1/messages`. `/stats` reports
 * `top_k` has no chat-completions equivalent and is dropped.
 * A stop caused by one of `stop_sequences` is reported as `end_turn` with
   `stop_sequence: null`: the chat API does not say which sequence fired.
-* Extended-thinking blocks in earlier assistant turns are not replayed.
+* Without `--reasoning-control`, `thinking` only changes what is shown: hidden
+  reasoning is still generated and billed. `budget_tokens` is only enforced by
+  vLLM. Effort set on a single message is not supported.
+* Whether a [schema](#structured-outputs) is enforced is up to the model server.
+* `redacted_thinking` blocks, and blocks from Anthropic's API whose text was
+  omitted, cannot be read here and are dropped.
 * Token counts are estimates (about 4 characters per token), not the target
   model's tokenizer; images are not counted.
 * The Message Batches API is not translated (use the OpenAI-style

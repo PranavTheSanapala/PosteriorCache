@@ -12,10 +12,12 @@ import json
 import os
 import time
 from collections import OrderedDict
-from typing import Any, Callable
+from collections.abc import Callable, Iterator
+from typing import Any
 
 from ..cache.posterior import BetaPosterior, ReuseModel
 from .backends import ChatRequest, ChatResponse
+from .snapshot_file import Snapshot, write_snapshot
 
 # Fields that cannot change the completion. Everything else is part of the key,
 # so an option this gateway has never heard of costs a miss, not a wrong answer.
@@ -30,7 +32,7 @@ SNAPSHOT_VERSION = 1
 def is_cacheable(body: ChatRequest) -> bool:
     """Deterministic requests can be cached. ``stream`` is not part of the
     key: a streamed request and a plain one share the same cache entry."""
-    if body.get("n", 1) != 1:
+    if body.get("n") not in (None, 1):
         return False
     return body.get("temperature", 1.0) == 0
 
@@ -42,6 +44,8 @@ def key_fields(body: ChatRequest) -> dict[str, Any]:
     out = {k: v for k, v in body.items() if k not in IGNORED_FIELDS and v is not None}
     if "max_completion_tokens" in out:
         out["max_tokens"] = out.pop("max_completion_tokens")
+    if out.get("n") == 1:
+        del out["n"]  # the default
     return out
 
 
@@ -179,35 +183,38 @@ class ResponseCache:
         self._remove(key)
         self.evicted += 1
 
-    def save(self, path: str | os.PathLike[str]) -> int:
-        """Write a snapshot of the live entries and the learned per-category
-        reuse priors to ``path`` (JSON lines, written atomically).
+    def snapshot(self) -> Snapshot:
+        """The live entries and the learned per-category reuse priors as of
+        now, ready to be written as JSON lines.
 
         Entries keep their age rather than their timestamp, because the cache
-        clock is monotonic and does not survive a restart. Returns the number
-        of entries written."""
+        clock is monotonic and does not survive a restart."""
         now = self.clock()
-        tmp = f"{os.fspath(path)}.tmp"
-        written = 0
-        with open(tmp, "w", encoding="utf-8") as f:
-            header = {
+        header = json.dumps(
+            {
                 "version": SNAPSHOT_VERSION,
                 "priors": {
                     cat: [post.alpha, post.beta] for cat, post in self.model.categories.items()
                 },
-            }
-            f.write(json.dumps(header, separators=(",", ":")) + "\n")
-            for key, (stored, response, owner, ttl) in self._entries.items():  # LRU first
-                age = now - stored
-                if age > ttl:
-                    continue
-                line = {"key": key, "age": age, "owner": owner, "response": response}
+            },
+            separators=(",", ":"),
+        )
+        live = [(k, e) for k, e in self._entries.items() if now - e[0] <= e[3]]  # LRU first
+
+        def lines() -> Iterator[str]:
+            yield header
+            for key, (stored, response, owner, ttl) in live:
+                line = {"key": key, "age": now - stored, "owner": owner, "response": response}
                 if ttl != self.ttl_s:
                     line["ttl"] = ttl
-                f.write(json.dumps(line, separators=(",", ":")) + "\n")
-                written += 1
-        os.replace(tmp, path)
-        return written
+                yield json.dumps(line, separators=(",", ":"))
+
+        return Snapshot(len(live), lines())
+
+    def save(self, path: str | os.PathLike[str]) -> int:
+        """Write :meth:`snapshot` to ``path``, atomically. Returns the number
+        of entries written."""
+        return write_snapshot(path, self.snapshot())
 
     def load(self, path: str | os.PathLike[str]) -> int:
         """Restore a snapshot written by :meth:`save`, keeping LRU order and

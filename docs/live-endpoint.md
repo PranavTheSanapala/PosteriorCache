@@ -4,7 +4,7 @@
 server (vLLM, SGLang, TGI, llama.cpp server, a hosted API, or the
 PosteriorCache gateway) with streaming requests and records per request:
 
-- **TTFT**: time from send to the first content delta,
+- **TTFT**: time from send to the first generated text,
 - **TPOT**: `(E2E - TTFT) / (output_tokens - 1)`,
 - **E2E**: time to the last chunk.
 
@@ -45,6 +45,10 @@ posteriorcache-calibrate live.jsonl -o calibration/cost_model.json
 For a clean prefill fit, use `--n-prefixes` equal to `--num-prompts` (or turn
 server-side prefix caching off) and vary `--prefix-tokens` across runs; see
 [calibration.md](calibration.md).
+
+A reasoning model's thinking counts as generated text, so TTFT is the time to
+its first thought. Add `--temperature 0` when the endpoint is the gateway, or it
+will not cache anything.
 
 Failed requests (non-200, timeouts, broken streams) are counted in `failed`
 and left out of the latency statistics rather than aborting the run.

@@ -2,6 +2,7 @@ import asyncio
 import json
 
 from fastapi.testclient import TestClient
+from settling import settle
 
 from posteriorcache.gateway.app import create_app
 from posteriorcache.gateway.backends import MockBackend, prompt_tokens
@@ -113,6 +114,17 @@ def test_cli_builds_ledger(tmp_path):
     assert ledger.cap_of("team-x") == 20.0 and ledger.path.endswith("l.json")
 
 
+def test_ledger_interval_zero_saves_only_on_shutdown(tmp_path):
+    from posteriorcache.gateway.__main__ import build_app, build_parser
+
+    argv = ["--usage-ledger", str(tmp_path / "l.json"), "--ledger-interval"]
+    for value, expected in (("0", None), ("2", 2.0)):
+        with TestClient(build_app(build_parser().parse_args([*argv, value]))) as client:
+            assert client.get("/stats").json()["ledger_journal"]["interval_s"] == expected
+    with TestClient(build_app(build_parser().parse_args(["--usage-ledger"]))) as client:
+        assert "ledger_journal" not in client.get("/stats").json()
+
+
 async def leave_after_first_chunk(app, request, key="sk-a"):
     """Drive the ASGI app as a client that disconnects once the first SSE
     bytes arrive (TestClient and httpx always read the whole body)."""
@@ -185,7 +197,7 @@ def test_abandoned_cacheable_stream_bills_full_usage_when_shared_call_ends():
         await asyncio.wait_for(leave_after_first_chunk(app, req), 5)
         assert ledger.query("alice")["data"] == []  # upstream still running: nothing booked yet
         gate.set()
-        await asyncio.sleep(0.05)
+        await settle()
 
     asyncio.run(scenario())
     (row,) = ledger.query("alice")["data"]
@@ -306,6 +318,19 @@ def test_quote_prices_chat_requests_and_previews_the_cache():
     assert 'posteriorcache_quotes_total{preview="hit"} 1' in client.get("/metrics").text
 
 
+def test_quote_prices_every_answer_it_asks_for():
+    client = make(SpendLedger(prices={"m": (1000.0, 2000.0)}, default_cap=1.0))
+    req = {**body("several", max_tokens=300), "n": 3}
+    quote = client.post("/v1/chat/completions/quote", json=req, headers=auth("sk-a")).json()
+    assert quote["n"] == 3 and quote["max_completion_tokens"] == 300
+    n_prompt = prompt_tokens(req)
+    assert abs(quote["cost"]["billed_dollars"]["max"] - (n_prompt * 1e-3 + 1.8)) < 1e-9
+    assert quote["cost"]["may_exceed_cap"] is True  # one answer would fit
+    client.post("/v1/chat/completions", json=req, headers=auth("sk-a"))
+    usage = client.get("/v1/usage", headers=auth("sk-a")).json()
+    assert abs(usage["data"][0]["billed_dollars"] - quote["cost"]["billed_dollars"]["max"]) < 1e-6
+
+
 def test_quote_reports_spend_cap_refusal_and_auth():
     ledger = SpendLedger(default_price=(1000.0, 1000.0), default_cap=0.001)
     client = make(ledger)
@@ -334,7 +359,7 @@ def test_quote_sees_identical_call_in_flight_as_coalesced():
         transport = httpx.ASGITransport(app=app)
         async with httpx.AsyncClient(transport=transport, base_url="http://t") as c:
             sent = asyncio.create_task(c.post("/v1/chat/completions", json=body("x")))
-            await asyncio.sleep(0.05)
+            await settle()
             q = (await c.post("/v1/chat/completions/quote", json=body("x"))).json()
             gate.set()
             await sent

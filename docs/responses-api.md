@@ -27,6 +27,7 @@ the default temperature is 1.
 | `input` string or items, `developer` role | `messages`, `system` role |
 | `input_text` / `input_image` (URL or data URL) | text / `image_url` |
 | `function_call`, `function_call_output` items | `tool_calls`, `tool` messages |
+| `reasoning` items | `reasoning_content` / `reasoning` ([below](#reasoning)) |
 | function `tools`, `tool_choice` | same, nested under `function` |
 | `text.format`, `text.verbosity`, `reasoning.effort` | `response_format`, `verbosity`, `reasoning_effort` |
 | `max_output_tokens` | `max_completion_tokens` |
@@ -35,6 +36,24 @@ the default temperature is 1.
 `stream: true` gives the `response.*` event sequence, for cache hits too. If the
 upstream dies mid-stream the client gets `response.failed`, not a truncated
 answer marked complete.
+
+## Reasoning
+
+What a reasoning model writes before its answer comes back as a `reasoning`
+item ahead of the message or function calls, with the text in `content`
+(`reasoning_text`) and streamed as `response.reasoning_text.delta` events.
+`output_text` in the SDK is the answer alone, as before.
+
+Reasoning is kept with a stored conversation. A client that resends the history
+itself should include the `reasoning` items. When the request has `tools`, the
+earlier reasoning goes to the model server with it, which some servers
+[require](https://api-docs.deepseek.com/guides/thinking_mode); without tools it
+is left out. There is no `summary` and no `encrypted_content`, and items that
+hold only those, such as OpenAI's own, are accepted and dropped.
+
+`reasoning.effort` is sent as `reasoning_effort`. DeepSeek turns reasoning off
+with a field of its own; `--reasoning-control deepseek` uses it for effort
+`none` ([table](anthropic-api.md#how-much-the-model-reasons)).
 
 ## Stored conversations
 
@@ -50,19 +69,45 @@ Every reply gets its own id, cache hits included, so two clients that got the
 same cached answer can continue it independently. A response is visible only to
 the tenant whose key created it; to others it is a 404.
 
-The store is in memory (`--response-store-size`, default 10,000, least recently
-used out first, `0` to keep none). It does not survive a restart and is not
-shared between gateway instances: use sticky routing, or `store: false` and
-resend the history.
+The store holds `--response-store-size` responses (default 10,000, least
+recently used out first, `0` to keep none). It is not shared between gateway
+instances: use sticky routing, or `store: false` and resend the history.
 
-`/stats` reports `responses.stored`; `/metrics` counts requests as
+### Across restarts
+
+With `--cache-snapshot PATH` the conversations are saved to `PATH.responses`
+with the caches (every `--snapshot-interval` seconds and on shutdown) and
+restored at startup, so a `previous_response_id` handed out before a deploy
+still works after it. Age counts from creation, so a restart does not extend
+the 30 days. Without `--cache-snapshot` the store is memory only.
+
+* Each message is written once and later turns refer to it, so long
+  conversations do not cost more than short ones. A full default store (10,000
+  responses, about 210 words per turn), `python benchmarks/response_store_snapshot.py`:
+
+  | Turns per conversation | Snapshot | If every response carried its history | Save | Load |
+  | ---: | ---: | ---: | ---: | ---: |
+  | 1 | 30.6 MB | 29.7 MB | 0.22 s | 0.25 s |
+  | 5 | 30.6 MB | 55.8 MB | 0.22 s | 0.23 s |
+  | 20 | 30.6 MB | 153.8 MB | 0.23 s | 0.26 s |
+  | 50 | 30.6 MB | 349.9 MB | 0.27 s | 0.23 s |
+
+* Periodic saves are written on a worker thread, so open streams keep flowing
+  ([results](results/snapshot-pause.md)).
+* A crash loses the responses made since the last save, but never brings a
+  deleted one back: `DELETE` is noted in the file at once. The deleted text
+  itself leaves the file at the next save.
+* The file holds users' conversations in plain text and is readable by the
+  gateway's user only (mode 0600). Without an `--api-keys` table, tenants are
+  identified by their raw key, which is then in the file too.
+
+`/stats` reports `responses.stored` and `snapshot.responses_restored`; `/metrics` counts requests as
 `posteriorcache_api_requests_total{api="responses"}`.
 
 ## Limits
 
 Refused with a 400 naming the field, not silently dropped: hosted tools (web
 search, file search, code interpreter, MCP), `background`, `conversation`,
-`prompt` templates, `input_file` and `item_reference`. Earlier `reasoning` items
-are accepted and dropped, since chat completions has nowhere to put them.
+`prompt` templates, `input_file` and `item_reference`.
 `/v1/responses/{id}/input_items` is not served, and `/v1/batches` takes chat
 completion lines only.

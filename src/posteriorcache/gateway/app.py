@@ -63,6 +63,7 @@ from fastapi.responses import (
     StreamingResponse,
 )
 
+from .. import __version__
 from .anthropic import (
     ANTHROPIC_VERSION,
     BadMessagesRequest,
@@ -70,16 +71,37 @@ from .anthropic import (
     chat_error_to_message,
     chat_to_message,
     error_body,
+    event,
     messages_to_chat,
+    thinking_display,
 )
-from .backends import Backend, ChatResponse, list_models, prompt_tokens
+from .backends import Backend, ChatResponse, answer_count, list_models, prompt_tokens
 from .batches import BatchError, BatchStore
 from .cache_control import CacheDirectives, parse_cache_control
-from .cascade import current_category
+from .cascade import CascadeBackend, current_category
+from .completions import (
+    PROMPT_FIELD,
+    CompletionStream,
+    is_completion,
+    join_replies,
+    reply_from_chat,
+    split_prompts,
+    to_chat,
+)
+from .costroute import current_deadline
 from .drain import DrainMiddleware, DrainState
 from .embeddings import BadEmbeddingRequest, EmbeddingService
-from .costroute import current_deadline
+from .errors import (
+    UPSTREAM_ERRORS,
+    BadRequest,
+    UpstreamStreamingResponse,
+    describe_failure,
+    log_failure,
+)
+from .ledger import SpendCapExceeded, SpendLedger
+from .ledger_journal import LedgerJournal
 from .lint import lint_request
+from .reasoning import DIALECTS
 from .response_cache import ResponseCache, is_cacheable, request_key
 from .responses import (
     BadResponsesRequest,
@@ -90,7 +112,7 @@ from .responses import (
     responses_to_chat,
 )
 from .responses import error_body as responses_error
-from .scheduler import PRIORITIES, DeadlineScheduler, Overloaded
+from .scheduler import PRIORITIES, Claim, DeadlineScheduler, Overloaded, Ticket
 from .semantic import SemanticCache
 from .snapshot import CacheSnapshotter
 from .streaming import (
@@ -101,13 +123,23 @@ from .streaming import (
     response_to_chunks,
     sse,
 )
-from .ledger import SpendCapExceeded, SpendLedger
 from .tenants import RateLimited, TenantLimiter, UnknownKey
-from .usage import partial_usage, served_response, served_usage, usage_headers
+from .usage import (
+    BILLED_HEADER,
+    SAVED_HEADER,
+    partial_usage,
+    served_response,
+    served_usage,
+    usage_headers,
+    wants_usage,
+)
 
 CATEGORY_HEADER = "x-posteriorcache-category"
 DEADLINE_HEADER = "x-posteriorcache-deadline-ms"
 PRIORITY_HEADER = "x-posteriorcache-priority"
+
+
+PROMPTS_AT_ONCE = 64  # of one /v1/completions request, upstream together
 
 
 class BadPriority(ValueError):
@@ -157,7 +189,7 @@ class GatewayMetrics:
         self.cache_control = dict.fromkeys(("no_cache", "no_store", "max_age", "ttl"), 0)
         self.by_priority = {"interactive": 0, "batch": 0}
         # Requests by client wire format (Messages calls also count as chat).
-        self.by_api = {"openai": 0, "anthropic": 0, "responses": 0}
+        self.by_api = {"openai": 0, "anthropic": 0, "responses": 0, "completions": 0}
         # Token-count calls and their cache previews (hit = would cost nothing).
         self.count_preview = {"hit": 0, "miss": 0, "bypass": 0}
         self.quote_preview = {"hit": 0, "coalesced": 0, "miss": 0, "bypass": 0}
@@ -201,8 +233,27 @@ class GatewayMetrics:
         return self.saved_tokens * self.dollars_per_mtok / 1e6
 
 
-# Errors that mean the upstream (every replica tried) failed the request.
-UPSTREAM_ERRORS = (httpx.HTTPError, OSError, TimeoutError)
+async def json_object(request: Request) -> dict[str, Any]:
+    """The request body, or :class:`BadRequest` if it is not a JSON object."""
+    try:
+        body = await request.json()
+    except ValueError as exc:  # bad JSON or bad UTF-8
+        raise BadRequest(f"the request body is not valid JSON: {exc}", "invalid_json") from exc
+    if not isinstance(body, dict):
+        raise BadRequest("the request body must be a JSON object")
+    return body
+
+
+async def chat_request(request: Request) -> dict[str, Any]:
+    """A chat request whose ``messages`` the gateway can read. Everything else
+    is left for the upstream to judge."""
+    body = await json_object(request)
+    messages = body.get("messages")
+    if not isinstance(messages, list) or not all(isinstance(m, dict) for m in messages):
+        raise BadRequest("'messages' must be a list of message objects")
+    if PROMPT_FIELD in body and not getattr(request.state, "raw_prompt", False):
+        raise BadRequest(f"unknown field '{PROMPT_FIELD}'")  # set by /v1/completions only
+    return body
 
 
 async def _aiter(items):
@@ -235,9 +286,11 @@ def create_app(
     honest_usage: bool = True,
     ledger: SpendLedger | None = None,
     ledger_admins: Sequence[str] = (),
+    ledger_interval_s: float | None = 5.0,
     orphan_policy: str = "finish",
     orphan_min_reuse: float = 0.5,
     responses: ResponseStore | None = None,
+    reasoning_control: str = "off",
 ) -> FastAPI:
     """Build the gateway. ``dollars_per_mtok`` prices backend tokens so the
     gateway can report the dollars its caches saved. ``scheduler`` bounds
@@ -254,7 +307,8 @@ def create_app(
 
     ``snapshot`` persists ``cache``: it is restored when the app starts, saved
     periodically, and saved again on shutdown (warm restarts). The embedding
-cache is persisted with it unless the snapshotter already names one.
+    cache, semantic cache, stored responses and what a model cascade learned
+    are persisted with it unless the snapshotter already names them.
 
     ``models`` pins the ids ``GET /v1/models`` lists; by default the gateway
     asks the backend (replicas' and cascade models merged).
@@ -280,7 +334,9 @@ cache is persisted with it unless the snapshotter already names one.
     the ledger's per-tenant dollar caps on backend-bound requests (429
     ``spend_cap``). A tenant's key sees only its own spend; tenants named in
     ``ledger_admins`` may read everyone's. A ledger with a path is loaded at
-    startup and saved on shutdown.
+    startup and saved on shutdown; in between, changed rows are journaled every
+    ``ledger_interval_s`` seconds (``None``: never) so a crash does not reset
+    anyone's cap (:mod:`.ledger_journal`).
 
     ``orphan_policy`` decides what happens to a streamed cacheable miss when
     every client listening to it disconnects: ``"finish"`` lets the upstream
@@ -292,7 +348,13 @@ cache is persisted with it unless the snapshotter already names one.
 
     ``responses`` keeps finished ``/v1/responses`` answers so a later request
     can continue one with ``previous_response_id`` (:mod:`.responses`); pass a
-    :class:`~.responses.ResponseStore` to size it."""
+    :class:`~.responses.ResponseStore` to size it.
+
+    ``reasoning_control`` names the words the model servers understand for how
+    much to reason (:data:`.reasoning.DIALECTS`), so ``/v1/messages`` clients'
+    ``thinking`` and effort reach them; ``"off"`` drops those settings."""
+    if reasoning_control not in DIALECTS:
+        raise ValueError(f"reasoning_control must be one of {', '.join(DIALECTS)}")
     if orphan_policy not in ("finish", "cancel", "posterior"):
         raise ValueError("orphan_policy must be 'finish', 'cancel' or 'posterior'")
     if cache_scope not in ("shared", "tenant"):
@@ -301,14 +363,18 @@ cache is persisted with it unless the snapshotter already names one.
     if snapshot is not None and snapshot.cache is not cache:
         raise ValueError("snapshot must wrap the gateway's response cache")
 
+    journal = (
+        LedgerJournal(ledger, ledger_interval_s) if ledger is not None and ledger.path else None
+    )
+
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+        if journal is not None:  # first: resumed batches spend against it
+            await journal.start()
         if snapshot is not None:
             await snapshot.start()
         if batches is not None:
             await batches.resume()
-        if ledger is not None and ledger.path:
-            ledger.load()
         try:
             yield
         finally:
@@ -316,16 +382,17 @@ cache is persisted with it unless the snapshotter already names one.
                 await batches.aclose()
             if snapshot is not None:
                 await snapshot.stop()
-            if ledger is not None and ledger.path:
-                ledger.save()
+            if journal is not None:
+                await journal.stop()
 
-    app = FastAPI(title="PosteriorCache gateway", lifespan=lifespan)
+    app = FastAPI(title="PosteriorCache gateway", version=__version__, lifespan=lifespan)
     drain = DrainState()
     app.state.drain = drain
     metrics = GatewayMetrics(dollars_per_mtok)
     rate = dollars_per_mtok
-    inflight: dict[str, asyncio.Future[ChatResponse]] = {}
-    stream_inflight: dict[str, StreamFanout] = {}
+    # key -> the shared upstream call and its place in the scheduler queue
+    inflight: dict[str, tuple[asyncio.Task[ChatResponse], Ticket | None]] = {}
+    stream_inflight: dict[str, tuple[StreamFanout, Ticket | None]] = {}
     app.state.cache, app.state.metrics, app.state.backend = cache, metrics, backend
     app.state.semantic, app.state.scheduler = semantic, scheduler
     app.state.tenants, app.state.ledger = tenants, ledger
@@ -354,6 +421,10 @@ cache is persisted with it unless the snapshotter already names one.
         snapshot.attach_embeddings(embeddings.cache)
     if snapshot is not None and semantic is not None and snapshot.semantic is None:
         snapshot.attach_semantic(semantic)
+    if snapshot is not None and responses.max_entries > 0 and snapshot.responses is None:
+        snapshot.attach_responses(responses)
+    if snapshot is not None and isinstance(backend, CascadeBackend) and snapshot.cascade is None:
+        snapshot.attach_cascade(backend)
 
     def owner_of(request: Request) -> str:
         return getattr(request.state, "tenant", "default")
@@ -381,7 +452,8 @@ cache is persisted with it unless the snapshotter already names one.
         if cc.no_store:
             return
         cache.put(key, response, category, owner=owner, ttl=cc.ttl)
-        if semantic is not None and cc.ttl is None:  # semantic entries never expire
+        # semantic entries never expire
+        if semantic is not None and cc.ttl is None and not is_completion(body):
             semantic.put(body, response, namespace)
 
     def reply_headers(outcome: str, age: float | None) -> dict[str, str]:
@@ -403,6 +475,12 @@ cache is persisted with it unless the snapshotter already names one.
         metrics.aborted_billed_tokens += usage.get("total_tokens", 0)
         charge(request, outcome, usage, model)
 
+    def bill_cancelled(request: Request, call: asyncio.Task[ChatResponse]) -> None:
+        """Charge a call that outlived the request that started it."""
+        if not call.cancelled() and call.exception() is None:
+            response = call.result()
+            charge(request, "miss", response.get("usage"), response.get("model"))
+
     def check_budget(request: Request) -> None:
         """Backend-bound requests need budget left; cache answers never do."""
         if tenants is not None:
@@ -418,7 +496,13 @@ cache is persisted with it unless the snapshotter already names one.
         interactive requests (batch work has no deadline unless it asks)."""
         raw = request.headers.get(DEADLINE_HEADER)
         if raw is not None:
-            return float(raw) / 1000
+            try:
+                budget_ms = float(raw)
+            except ValueError:
+                budget_ms = math.nan
+            if not math.isfinite(budget_ms):
+                raise BadRequest(f"{DEADLINE_HEADER} must be a number of milliseconds")
+            return budget_ms / 1000
         return None if priority_of(request) == "batch" else default_slo_s
 
     def deadline_for(request: Request) -> float | None:
@@ -432,6 +516,33 @@ cache is persisted with it unless the snapshotter already names one.
             return await _timed_backend(body)
         async with scheduler.slot(deadline_for(request), priority_of(request)):
             return await _timed_backend(body)
+
+    def enqueue(request: Request) -> Claim | None:
+        """Queue a backend call others may join (None without a scheduler)."""
+        if scheduler is None:
+            return None
+        return scheduler.enqueue(deadline_for(request), priority_of(request))
+
+    def joinable(ticket: Ticket | None) -> bool:
+        """False in the instant between a call being shed and its removal."""
+        return ticket is None or ticket.state != "shed"
+
+    def join(ticket: Ticket | None, request: Request) -> Claim | None:
+        """Join a shared call with this request's own deadline and priority,
+        so it neither waits at, nor is shed by, the first caller's."""
+        if ticket is None:
+            return None
+        return ticket.join(deadline_for(request), priority_of(request))
+
+    async def run_shared(call, ticket: Ticket | None):
+        """Run ``call()`` once ``ticket`` has its slot, then free the slot."""
+        if ticket is None:
+            return await call()
+        await ticket.granted()
+        try:
+            return await call()
+        finally:
+            scheduler.release(ticket.priority)
 
     async def _timed_backend(body: dict) -> ChatResponse:
         start = time.perf_counter()
@@ -450,23 +561,31 @@ cache is persisted with it unless the snapshotter already names one.
         await scheduler.acquire(deadline_for(request), priority)
         return lambda: scheduler.release(priority)
 
-    def stream_reply(chunks, outcome: str, from_backend: bool = False, on_complete=None,
-                     release=lambda: None, request: Request | None = None,
+    def streamed_usage(body: dict, acc: StreamAccumulator) -> dict[str, Any]:
+        """What a streamed call used: the server's own count, else an estimate."""
+        return acc.usage or partial_usage(
+            prompt_tokens(body), acc.generated_text(), acc.logprob_count or None
+        )
+
+    def stream_reply(chunks, outcome: str, body: dict, from_backend: bool = False,
+                     on_complete=None, release=lambda: None, request: Request | None = None,
                      age: float | None = None, on_abort=None) -> StreamingResponse:
-        """SSE response over an async or plain iterator of chunks.
+        """SSE response to ``body`` over an async or plain iterator of chunks.
 
         ``on_abort(accumulator)`` runs when the client disconnects before the
         end (not when the upstream fails), so backend work is still billed.
+        An upstream that fails before its first chunk gets a plain error reply
+        and counts as ``upstream_error``, like a request that is not streamed.
         """
-        metrics.by_outcome[outcome] += 1
         metrics.streams += 1
         start = time.perf_counter()
         source = chunks if hasattr(chunks, "__aiter__") else _aiter(chunks)
+        show_usage = wants_usage(body)
 
         async def events():
             acc = StreamAccumulator()
             model = None
-            upstream_failed = False
+            broke = False
             try:
                 while True:
                     try:
@@ -474,25 +593,30 @@ cache is persisted with it unless the snapshotter already names one.
                     except StopAsyncIteration:
                         break
                     except Exception:
-                        upstream_failed = True
+                        broke = True
                         raise
                     model = chunk.get("model") or model
                     if not acc.chunks:
+                        metrics.by_outcome[outcome] += 1
                         metrics.ttft.setdefault(outcome, LatencyHistogram()).observe(
                             time.perf_counter() - start
                         )
                     acc.add(chunk)
+                    if not show_usage and chunk.get("usage") and not chunk.get("choices"):
+                        continue  # clients that did not ask read choices[0] of every chunk
                     if honest_usage and chunk.get("usage") is not None:
                         chunk = {**chunk, "usage": served_usage(chunk["usage"], outcome, rate)}
                     yield sse(chunk)
                 yield DONE
             except BaseException:  # client went away or upstream failed
                 metrics.streams_aborted += 1
-                if on_abort is not None and not upstream_failed:
+                if on_abort is not None and not broke:
                     # the client left: settle what the backend did for it
                     on_abort(acc)
                 raise
             finally:
+                if not acc.chunks and not broke:  # left, or empty stream
+                    metrics.by_outcome[outcome] += 1
                 aclose = getattr(source, "aclose", None)
                 if aclose is not None:  # stop the upstream (or leave the fanout) now, not at GC
                     with anyio.CancelScope(shield=True):
@@ -505,10 +629,13 @@ cache is persisted with it unless the snapshotter already names one.
                 on_complete(acc.response())
             if outcome in ("hit", "semantic", "coalesced"):
                 metrics.saved_tokens += (acc.usage or {}).get("total_tokens", 0)
-            charge(request, outcome, acc.usage, model)
+            usage = streamed_usage(body, acc) if acc.complete else acc.usage
+            charge(request, outcome, usage, model)
 
-        return StreamingResponse(
+        return UpstreamStreamingResponse(
             events(),
+            refused=upstream_failed,
+            broken=lambda exc: sse({"error": upstream_broke(exc)}),
             media_type="text/event-stream",
             headers=reply_headers(outcome, age) | {"Cache-Control": "no-cache"},
         )
@@ -520,13 +647,11 @@ cache is persisted with it unless the snapshotter already names one.
 
             def bill_partial(acc: StreamAccumulator) -> None:
                 # the upstream stops with the client: bill what it generated
-                usage = acc.usage or partial_usage(
-                    prompt_tokens(body), "".join(acc.parts), len(acc.logprobs) or None
-                )
+                usage = streamed_usage(body, acc)
                 bill_aborted(request, "bypass", usage, acc.meta.get("model") or body.get("model"))
 
             return stream_reply(
-                backend.stream(body), "bypass", from_backend=True, release=release,
+                backend.stream(body), "bypass", body, from_backend=True, release=release,
                 request=request, on_abort=bill_partial,
             )
         category = request.headers.get(CATEGORY_HEADER, "default")
@@ -535,30 +660,83 @@ cache is persisted with it unless the snapshotter already names one.
         cc = directives(request)
         found = lookup(key, category, cc)
         if found is not None:
-            return stream_reply(response_to_chunks(found[0]), "hit", request=request, age=found[1])
-        if semantic is not None and cc.semantic_lookup:
+            return stream_reply(
+                response_to_chunks(found[0]), "hit", body, request=request, age=found[1]
+            )
+        if semantic is not None and cc.semantic_lookup and not is_completion(body):
             near = semantic.get(body, namespace, category)
             if near is not None:
-                return stream_reply(response_to_chunks(near[0]), "semantic", request=request)
+                return stream_reply(response_to_chunks(near[0]), "semantic", body, request=request)
+
+        async def fanout_reply(
+            fanout: StreamFanout, claim: Claim | None, first: bool
+        ) -> StreamingResponse:
+            """Relay a stream other requests may share, once it has a slot."""
+
+            def bill_on_finish(_acc: StreamAccumulator | None = None) -> None:
+                # the shared upstream call runs on (and is cached) without this
+                # client, so it owes the full usage once the call finishes, or
+                # what was generated if the call was cancelled as an orphan
+                def settle(done: StreamFanout) -> None:
+                    if done.error is None or done.orphaned:
+                        usage = streamed_usage(body, done.accumulator)
+                        bill_aborted(request, "miss", usage, done.accumulator.meta.get("model"))
+
+                fanout.add_done_callback(settle)
+
+            try:
+                if claim is not None:  # shed with a 429 before any bytes are sent
+                    await claim.wait()
+            except asyncio.CancelledError:
+                if claim.pays:
+                    bill_on_finish()
+                raise
+            pays = first if claim is None else claim.pays
+            return stream_reply(
+                fanout.subscribe(), "miss" if pays else "coalesced", body, request=request,
+                on_abort=bill_on_finish if pays else None,
+            )
 
         if coalesce_streams:
-            fanout = stream_inflight.get(key)
-            if fanout is not None:
-                return stream_reply(fanout.subscribe(), "coalesced", request=request)
+            shared = stream_inflight.get(key)
+            if shared is not None and joinable(shared[1]):
+                return await fanout_reply(shared[0], join(shared[1], request), False)
             pending = inflight.get(key)
-            if pending is not None:
-                return stream_reply(_replay(asyncio.shield(pending)), "coalesced", request=request)
+            if pending is not None and joinable(pending[1]):
+                call, claim = pending[0], join(pending[1], request)
+                if claim is not None:  # shed with a 429 before any bytes are sent
+                    await claim.wait()
+                pays = claim is not None and claim.pays
+                return stream_reply(
+                    _replay(asyncio.shield(call)), "miss" if pays else "coalesced", body,
+                    request=request,
+                    on_abort=lambda _acc: pays and call.add_done_callback(
+                        lambda done: bill_cancelled(request, done)
+                    ),
+                )
 
         check_budget(request)
-        release = await open_slot(request)
+        claim = enqueue(request)
+        ticket = None if claim is None else claim.ticket
         start = time.perf_counter()
 
+        async def upstream():
+            nonlocal start
+            if ticket is not None:
+                await ticket.granted()
+            start = time.perf_counter()
+            async for chunk in backend.stream(body):
+                yield chunk
+
         def finish(done: StreamFanout) -> None:
-            if stream_inflight.get(key) is done:
+            if key in stream_inflight and stream_inflight[key][0] is done:
                 del stream_inflight[key]
+            if ticket is not None and ticket.state != "started":
+                return  # every client was shed while the call was queued
             metrics.backend_calls += 1
             metrics.backend_seconds += time.perf_counter() - start
-            release()
+            if ticket is not None:
+                scheduler.release(ticket.priority)
             if done.error is None and done.accumulator.complete:
                 store(key, body, done.accumulator.response(), category, owner, namespace, cc)
 
@@ -572,25 +750,12 @@ cache is persisted with it unless the snapshotter already names one.
             metrics.orphans["finished" if run_on else "cancelled"] += 1
             return not run_on
 
-        fanout = StreamFanout(backend.stream(body), on_done=finish, on_orphan=keep_orphan)
+        # registered while still queued, so identical requests join it there
+        fanout = StreamFanout(upstream(), on_done=finish, on_orphan=keep_orphan)
         if coalesce_streams:
-            stream_inflight[key] = fanout
+            stream_inflight[key] = (fanout, ticket)
 
-        def bill_on_finish(_acc: StreamAccumulator) -> None:
-            # the shared upstream call runs on (and is cached) without this
-            # client, so it owes the full usage once the call finishes, or
-            # what was generated if the call was cancelled as an orphan
-            def settle(done: StreamFanout) -> None:
-                if done.error is None or done.orphaned:
-                    usage = done.accumulator.usage or partial_usage(
-                        prompt_tokens(body), "".join(done.accumulator.parts),
-                        len(done.accumulator.logprobs) or None,
-                    )
-                    bill_aborted(request, "miss", usage, done.accumulator.meta.get("model"))
-
-            fanout.add_done_callback(settle)
-
-        return stream_reply(fanout.subscribe(), "miss", request=request, on_abort=bill_on_finish)
+        return await fanout_reply(fanout, claim, True)
 
     @app.exception_handler(Overloaded)
     async def shed(request: Request, exc: Overloaded) -> JSONResponse:
@@ -624,6 +789,11 @@ cache is persisted with it unless the snapshotter already names one.
         error = {"message": str(exc), "type": "invalid_request_error", "code": "invalid_priority"}
         return JSONResponse({"error": error}, status_code=400)
 
+    @app.exception_handler(BadRequest)
+    async def bad_request(request: Request, exc: BadRequest) -> JSONResponse:
+        error = {"message": str(exc), "type": "invalid_request_error", "code": exc.code}
+        return JSONResponse({"error": error}, status_code=400)
+
     @app.exception_handler(SpendCapExceeded)
     async def over_cap(request: Request, exc: SpendCapExceeded) -> JSONResponse:
         metrics.by_outcome["throttled"] += 1
@@ -648,17 +818,21 @@ cache is persisted with it unless the snapshotter already names one.
         return JSONResponse({"error": error}, status_code=401)
 
     def upstream_failed(exc: Exception) -> JSONResponse:
-        """Every replica we tried failed: answer like an OpenAI server would,
-        passing an upstream HTTP status through and using 502 otherwise."""
+        """Every replica we tried failed: answer like an OpenAI server would
+        (see :mod:`.errors`), and keep the details for the log."""
         metrics.by_outcome["upstream_error"] += 1
-        status = getattr(getattr(exc, "response", None), "status_code", None) or 502
-        error = {
-            "message": f"upstream failed: {type(exc).__name__}: {exc}",
-            "type": "upstream_error",
-        }
+        log_failure("upstream failed", exc)
+        failure = describe_failure(exc)
         return JSONResponse(
-            {"error": error}, status_code=status, headers={"X-PosteriorCache": "upstream_error"}
+            {"error": failure.error},
+            status_code=failure.status,
+            headers={"X-PosteriorCache": "upstream_error"} | failure.headers,
         )
+
+    def upstream_broke(exc: Exception) -> dict[str, Any]:
+        """The error to report inside a stream that has already begun."""
+        log_failure("upstream failed mid-stream", exc)
+        return describe_failure(exc).error
 
     def reply(
         response: ChatResponse, outcome: str, request: Request | None = None, age: float | None = None
@@ -690,8 +864,26 @@ cache is persisted with it unless the snapshotter already names one.
             metrics.by_api["openai"] += 1
         try:
             return await _chat_completions(request)
-        except UPSTREAM_ERRORS as exc:  # a stream's errors surface later, mid-body
+        except UPSTREAM_ERRORS as exc:  # a stream's errors surface later, in its response
             return upstream_failed(exc)
+
+    async def shared_reply(
+        call: asyncio.Task[ChatResponse], claim: Claim | None, first: bool, request: Request
+    ) -> JSONResponse:
+        """Answer from a call other requests may share. The request that
+        started it pays, unless it was shed: then the next one in line does."""
+
+        def pays() -> bool:
+            return first if claim is None else claim.pays
+
+        try:
+            if claim is not None:
+                await claim.wait()
+            response = await asyncio.shield(call)
+        except asyncio.CancelledError:
+            call.add_done_callback(lambda done: pays() and bill_cancelled(request, done))
+            raise
+        return reply(response, "miss" if pays() else "coalesced", request)
 
     async def _chat_completions(request: Request) -> JSONResponse | StreamingResponse:
         request.state.arrival = scheduler.clock() if scheduler is not None else 0.0
@@ -702,8 +894,9 @@ cache is persisted with it unless the snapshotter already names one.
         metrics.by_priority[priority] += 1
         if tenants is not None:
             request.state.tenant = tenants.identify(request.headers)
-            tenants.admit(request.state.tenant)
-        body = await request.json()
+            if not getattr(request.state, "admitted", False):
+                tenants.admit(request.state.tenant)
+        body = await chat_request(request)
         current_category.set(request.headers.get(CATEGORY_HEADER, "default"))
         budget = budget_for(request)
         # On time.monotonic, the replica router's default clock (cost_slo routing).
@@ -724,37 +917,45 @@ cache is persisted with it unless the snapshotter already names one.
         found = lookup(key, category, cc)
         if found is not None:
             return reply(found[0], "hit", request, age=found[1])
-        if semantic is not None and cc.semantic_lookup:
+        if semantic is not None and cc.semantic_lookup and not is_completion(body):
             near = semantic.get(body, namespace, category)
             if near is not None:
                 return reply(near[0], "semantic", request)
 
         pending = inflight.get(key)
-        if pending is not None:
-            return reply(await asyncio.shield(pending), "coalesced", request)
-        fanout = stream_inflight.get(key)
-        if fanout is not None:
-            return reply(await fanout.result(), "coalesced", request)
+        if pending is not None and joinable(pending[1]):
+            return await shared_reply(pending[0], join(pending[1], request), False, request)
+        shared = stream_inflight.get(key)
+        if shared is not None and joinable(shared[1]):
+            fanout, claim = shared[0], join(shared[1], request)
+            if claim is not None:
+                await claim.wait()
+            pays = claim is not None and claim.pays
+            return reply(await fanout.result(), "miss" if pays else "coalesced", request)
 
         check_budget(request)
-        future: asyncio.Future[ChatResponse] = asyncio.get_running_loop().create_future()
-        inflight[key] = future
-        try:
-            response = await call_backend(body, request)
-        except Exception as exc:
-            future.set_exception(exc)
-            future.exception()  # mark retrieved so waiters own the error
-            raise
-        finally:
-            inflight.pop(key, None)
-        future.set_result(response)
-        store(key, body, response, category, owner, namespace, cc)
-        return reply(response, "miss", request)
+        claim = enqueue(request)
+        ticket = None if claim is None else claim.ticket
 
-    def as_chat_request(request: Request, chat_body: dict) -> Request:
+        def finish(done: asyncio.Task[ChatResponse]) -> None:
+            if key in inflight and inflight[key][0] is done:
+                del inflight[key]
+            if not done.cancelled() and done.exception() is None:
+                store(key, body, done.result(), category, owner, namespace, cc)
+
+        # A task of its own: if this request is cancelled (a timeout around
+        # it, say), the requests that joined the call still get the answer.
+        call = asyncio.create_task(run_shared(lambda: _timed_backend(body), ticket))
+        inflight[key] = (call, ticket)
+        call.add_done_callback(finish)
+        return await shared_reply(call, claim, True, request)
+
+    def as_chat_request(request: Request, chat_body: dict, always_usage: bool = True) -> Request:
         """The same HTTP request re-addressed to the chat route with a chat
         body. Anthropic's ``x-api-key`` becomes a bearer token so tenant keys
         work unchanged; every gateway header passes through."""
+        if always_usage and chat_body.get("stream"):  # these APIs report usage at the end
+            chat_body = {**chat_body, "stream_options": {"include_usage": True}}
         raw = json.dumps(chat_body).encode()
         drop = {b"content-length", b"x-api-key"}
         headers = [(k, v) for k, v in request.scope["headers"] if k not in drop]
@@ -800,13 +1001,87 @@ cache is persisted with it unless the snapshotter already names one.
                 if chunk is not None:
                     yield chunk
 
-    async def message_events(body_iterator, model: str) -> AsyncIterator[bytes]:
-        stream = MessageStream(model)
+    async def completion_events(body_iterator) -> AsyncIterator[bytes]:
+        stream = CompletionStream()
+        async for chunk in sse_chunks(body_iterator):
+            out = stream.feed(chunk)
+            if out is not None:
+                yield sse(out)
+        yield DONE
+
+    @app.post("/v1/completions", response_model=None)
+    async def create_completion(request: Request) -> Response:
+        """OpenAI's older Completions API: raw prompts, sent to the model
+        server's own ``/completions``, served through the same exact cache,
+        scheduler, router and billing as chat. The prompts of a list are
+        served one by one, so those seen before are cache hits."""
+        metrics.by_api["completions"] += 1
+        body = await json_object(request)
+        prompts = split_prompts(body)
+        request.state.raw_prompt = True
+        if body.get("stream"):
+            if len(prompts) > 1:
+                raise BadRequest("a streamed request takes one prompt; send one request per prompt")
+            inner = as_chat_request(request, to_chat(body, prompts[0]), always_usage=False)
+            response = await handled(inner)
+            if not isinstance(response, StreamingResponse):
+                return response
+            return UpstreamStreamingResponse(
+                completion_events(response.body_iterator),
+                refused=upstream_failed,
+                broken=lambda exc: sse({"error": upstream_broke(exc)}),
+                media_type="text/event-stream", headers=passthrough_headers(response),
+            )
+        if tenants is not None and len(prompts) > 1:  # one request, however many prompts
+            request.state.tenant = tenants.identify(request.headers)
+            tenants.admit(request.state.tenant)
+            request.state.admitted = True
+        # A long list must not fill the scheduler's queue and shed itself.
+        lanes = PROMPTS_AT_ONCE
+        if scheduler is not None:
+            lanes = max(1, min(lanes, scheduler.max_concurrency))
+        lane = asyncio.Semaphore(lanes)
+
+        async def answer(chat_body: dict) -> Response:
+            async with lane:
+                return await handled(as_chat_request(request, chat_body))
+
+        responses = await asyncio.gather(*[answer(b) for b in [to_chat(body, p) for p in prompts]])
+        failed = next((r for r in responses if r.status_code >= 400), None)
+        if failed is not None:
+            return failed
+        replies = [reply_from_chat(json.loads(r.body)) for r in responses]
+        out = replies[0] if len(replies) == 1 else join_replies(replies, answer_count(body))
+        return JSONResponse(out, headers=joined_headers(responses))
+
+    def joined_headers(responses: list[Response]) -> dict[str, str]:
+        """Headers for a reply made of several: ``partial`` if they were not
+        all served the same way, the age of the oldest, token counts summed."""
+        headers = passthrough_headers(responses[0])
+        if len(responses) == 1:
+            return headers
+        if len({r.headers["X-PosteriorCache"] for r in responses}) > 1:
+            headers["x-posteriorcache"] = "partial"
+        for name, combine in (("age", max), (BILLED_HEADER, sum), (SAVED_HEADER, sum)):
+            values = [int(r.headers[name]) for r in responses if name in r.headers]
+            if values:
+                headers[name.lower()] = str(combine(values))
+        return headers
+
+    async def message_events(body_iterator, model: str, thinking: str) -> AsyncIterator[bytes]:
+        stream = MessageStream(model, thinking)
         async for chunk in sse_chunks(body_iterator):
             for item in stream.feed(chunk):
                 yield item
         for item in stream.finish():
             yield item
+
+    def message_refused(exc: Exception) -> JSONResponse:
+        failed = upstream_failed(exc)
+        return JSONResponse(
+            chat_error_to_message(failed.status_code, json.loads(failed.body)),
+            status_code=failed.status_code, headers=passthrough_headers(failed),
+        )
 
     @app.post("/v1/messages", response_model=None)
     async def create_message(request: Request) -> Response:
@@ -815,31 +1090,40 @@ cache is persisted with it unless the snapshotter already names one.
         metrics.by_api["anthropic"] += 1
         try:
             body = await request.json()
-            chat_body = messages_to_chat(body)
+            chat_body = messages_to_chat(body, reasoning_control)
+            thinking = thinking_display(body)
         except (ValueError, BadMessagesRequest) as exc:
             return JSONResponse(error_body(400, str(exc)), status_code=400)
         model = body["model"]
         response = await handled(as_chat_request(request, chat_body))
         headers = passthrough_headers(response) | {"anthropic-version": ANTHROPIC_VERSION}
         if isinstance(response, StreamingResponse):
-            return StreamingResponse(
-                message_events(response.body_iterator, model),
+            return UpstreamStreamingResponse(
+                message_events(response.body_iterator, model, thinking),
+                refused=message_refused,
+                broken=lambda exc: event("error", chat_error_to_message(
+                    describe_failure(exc).status, {"error": upstream_broke(exc)}
+                )),
                 media_type="text/event-stream", headers=headers,
             )
         data = json.loads(response.body)
         if response.status_code >= 400:
             out = chat_error_to_message(response.status_code, data)
         else:
-            out = chat_to_message(data, model)
+            out = chat_to_message(data, model, thinking)
         return JSONResponse(out, status_code=response.status_code, headers=headers)
 
     async def response_events(body_iterator, stream: ResponseStream, keep) -> AsyncIterator[bytes]:
+        started = False
         try:
             async for chunk in sse_chunks(body_iterator):
                 for item in stream.feed(chunk):
+                    started = True
                     yield item
-        except UPSTREAM_ERRORS as exc:  # the status line is long gone: say it in-band
-            for item in stream.fail(f"upstream failed: {type(exc).__name__}"):
+        except UPSTREAM_ERRORS as exc:
+            if not started:  # nothing sent yet: still time for an error status
+                raise
+            for item in stream.fail(upstream_broke(exc)["message"]):
                 yield item
             return
         last = stream.finish()
@@ -870,7 +1154,7 @@ cache is persisted with it unless the snapshotter already names one.
                         "previous_response_id", "previous_response_not_found",
                     )
                 history = found.conversation
-            chat_body, conversation = responses_to_chat(body, history)
+            chat_body, conversation = responses_to_chat(body, history, reasoning_control)
         except BadResponsesRequest as exc:
             return JSONResponse(responses_error(str(exc), exc.param, exc.code), status_code=400)
         except ValueError as exc:
@@ -884,8 +1168,10 @@ cache is persisted with it unless the snapshotter already names one.
         reply = await handled(as_chat_request(request, chat_body))
         headers = passthrough_headers(reply)
         if isinstance(reply, StreamingResponse):
-            return StreamingResponse(
+            return UpstreamStreamingResponse(
                 response_events(reply.body_iterator, ResponseStream(body, response_id, created), keep),
+                refused=upstream_failed,
+                broken=lambda exc: sse({"error": upstream_broke(exc)}),
                 media_type="text/event-stream", headers=headers,
             )
         data = json.loads(reply.body)
@@ -924,7 +1210,7 @@ cache is persisted with it unless the snapshotter already names one.
             if not isinstance(body, dict):
                 raise BadMessagesRequest("body must be a JSON object")
             # max_tokens is optional here; it still shapes the cache key.
-            chat_body = messages_to_chat({"max_tokens": 1, **body})
+            chat_body = messages_to_chat({"max_tokens": 1, **body}, reasoning_control)
         except (ValueError, BadMessagesRequest) as exc:
             return JSONResponse(error_body(400, str(exc)), status_code=400)
         inner = as_chat_request(request, chat_body)
@@ -984,19 +1270,22 @@ cache is persisted with it unless the snapshotter already names one.
         n_prompt = prompt_tokens(body)
         bound = body.get("max_completion_tokens", body.get("max_tokens"))
         bound = int(bound) if isinstance(bound, (int, float)) else None
+        answers = answer_count(body)  # the bound is per answer
         out = {
             "object": "chat.completion.quote",
             "model": body.get("model"),
             "cache": preview,
             "prompt_tokens": n_prompt,
             "max_completion_tokens": bound,
+            "n": answers,
             "cost": None,
         }
         if age is not None:
             out["age"] = int(age)
         if ledger is not None:
             out["cost"] = ledger.quote(
-                owner_of(request), body.get("model"), n_prompt, bound,
+                owner_of(request), body.get("model"), n_prompt,
+                None if bound is None else bound * answers,
                 cached=preview in ("hit", "coalesced"),
             )
         headers = {"X-PosteriorCache-Preview": preview}
@@ -1025,22 +1314,23 @@ cache is persisted with it unless the snapshotter already names one.
         if tenants is not None:
             request.state.tenant = tenants.identify(request.headers)
             tenants.admit(request.state.tenant)
-        body = await request.json()
-        if not isinstance(body, dict):
-            raise BadEmbeddingRequest("request body must be a JSON object")
+        body = await json_object(request)
+        budget_for(request)  # a bad deadline header is refused before anything is queued
         cc = directives(request)
         use_cache = cc.lookup and not cc.no_store
 
-        async def upstream(up_body: dict) -> dict:
+        def admit() -> Claim | None:
             check_budget(request)
-            if scheduler is None:
-                return await _timed_embed(up_body)
-            async with scheduler.slot(deadline_for(request), priority_of(request)):
-                return await _timed_embed(up_body)
+            return enqueue(request)
+
+        async def upstream(up_body: dict, ticket: Ticket | None) -> dict:
+            return await run_shared(lambda: _timed_embed(up_body), ticket)
 
         namespace = owner_of(request) if cache_scope == "tenant" else ""
         try:
-            resp, out = await embeddings.embed(body, namespace, use_cache, upstream)
+            resp, out = await embeddings.embed(
+                body, namespace, use_cache, upstream, admit, lambda ticket: join(ticket, request)
+            )
         except UPSTREAM_ERRORS as exc:
             return upstream_failed(exc)
         label = out.label if use_cache else "bypass"
@@ -1064,7 +1354,7 @@ cache is persisted with it unless the snapshotter already names one.
     @app.post("/v1/lint")
     async def lint(request: Request) -> dict[str, Any]:
         """Check a chat request's layout for prefix-cache busters."""
-        findings = lint_request(await request.json())
+        findings = lint_request(await chat_request(request))
         return {"findings": [f.as_dict() for f in findings], "cache_friendly": not findings}
 
     @app.get("/metrics", response_class=PlainTextResponse)
@@ -1081,6 +1371,7 @@ cache is persisted with it unless the snapshotter already names one.
             embeddings=embeddings,
             semantic=semantic,
             ledger=ledger,
+            journal=journal,
             drain=drain,
         )
 
@@ -1139,7 +1430,8 @@ cache is persisted with it unless the snapshotter already names one.
 
     @app.get("/stats")
     async def stats() -> dict[str, Any]:
-        out = {"gateway": metrics.as_dict(), "cache": cache.stats(), "drain": drain.stats()}
+        out: dict[str, Any] = {"version": __version__}
+        out |= {"gateway": metrics.as_dict(), "cache": cache.stats(), "drain": drain.stats()}
         out["responses"] = {"stored": len(responses), "max_entries": responses.max_entries}
         if scheduler is not None:
             out["scheduler"] = scheduler.stats()
@@ -1159,9 +1451,11 @@ cache is persisted with it unless the snapshotter already names one.
             out["semantic"] = semantic.stats()
         if ledger is not None:
             out["ledger"] = {
-                t: {**ledger.query(tenant=t, group_by=())["totals"], "budget": ledger.budget(t)}
+                t: {**ledger.totals(t), "budget": ledger.budget(t)}
                 for t in ledger.tenants()
             } | {"refused": ledger.refused}
+        if journal is not None:
+            out["ledger_journal"] = journal.stats()
         return out
 
     app.add_middleware(DrainMiddleware, state=drain)  # added last, so outermost
@@ -1180,10 +1474,14 @@ def render_prometheus(
     embeddings: EmbeddingService | None = None,
     semantic: SemanticCache | None = None,
     ledger: SpendLedger | None = None,
+    journal: LedgerJournal | None = None,
     drain: DrainState | None = None,
 ) -> str:
     """Metrics in the Prometheus text exposition format."""
     lines = [
+        "# HELP posteriorcache_build_info Always 1, labelled with the running version.",
+        "# TYPE posteriorcache_build_info gauge",
+        f'posteriorcache_build_info{{version="{__version__}"}} 1',
         "# HELP posteriorcache_requests_total Chat completion requests by cache outcome.",
         "# TYPE posteriorcache_requests_total counter",
     ]
@@ -1267,6 +1565,9 @@ def render_prometheus(
             "# HELP posteriorcache_batch_queue_depth Batch requests waiting for spare capacity.",
             "# TYPE posteriorcache_batch_queue_depth gauge",
             f"posteriorcache_batch_queue_depth {st['batch_queue_depth']}",
+            "# HELP posteriorcache_batch_promoted_total Queued batch calls an interactive request joined.",
+            "# TYPE posteriorcache_batch_promoted_total counter",
+            f"posteriorcache_batch_promoted_total {st['promoted']}",
         ]
     if router is not None:  # a ReplicaRouter's stats() method
         rs = router()
@@ -1349,7 +1650,7 @@ def render_prometheus(
             "# TYPE posteriorcache_tenant_dollars_total counter",
         ]
         for t in ledger.tenants():
-            tot = ledger.query(tenant=t, group_by=())["totals"]
+            tot = ledger.totals(t)
             lines += [
                 f'posteriorcache_tenant_dollars_total{{tenant="{t}",kind="billed"}} {tot["billed_dollars"]}',
                 f'posteriorcache_tenant_dollars_total{{tenant="{t}",kind="saved"}} {tot["saved_dollars"]}',
@@ -1358,6 +1659,18 @@ def render_prometheus(
             "# HELP posteriorcache_spend_cap_refused_total Backend-bound requests refused by a dollar cap.",
             "# TYPE posteriorcache_spend_cap_refused_total counter",
             f"posteriorcache_spend_cap_refused_total {ledger.refused}",
+        ]
+    if journal is not None:
+        lines += [
+            "# HELP posteriorcache_ledger_journal_flushes_total Appends of changed spend rows to the ledger journal.",
+            "# TYPE posteriorcache_ledger_journal_flushes_total counter",
+            f"posteriorcache_ledger_journal_flushes_total {journal.flushes}",
+            "# HELP posteriorcache_ledger_journal_failures_total Ledger or journal writes that failed (retried).",
+            "# TYPE posteriorcache_ledger_journal_failures_total counter",
+            f"posteriorcache_ledger_journal_failures_total {journal.failures}",
+            "# HELP posteriorcache_ledger_rows Spend rows held (per hour, or per day once folded).",
+            "# TYPE posteriorcache_ledger_rows gauge",
+            f"posteriorcache_ledger_rows {len(journal.ledger.rows)}",
         ]
     lines += [
         "# HELP posteriorcache_streams_total Streaming (SSE) responses, and those cut short.",
@@ -1388,6 +1701,12 @@ def render_prometheus(
             f'posteriorcache_snapshot_restored_semantic{{kind="entries"}} {snapshot.semantic_restored}',
             "posteriorcache_snapshot_restored_semantic{kind=\"verifier_bins\"} "
             f"{snapshot.semantic.verifier_bins_restored if snapshot.semantic is not None else 0}",
+            "# HELP posteriorcache_snapshot_restored_responses Stored /v1/responses conversations restored at startup.",
+            "# TYPE posteriorcache_snapshot_restored_responses gauge",
+            f"posteriorcache_snapshot_restored_responses {snapshot.responses_restored}",
+            "# HELP posteriorcache_snapshot_restored_cascade Categories whose small-model record was restored at startup.",
+            "# TYPE posteriorcache_snapshot_restored_cascade gauge",
+            f"posteriorcache_snapshot_restored_cascade {snapshot.cascade_restored}",
         ]
     if batches is not None:
         bs = batches.stats()
@@ -1459,6 +1778,40 @@ def render_prometheus(
             f'posteriorcache_cascade_total{{route="small_accepted"}} {cs["small_accepted"]}',
             f'posteriorcache_cascade_total{{route="escalated"}} {cs["escalated"]}',
             f'posteriorcache_cascade_total{{route="direct_large"}} {cs["direct_large"]}',
+            "# HELP posteriorcache_cascade_format_rejected_total Small replies escalated only for "
+            "breaking the request's JSON format or tool schemas.",
+            "# TYPE posteriorcache_cascade_format_rejected_total counter",
+            f'posteriorcache_cascade_format_rejected_total {cs["format_rejected"]}',
+            "# HELP posteriorcache_cascade_small_errors_total Small calls the large model took "
+            "over: request refused by the small server, the server failed, or it was silent until "
+            "the large model had answered.",
+            "# TYPE posteriorcache_cascade_small_errors_total counter",
+            f'posteriorcache_cascade_small_errors_total{{kind="refused"}} {cs["small_refused"]}',
+            f'posteriorcache_cascade_small_errors_total{{kind="failed"}} {cs["small_failed"]}',
+            f'posteriorcache_cascade_small_errors_total{{kind="overtaken"}} {cs["small_overtaken"]}',
+            "# HELP posteriorcache_cascade_large_early_total Large calls started while the small "
+            "model was still silent.",
+            "# TYPE posteriorcache_cascade_large_early_total counter",
+            f'posteriorcache_cascade_large_early_total {cs["large_early"]}',
+            "# HELP posteriorcache_cascade_large_timed_total Large calls made only to learn how long "
+            "the large model takes.",
+            "# TYPE posteriorcache_cascade_large_timed_total counter",
+            f'posteriorcache_cascade_large_timed_total {cs["large_timed"]}',
+            "# HELP posteriorcache_cascade_small_late_total Overtaken small calls left running that "
+            "did answer: the small model is slow, not silent.",
+            "# TYPE posteriorcache_cascade_small_late_total counter",
+            f'posteriorcache_cascade_small_late_total {cs["small_late"]}',
+            "# HELP posteriorcache_cascade_small_too_slow_total Small replies that were used although "
+            "they took longer than --cascade-max-slowdown allows.",
+            "# TYPE posteriorcache_cascade_small_too_slow_total counter",
+            f'posteriorcache_cascade_small_too_slow_total {cs["small_too_slow"]}',
+            "# HELP posteriorcache_cascade_small_paused_total Requests sent straight to the large "
+            "model because the small one's server was failing.",
+            "# TYPE posteriorcache_cascade_small_paused_total counter",
+            f'posteriorcache_cascade_small_paused_total {cs["small_paused"]}',
+            "# HELP posteriorcache_cascade_small_healthy 0 while the small model is paused.",
+            "# TYPE posteriorcache_cascade_small_healthy gauge",
+            f'posteriorcache_cascade_small_healthy {int(cs["small_healthy"])}',
             "# HELP posteriorcache_cascade_stream_total Early-commit small streams by outcome.",
             "# TYPE posteriorcache_cascade_stream_total counter",
             f'posteriorcache_cascade_stream_total{{outcome="committed"}} {cs["stream_committed"]}',
@@ -1499,7 +1852,7 @@ def render_prometheus(
 def _histogram(name: str, help_text: str, by_outcome: dict[str, LatencyHistogram]) -> list[str]:
     lines = [f"# HELP {name} {help_text}", f"# TYPE {name} histogram"]
     for outcome, h in sorted(by_outcome.items()):
-        for bound, count in zip(h.buckets, h.counts):
+        for bound, count in zip(h.buckets, h.counts, strict=True):
             lines.append(f'{name}_bucket{{outcome="{outcome}",le="{bound}"}} {count}')
         lines += [
             f'{name}_bucket{{outcome="{outcome}",le="+Inf"}} {h.total}',
@@ -1578,7 +1931,7 @@ def register_batch_routes(app: FastAPI, store: BatchStore, tenants: TenantLimite
 
     @app.post("/v1/batches")
     async def create_batch(request: Request) -> dict[str, Any]:
-        spec = await request.json()
+        spec = await json_object(request)
         headers = {h: request.headers[h] for h in forwarded if h in request.headers}
         headers[PRIORITY_HEADER] = "batch"
         return store.create_batch(spec, owner(request), headers)

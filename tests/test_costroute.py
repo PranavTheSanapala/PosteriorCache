@@ -1,6 +1,10 @@
+import asyncio
+
 import pytest
 
-from posteriorcache.gateway.costroute import LatencyModel
+from posteriorcache.gateway.backends import MockBackend
+from posteriorcache.gateway.costroute import LatencyModel, current_deadline
+from posteriorcache.gateway.router import ReplicaRouter
 
 
 def test_unknown_until_min_samples():
@@ -63,13 +67,6 @@ def test_ignores_bad_samples_and_validates():
 
 # --- ReplicaRouter cost_slo policy -------------------------------------------
 
-import asyncio
-
-from posteriorcache.gateway.backends import MockBackend
-from posteriorcache.gateway.costroute import current_deadline
-from posteriorcache.gateway.router import ReplicaRouter
-
-
 class Clock:
     def __init__(self):
         self.t = 0.0
@@ -101,7 +98,7 @@ def seeded(prices, s_per_token, slo_s=None):
         [MockBackend(time_scale=0) for _ in prices], policy="cost_slo", prices=prices,
         slo_s=slo_s, clock=Clock(),
     )
-    for m, s in zip(router.latency, s_per_token):
+    for m, s in zip(router.latency, s_per_token, strict=True):
         for k in range(6):  # wait = s per token of work ahead
             m.observe(s * (10 + 10 * k * (k % 2)), 10, k % 3, 10 * k * (k % 2))
     return router
@@ -132,6 +129,18 @@ def test_cost_slo_explores_unknown_replicas():
     router = seeded([3.0, 1.0, 2.0], [0.01, 0.5, 0.0], slo_s=1.0)
     router.latency[2] = type(router.latency[2])()  # replica 2 never seen
     assert router.choose(req(10))[0] == 2
+
+
+def test_cost_slo_bills_every_answer_when_the_reply_has_no_usage():
+    clock = Clock()
+
+    class Silent(TimedBackend):
+        async def complete(self, body):
+            return {k: v for k, v in (await super().complete(body)).items() if k != "usage"}
+
+    router = ReplicaRouter([Silent(clock, 0.001)], policy="cost_slo", prices=[2.0], clock=clock)
+    asyncio.run(router.complete({**req(10), "n": 3}))
+    assert router.cost == pytest.approx(60)
 
 
 def test_cost_slo_learns_online_and_bills():
@@ -217,7 +226,7 @@ def batching(prices, b, **kw):
         [MockBackend(time_scale=0) for _ in prices], policy="cost_slo", prices=prices,
         clock=Clock(), **kw,
     )
-    for m, bi in zip(router.latency, b):
+    for m, bi in zip(router.latency, b, strict=True):
         for calls in range(6):
             m.observe(0.001 * 10 + bi * 10 * calls, 10, calls, 0)
     return router

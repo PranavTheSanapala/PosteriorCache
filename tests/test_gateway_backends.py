@@ -1,6 +1,7 @@
 import asyncio
 
 import httpx
+import pytest
 
 from posteriorcache.gateway.backends import (
     MockBackend,
@@ -102,6 +103,10 @@ def test_openai_backend_relays_sse_stream():
     assert _collect(backend.stream(BODY)) == chunks
     assert seen["body"]["stream"] is True
     assert seen["body"]["stream_options"] == {"include_usage": True}
+    # billing needs the usage, whatever the client asked for
+    quiet = {"include_usage": False, "include_obfuscation": False}
+    _collect(backend.stream({**BODY, "stream_options": quiet}))
+    assert seen["body"]["stream_options"] == {"include_usage": True, "include_obfuscation": False}
 
 
 def test_prefix_blocks_are_chained():
@@ -136,3 +141,57 @@ def test_mock_prefix_cache_is_bounded_lru():
     asyncio.run(no_cache.complete(BODY))
     asyncio.run(no_cache.complete(BODY))
     assert no_cache.prefix_tokens_reused == 0
+
+
+def test_openai_backend_is_not_capped_at_the_http_clients_default_pool():
+    """150 calls at once must all reach the server; httpx alone stops at 100."""
+    n = 150
+
+    async def run():
+        waiting, everyone = 0, asyncio.Event()
+
+        async def serve(reader, writer):
+            nonlocal waiting
+            head = await reader.readuntil(b"\r\n\r\n")
+            length = next(
+                int(line.split(b":")[1])
+                for line in head.split(b"\r\n")
+                if line.lower().startswith(b"content-length")
+            )
+            await reader.readexactly(length)
+            waiting += 1
+            if waiting == n:
+                everyone.set()
+            await everyone.wait()  # nobody is answered until all have arrived
+            writer.write(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{}")
+            await writer.drain()
+            writer.close()
+
+        server = await asyncio.start_server(serve, "127.0.0.1", 0, backlog=n)
+        port = server.sockets[0].getsockname()[1]
+        backend = OpenAICompatibleBackend(f"http://127.0.0.1:{port}/v1")
+        try:
+            calls = asyncio.gather(*(backend.complete(BODY) for _ in range(n)))
+            replies = await asyncio.wait_for(calls, 30)
+        finally:
+            everyone.set()
+            await backend.aclose()
+            server.close()
+        return replies
+
+    assert asyncio.run(run()) == [{}] * n
+
+
+def test_upstream_timeout_flag_reaches_every_backend():
+    from posteriorcache.gateway.__main__ import build_app, build_parser
+
+    parser = build_parser()
+    urls = "http://a/v1,http://b/v1"
+    app = build_app(parser.parse_args(["--upstream", urls, "--upstream-timeout", "600"]))
+    timeouts = [b.client.timeout for b in app.state.backend.backends]
+    assert [(t.read, t.connect) for t in timeouts] == [(600.0, 10.0)] * 2
+    app = build_app(parser.parse_args(["--upstream", "http://a/v1", "--upstream-timeout", "3"]))
+    assert app.state.backend.client.timeout.connect == 3.0
+    for bad in ("0", "-1", "nan", "inf"):
+        with pytest.raises(SystemExit):
+            parser.parse_args(["--upstream-timeout", bad])

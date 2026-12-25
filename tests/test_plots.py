@@ -1,4 +1,5 @@
 import xml.etree.ElementTree as ET
+from itertools import pairwise
 
 import pytest
 
@@ -46,7 +47,7 @@ def test_number_and_clean():
 def test_nice_ticks_cover_range_with_round_steps():
     ticks = nice_ticks(0, 63.7)
     assert ticks[0] == 0 and ticks[-1] >= 63.7
-    steps = {round(b - a, 6) for a, b in zip(ticks, ticks[1:])}
+    steps = {round(b - a, 6) for a, b in pairwise(ticks)}
     assert len(steps) == 1 and steps.pop() in (10, 20, 25)
 
 

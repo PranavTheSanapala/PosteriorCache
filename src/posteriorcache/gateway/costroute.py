@@ -139,7 +139,7 @@ class LatencyModel:
         coef = self.coefficients()
         if coef is None:
             return None
-        return sum(c * x for c, x in zip(coef, self._x(tokens, calls, load)))
+        return sum(c * x for c, x in zip(coef, self._x(tokens, calls, load), strict=True))
 
     def slowdown(self, remaining_tokens: float) -> float:
         """Seconds one extra concurrent call adds to a call with

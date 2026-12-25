@@ -19,6 +19,13 @@ backend capacity without delaying interactive traffic by more than the
 remaining service time of the batch calls already running. They have their
 own queue (``max_batch_queue``) and are not shed by default, since they
 carry no deadline unless the client sends one.
+
+One backend call can serve several clients (coalescing), so a queue entry is a
+:class:`Ticket` holding one :class:`Claim` per client. The call waits as its
+most urgent claim: an interactive client that joins a queued batch call moves
+it to the interactive queue (priority inheritance), and an earlier deadline
+moves it forward. Each claim is shed on its own deadline, and the call itself
+is only dropped once no claim is left.
 """
 
 from __future__ import annotations
@@ -28,9 +35,9 @@ import heapq
 import itertools
 import math
 import time
-from contextlib import asynccontextmanager
 from collections import deque
-from typing import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
 
 PRIORITIES = ("interactive", "batch")
 
@@ -41,6 +48,76 @@ class Overloaded(Exception):
     def __init__(self, reason: str):
         super().__init__(reason)
         self.reason = reason
+
+
+def _fail(future: asyncio.Future[None], exc: Exception) -> None:
+    if not future.done():
+        future.set_exception(exc)
+        future.exception()  # mark retrieved: the client may be gone
+
+
+class Claim:
+    """One client's stake in a :class:`Ticket`."""
+
+    def __init__(self, ticket: Ticket, due: float, priority: str) -> None:
+        self.ticket = ticket
+        self.due = due
+        self.priority = priority
+        self._future: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+
+    async def wait(self) -> None:
+        """Return once the call has its slot; raise :class:`Overloaded` if
+        this client's deadline passed first."""
+        if self._future.done():
+            return self._future.result()
+        scheduler = self.ticket.scheduler
+        start = scheduler.clock()
+        try:
+            await self._future
+        finally:
+            if self.priority != "batch":
+                scheduler.wait_seconds += scheduler.clock() - start
+
+    @property
+    def pays(self) -> bool:
+        """Whether the shared call is billed to this client: the first one
+        that was not shed. The others share the answer for free."""
+        return self.ticket.payer is self
+
+
+class Ticket:
+    """A place in the queue for one backend call, shared by its clients.
+
+    Made by :meth:`DeadlineScheduler.enqueue`. Whoever runs the call awaits
+    :meth:`granted` and must then ``scheduler.release(ticket.priority)``."""
+
+    def __init__(self, scheduler: DeadlineScheduler) -> None:
+        self.scheduler = scheduler
+        self.claims: list[Claim] = []
+        self.payer: Claim | None = None
+        self.priority = "batch"  # that of the most urgent claim; fixed once started
+        self.due = math.inf
+        self.state = "queued"  # then started, shed or withdrawn
+        self.seq = -1  # identifies the live queue entry; older ones are stale
+        self._granted: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+
+    async def granted(self) -> None:
+        """Wait for the slot; raises :class:`Overloaded` once every claim is shed."""
+        await asyncio.shield(self._granted)
+
+    def join(self, deadline: float | None = None, priority: str = "interactive") -> Claim:
+        """Add a client to the call, moving it forward in the queue if this
+        client is more urgent. Never refused for a full queue, since it adds
+        no backend work. Raises :class:`Overloaded` if the deadline has passed
+        while the call is still queued."""
+        return self.scheduler._join(self, deadline, priority)
+
+    def _refresh(self) -> None:
+        """Recompute class and deadline. A batch claim's deadline does not
+        order an interactive call: batch work is served first come first served."""
+        interactive = [c.due for c in self.claims if c.priority != "batch"]
+        self.priority = "interactive" if interactive else "batch"
+        self.due = min(interactive, default=math.inf)
 
 
 class DeadlineScheduler:
@@ -62,24 +139,25 @@ class DeadlineScheduler:
         self.max_batch_queue = max_batch_queue
         self.active_batch = 0
         self.admitted_batch = 0
-        self._batch: deque[tuple[float, asyncio.Future[None]]] = deque()
+        self._batch: deque[tuple[int, Ticket]] = deque()
         self.clock = clock
         self.active = 0
-        self._heap: list[tuple[float, int, asyncio.Future[None]]] = []
+        self._heap: list[tuple[float, int, Ticket]] = []
         self._seq = itertools.count()
         self.admitted = 0
         self.queued = 0
+        self.promoted = 0  # queued batch calls an interactive client joined
         self.shed = {"queue_full": 0, "deadline": 0}
         self.max_queue_depth = 0
         self.wait_seconds = 0.0
 
     @property
     def queue_depth(self) -> int:
-        return sum(1 for _, _, f in self._heap if not f.done())
+        return sum(1 for _, seq, t in self._heap if t.seq == seq)
 
     @property
     def batch_queue_depth(self) -> int:
-        return sum(1 for _, f in self._batch if not f.done())
+        return sum(1 for seq, t in self._batch if t.seq == seq)
 
     @property
     def batch_limit(self) -> int:
@@ -101,61 +179,130 @@ class DeadlineScheduler:
             "active_batch": self.active_batch,
             "batch_queue_depth": self.batch_queue_depth,
             "admitted_batch": self.admitted_batch,
+            "promoted": self.promoted,
         }
 
-    async def acquire(self, deadline: float | None = None, priority: str = "interactive") -> None:
-        """Wait for a backend slot. ``deadline`` is on the scheduler clock;
-        ``None`` means no deadline (served after every request that has one).
-        ``priority="batch"`` waits for spare capacity instead (see module doc);
-        release the slot with ``release(priority)``."""
+    def _due(self, deadline: float | None, priority: str) -> float:
         if priority not in PRIORITIES:
             raise ValueError(f"unknown priority {priority!r}")
         due = math.inf if deadline is None else deadline
         if due <= self.clock():
             self.shed["deadline"] += 1
             raise Overloaded("deadline")
-        batch = priority == "batch"
-        if batch:
-            can_start = self._batch_can_start() and not self.batch_queue_depth
-            queue_full = self.max_batch_queue is not None and (
-                self.batch_queue_depth >= self.max_batch_queue
-            )
+        return due
+
+    def enqueue(self, deadline: float | None = None, priority: str = "interactive") -> Claim:
+        """Queue one backend call, or start it at once if a slot is free, and
+        return its first claim. ``deadline`` is on the scheduler clock;
+        ``None`` means no deadline (served after every request that has one).
+        ``priority="batch"`` waits for spare capacity instead (see module doc).
+        Raises :class:`Overloaded` if the deadline has passed or the queue is full."""
+        due = self._due(deadline, priority)
+        if priority == "batch":
+            depth, limit = self.batch_queue_depth, self.max_batch_queue
+            can_start = self._batch_can_start() and not depth
         else:
-            can_start = self.active < self.max_concurrency and not self.queue_depth
-            queue_full = self.max_queue is not None and self.queue_depth >= self.max_queue
-        if can_start:
-            self._start(batch)
-            return
-        if queue_full:
+            depth, limit = self.queue_depth, self.max_queue
+            can_start = self.active < self.max_concurrency and not depth
+        if not can_start and limit is not None and depth >= limit:
             self.shed["queue_full"] += 1
             raise Overloaded("queue_full")
-        future: asyncio.Future[None] = asyncio.get_running_loop().create_future()
-        if batch:
-            self._batch.append((due, future))
+        ticket = Ticket(self)
+        claim = Claim(ticket, due, priority)
+        ticket.claims.append(claim)
+        ticket.payer = claim
+        ticket._refresh()
+        if can_start:
+            self._start(ticket)
         else:
-            heapq.heappush(self._heap, (due, next(self._seq), future))
-            self.queued += 1
-            self.max_queue_depth = max(self.max_queue_depth, self.queue_depth)
-        start = self.clock()
+            self._push(ticket)
+            if priority != "batch":
+                self.queued += 1
+        return claim
+
+    async def acquire(self, deadline: float | None = None, priority: str = "interactive") -> None:
+        """Wait for a backend slot of one's own (:meth:`enqueue` for a call
+        nobody else can join); free it with ``release(priority)``."""
+        claim = self.enqueue(deadline, priority)
         try:
-            await future
+            await claim.wait()
         except asyncio.CancelledError:
-            if future.done() and not future.cancelled() and future.exception() is None:
+            if claim.ticket.state == "started":
                 self.release(priority)  # slot was handed over just as we were cancelled
+            else:
+                self._settle(claim.ticket, "withdrawn")
             raise
-        finally:
-            if not batch:
-                self.wait_seconds += self.clock() - start
+
+    def _join(self, ticket: Ticket, deadline: float | None, priority: str) -> Claim:
+        if ticket.state == "started":
+            claim = Claim(ticket, math.inf if deadline is None else deadline, priority)
+            claim._future.set_result(None)
+            return claim
+        if ticket.state != "queued":
+            raise ValueError(f"cannot join a {ticket.state} call")
+        claim = Claim(ticket, self._due(deadline, priority), priority)
+        ticket.claims.append(claim)
+        before = (ticket.priority, ticket.due)
+        ticket._refresh()
+        if (ticket.priority, ticket.due) != before:
+            self.promoted += before[0] == "batch"
+            self._push(ticket)
+            self._dispatch()  # a promoted call may use a reserved slot right away
+        return claim
+
+    def _push(self, ticket: Ticket, front: bool = False) -> None:
+        """(Re)queue a ticket; any earlier entry of it becomes stale."""
+        ticket.seq = next(self._seq)
+        if ticket.priority != "batch":
+            heapq.heappush(self._heap, (ticket.due, ticket.seq, ticket))
+            self.max_queue_depth = max(self.max_queue_depth, self.queue_depth)
+        elif front:
+            self._batch.appendleft((ticket.seq, ticket))
+        else:
+            self._batch.append((ticket.seq, ticket))
+
+    def _settle(self, ticket: Ticket, state: str) -> None:
+        ticket.state = state
+        ticket.seq = -1
 
     def _batch_can_start(self) -> bool:
         return self.active < self.batch_limit and not self.queue_depth
 
-    def _start(self, batch: bool) -> None:
+    def _start(self, ticket: Ticket) -> None:
+        self._settle(ticket, "started")
         self.active += 1
         self.admitted += 1
-        if batch:
+        if ticket.priority == "batch":
             self.active_batch += 1
             self.admitted_batch += 1
+        for future in (ticket._granted, *(c._future for c in ticket.claims)):
+            if not future.done():
+                future.set_result(None)
+
+    def _start_or_shed(self, ticket: Ticket) -> None:
+        """A ticket's turn has come: shed its expired claims, then start it,
+        or requeue it if the claims left are less urgent."""
+        now = self.clock()
+        expired = [c for c in ticket.claims if c.due <= now]
+        if not expired:
+            self._start(ticket)
+            return
+        for claim in expired:
+            self.shed["deadline"] += 1
+            _fail(claim._future, Overloaded("deadline"))
+        ticket.claims = [c for c in ticket.claims if c.due > now]
+        if not ticket.claims:
+            self._settle(ticket, "shed")
+            _fail(ticket._granted, Overloaded("deadline"))
+            return
+        if ticket.payer in expired:
+            ticket.payer = ticket.claims[0]
+        before = (ticket.priority, ticket.due)
+        ticket._refresh()
+        if (ticket.priority, ticket.due) == before:
+            self._start(ticket)
+        else:
+            self._push(ticket, front=True)
 
     def release(self, priority: str = "interactive") -> None:
         """Free a slot and hand it on: earliest-deadline interactive waiter
@@ -163,27 +310,17 @@ class DeadlineScheduler:
         self.active -= 1
         if priority == "batch":
             self.active_batch -= 1
-        now = self.clock()
+        self._dispatch()
+
+    def _dispatch(self) -> None:
         while self._heap and self.active < self.max_concurrency:
-            due, _, future = heapq.heappop(self._heap)
-            if future.done():  # cancelled while waiting
-                continue
-            if due <= now:
-                self.shed["deadline"] += 1
-                future.set_exception(Overloaded("deadline"))
-                continue
-            self._start(False)
-            future.set_result(None)
+            _, seq, ticket = heapq.heappop(self._heap)
+            if ticket.seq == seq:  # else it moved, or its client was cancelled
+                self._start_or_shed(ticket)
         while self._batch and self._batch_can_start():
-            due, future = self._batch.popleft()
-            if future.done():
-                continue
-            if due <= now:
-                self.shed["deadline"] += 1
-                future.set_exception(Overloaded("deadline"))
-                continue
-            self._start(True)
-            future.set_result(None)
+            seq, ticket = self._batch.popleft()
+            if ticket.seq == seq:
+                self._start_or_shed(ticket)
 
     @asynccontextmanager
     async def slot(

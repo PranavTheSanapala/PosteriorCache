@@ -64,4 +64,4 @@ python benchmarks/eviction_sweep.py > docs/results/posterior-eviction.md   # any
 python benchmarks/make_figures.py                                          # rebuild figures
 ```
 
-To ground the cost model in real hardware, see [calibration.md](calibration.md) and [live-endpoint.md](live-endpoint.md).
+To ground the cost model in real hardware, see [gpu-benchmark.md](gpu-benchmark.md), [calibration.md](calibration.md) and [live-endpoint.md](live-endpoint.md).

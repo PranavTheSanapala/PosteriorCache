@@ -1,0 +1,173 @@
+# Changelog
+
+Versions follow [semantic versioning](https://semver.org). From 1.0 on, the
+stable surface is the gateway's HTTP API, its command-line flags and TOML keys,
+and the `/metrics` names. The simulator's Python API may still change between
+minor versions.
+
+## Unreleased
+
+- New: `posteriorcache-compare` measures a running model server with and without
+  the gateway and writes a report. See
+  [docs/gpu-benchmark.md](docs/gpu-benchmark.md).
+- New: `POST /v1/completions` (raw prompts, token ids, `suffix`, `echo`,
+  `logprobs`), for model servers that serve it, also as a batch endpoint. Each
+  prompt of a list is cached on its own. See
+  [docs/completions-api.md](docs/completions-api.md).
+- Fixed: `posteriorcache-loadgen` ignored a reasoning model's thinking when
+  timing the first token, counted streams that broke midway as successes, ran at
+  most 100 requests at once, and failed when `--base-url` ended in `/v1`. It also
+  prints the first failure, and takes `--temperature` and `--ignore-eos`.
+- Fixed: requests that joined an identical in-flight call waited forever if the
+  first caller was cancelled (a timeout wrapped around the app, for example).
+  The call now runs on, its joined requests get the answer, and for chat the
+  first caller is still billed.
+- Fixed: an embeddings reply with malformed `usage` left joined requests hanging.
+- Fixed: an interactive request that joined a queued batch call waited at batch
+  priority, and any joined request was refused when the first caller's deadline
+  passed. Each request now keeps its own priority and deadline, for chat and
+  embeddings. If the first caller is refused, the next one is billed.
+- Fixed: identical streamed requests each went upstream while the first was
+  still waiting for a slot. They now share that call.
+- Fixed: a streamed request the model server refused (prompt too long, rate
+  limit) got a 200 with an empty body. It now gets the server's status, message
+  and `Retry-After`. A stream that breaks midway ends with an error event.
+  See [docs/errors.md](docs/errors.md).
+- Fixed: error replies named the model server's internal address and hid its
+  message. A 401 or 403 meant for the gateway's own key is now a 502, and a
+  model server that does not answer in time is a 504 (was 502).
+- Fixed: malformed JSON, unreadable `messages` and a bad deadline header were
+  500s. They are now 400s.
+- Fixed: at most 100 calls could be in flight to a model server, whatever
+  `--max-concurrency` said.
+- Fixed: a reasoning model's `reasoning_content` (or `reasoning`) was lost when
+  a streamed answer was cached, and when a cached answer was streamed. So were
+  `system_fingerprint`, `stop_reason`, citations, Gemini's thought signatures on
+  tool calls, and the older `function_call`. Cached replies now keep them all.
+  Snapshots saved by an earlier version still hold the shortened answers until
+  they expire.
+- Fixed: `/v1/messages` and `/v1/responses` dropped the model's reasoning. It is
+  now a `thinking` block or a `reasoning` item, streamed too, and goes back to
+  the model server between tool calls, where DeepSeek refuses requests without
+  it. On `/v1/messages`, `thinking: {"type": "disabled"}` leaves it out; clients
+  that read `content[0].text` from a reasoning model need that or a check of the
+  block's type.
+- Changed: the final usage chunk of a chat stream is only sent when the client
+  sets `stream_options.include_usage`, as OpenAI does. It has no `choices`, which
+  crashed clients that read `choices[0]` of every chunk.
+- Fixed: a stream with `include_usage: false`, or from a server that reports no
+  usage, was free in the ledger and token budgets. An abandoned stream was billed
+  nothing for reasoning or tool-call arguments.
+- New flag: `--upstream-timeout` (default 120 s, as before). Connecting now
+  gives up after 10 s.
+- New flag: `--reasoning-control openai|vllm|deepseek` passes `thinking` and
+  `output_config.effort` from `/v1/messages` on to the model server in its own
+  words. The default, `off`, keeps them out of the request, as before.
+- Changed: `/v1/messages` answers 400 to an unknown `thinking.type` or effort and
+  to a `budget_tokens` under 1024. They used to be ignored.
+- Fixed: `/v1/messages` ignored `output_config.format` and `strict` on tools, so
+  clients that asked for JSON got free text. Both now reach the model server.
+  An unusable format is a 400.
+- Fixed: on `/v1/messages`, a chat server's `refusal` arrived as an empty answer
+  with `end_turn`. It is now a text block with `stop_reason: "refusal"`.
+- Fixed: the model cascade kept a small model's confident reply even when it was
+  not the JSON the request asked for. It now checks the reply against the schema
+  and escalates if it does not match. Streamed JSON is held back until checked;
+  `--cascade-trust-formats` turns the check off.
+- Fixed: the cascade escalated every tool call by the small model. Calls that
+  match the offered tools are now kept.
+- Changed: the cascade learns requests with a JSON format or tools apart from the
+  rest, as `<category>:json` and `<category>:tools` in `/stats` and `/metrics`.
+- Fixed: when the cascade's small model was down or refused a request, the client
+  got the error. The large model now answers. After `--fail-threshold` failures
+  in a row the small model is left alone for `--eject-seconds`. A stream that
+  breaks after its first tokens were sent still ends with an error.
+- Fixed: `GET /v1/models` failed when one of the cascade's servers was down.
+- The cascade starts the large model when the small one has been silent for
+  `--cascade-patience` times (default 2) its usual wait, and keeps the first good
+  answer. A silent server no longer holds requests until the timeout. This can
+  mean a few extra large calls; `--cascade-patience 0` turns it off. Waits during
+  an outage do not change what counts as usual.
+- The small model may take at most `--cascade-max-slowdown` times (default 3) as long
+  as the large one usually takes in the category. One that keeps needing longer is
+  paused, so more requests go to the large model; 0 turns the limit off.
+- Where the small model answers everything, up to `--cascade-time-large` (default 0.02)
+  of its requests are also sent to the large model, only to learn the time that limit
+  is based on; 0 turns it off. After 20 calls per category it only keeps that time
+  fresh, on at most a tenth of that share, so the limit follows a large model that
+  gets faster. `--cascade-refresh-large` sets how long a time counts (default 3600
+  seconds; 0 = for good).
+- The cascade keeps what it learned (acceptance per category, usual waits)
+  across restarts, in `<--cache-snapshot path>.cascade`. It starts afresh for
+  another small model. New flag: `--cascade-restore-weight`, to discount old
+  evidence after an upgrade under the same name.
+- Fixed: cascade streams that the client left early were missing from the small
+  model's token count.
+- Fixed: with `n` > 1, the cascade judged a small model's reply by its first
+  answer, and sent only that one to streaming clients. Every answer now has to
+  pass and all of them arrive. Good JSON is no longer escalated for having
+  several answers in one stream.
+- Fixed: `/v1/chat/completions/quote` priced one answer whatever `n` was. It
+  covers all of them and reports `n`.
+- Fixed: `"n": null` and `"n": 1` share the cache entry of a request without `n`;
+  the first was not cached at all.
+- New flag: `--cascade-small-timeout`, how long a request waits for the small
+  model (default: `--upstream-timeout`).
+- New metrics: `posteriorcache_batch_promoted_total`,
+  `posteriorcache_cascade_format_rejected_total`,
+  `posteriorcache_cascade_small_errors_total`,
+  `posteriorcache_cascade_large_early_total`,
+  `posteriorcache_cascade_large_timed_total`,
+  `posteriorcache_cascade_small_late_total`,
+  `posteriorcache_cascade_small_too_slow_total`,
+  `posteriorcache_cascade_small_paused_total`,
+  `posteriorcache_cascade_small_healthy` and
+  `posteriorcache_snapshot_restored_cascade`.
+- CI runs `ruff check` with a pinned version; `pip install -e ".[dev]"` installs it.
+
+## 1.0.0rc1 (2026-12-22)
+
+First release candidate. The feature set for 1.0 is complete; what remains is
+testing and documentation.
+
+### Gateway
+
+- **APIs**: OpenAI chat completions, Responses, embeddings, files, batches and
+  models; Anthropic Messages and `count_tokens`. All chat APIs share one cache.
+- **Caching**: exact response cache with Bayesian (Beta-Bernoulli) admission,
+  semantic cache with an optional error budget (`--semantic-max-error`),
+  per-input embedding cache, coalescing of identical in-flight requests, and
+  per-request `Cache-Control`.
+- **Streaming**: cached replies replay as server-sent events, and one upstream
+  stream can feed many waiting clients.
+- **Scheduling**: earliest-deadline-first queue with load shedding, and a batch
+  priority class that uses idle capacity.
+- **Several backends**: cache-aware or cost-aware routing, failover, hedged
+  requests, and a small-to-large model cascade.
+- **Tenants**: API keys, rate limits, token budgets, daily dollar caps, cache
+  isolation, a spend ledger and cost quotes.
+- **Operations**: Prometheus metrics, graceful drain, and caches, conversations,
+  batches and spend that survive a restart.
+
+### Simulator
+
+- Batching, chunked prefill, paged KV memory, prefill/decode disaggregation,
+  speculative decoding and autoscaling, on an analytical cost model that
+  `posteriorcache-calibrate` can fit to a real GPU.
+- Prefix caches (radix, block-hash, two-tier, tenant-fair) with LRU, LFU and
+  posterior policies, and replay of the Alibaba Qwen Bailian trace.
+
+### Packaging
+
+- Every command has `--version`, and a running gateway reports its version in
+  `/stats` and as `posteriorcache_build_info` in `/metrics`.
+- `posteriorcache-gateway`, `-demo` and `-loadgen` name the install command when
+  the `gateway` extra is missing, instead of failing with a traceback.
+- CI installs the built wheel in clean environments and runs every command.
+
+### Known limits
+
+- Not published on PyPI; install from the repository.
+- Performance figures come from the simulator or the mock backend, not from a
+  production GPU deployment.
+- Cache state is held by one gateway process and is not shared between gateways.

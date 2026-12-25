@@ -153,6 +153,75 @@ def test_store_is_private_bounded_and_expires():
     assert store.get("resp_1", "team-a") is None and len(store) == 0
 
 
+def ask(store, i, history=(), owner="team-a"):
+    """Store turn ``i`` on top of ``history``; returns its conversation."""
+    response = chat_to_response(chat_reply(f"a{i}"), {"model": "m"}, f"resp_{i}", 0.0)
+    store.put(response, [*history, {"role": "user", "content": f"q{i}"}], owner)
+    return store.get(f"resp_{i}", owner).conversation
+
+
+def test_snapshot_round_trip_writes_and_shares_each_message_once(tmp_path):
+    path = tmp_path / "responses.jsonl"
+    store = ResponseStore()
+    first = ask(store, 0)
+    ask(store, 1, first)
+    ask(store, 2, first)  # a second branch off the first turn
+    ask(store, 3, owner="team-b")
+    assert store.save(path) == 4
+    assert path.stat().st_mode & 0o777 == 0o600 and list(tmp_path.iterdir()) == [path]
+    lines = [json.loads(line) for line in path.read_text().splitlines()]
+    assert sum("msg" in line for line in lines) == 8  # 4 turns, not 12 copied messages
+
+    restored = ResponseStore()
+    assert restored.load(path) == 4
+    for i in range(3):
+        assert restored.get(f"resp_{i}", "team-a") == store.get(f"resp_{i}", "team-a")
+    assert restored.get("resp_3", "team-a") is None and restored.get("resp_3", "team-b")
+    one, two = (restored.get(f"resp_{i}", "team-a").conversation for i in (1, 2))
+    assert one[0] is two[0] and one[2] is not two[2]
+
+
+def test_snapshot_drops_expired_and_respects_size_and_recency(tmp_path):
+    now = [0.0]
+    path = tmp_path / "responses.jsonl"
+    store = ResponseStore(ttl_s=10, clock=lambda: now[0])
+    ask(store, 0)
+    now[0] = 5
+    for i in (1, 2, 3):
+        ask(store, i)
+    store.get("resp_1", "team-a")  # now the most recently used
+    now[0] = 11
+    assert store.save(path) == 3
+    small = ResponseStore(max_entries=2, ttl_s=10, clock=lambda: now[0])
+    assert small.load(path) == 2
+    assert small.get("resp_2", "team-a") is None and small.get("resp_1", "team-a")
+    now[0] = 16  # the age counts from creation, not from the restart
+    assert ResponseStore(ttl_s=10, clock=lambda: now[0]).load(path) == 0
+
+
+def test_deleted_response_does_not_come_back_after_a_crash(tmp_path):
+    path = tmp_path / "responses.jsonl"
+    store = ResponseStore()
+    ask(store, 1, ask(store, 0))
+    store.load(path)  # nothing there yet; deleting must not create the file
+    ask(store, 9)
+    assert store.delete("resp_9", "team-a") and not path.exists()
+    store.save(path)
+    assert store.delete("resp_0", "team-a")  # and no further save: a crash
+    restored = ResponseStore()
+    assert restored.load(path) == 1 and restored.get("resp_0", "team-a") is None
+    assert len(restored.get("resp_1", "team-a").conversation) == 4  # later turns keep it
+    assert restored.delete("resp_1", "team-a")  # deleting right after a restart counts too
+    assert ResponseStore().load(path) == 0
+
+
+def test_snapshot_rejects_other_files(tmp_path):
+    path = tmp_path / "x"
+    path.write_text('{"version": 1, "kind": "semantic"}\n')
+    with pytest.raises(ValueError):
+        ResponseStore().load(path)
+
+
 # --- over HTTP ---------------------------------------------------------------
 
 from fastapi.testclient import TestClient  # noqa: E402
@@ -190,7 +259,7 @@ def test_route_shares_cache_with_chat_but_not_ids():
     assert first.json()["id"] != second.json()["id"]
     assert first.json()["usage"]["input_tokens_details"]["cached_tokens"] > 0
     stats = client.get("/stats").json()
-    assert stats["gateway"]["requests_by_api"] == {"openai": 1, "anthropic": 0, "responses": 2}
+    assert stats["gateway"]["requests_by_api"] == {"openai": 1, "anthropic": 0, "responses": 2, "completions": 0}
     assert stats["responses"]["stored"] == 2
 
 

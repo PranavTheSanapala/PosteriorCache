@@ -11,8 +11,15 @@ When the gateway serves ``/v1/embeddings``, the per-input embedding cache is
 saved alongside (``<path>.embeddings`` by default): a re-index right after a
 deploy then sends only the changed chunks upstream instead of the corpus.
 
-Saving runs on the event loop (the cache is not thread-safe); serialising
-10,000 entries takes a few tens of milliseconds.
+Conversations stored for the Responses API go to ``<path>.responses``, so a
+``previous_response_id`` handed out before a deploy still works after it.
+
+What a model cascade learned (see :mod:`.cascade`) goes to ``<path>.cascade``.
+
+A periodic save captures references to the entries on the event loop (the
+caches are not thread-safe) and serialises and writes them on a worker thread,
+so open streams keep flowing. The save at shutdown runs in one go; nothing is
+being served then.
 """
 
 from __future__ import annotations
@@ -21,11 +28,15 @@ import asyncio
 import logging
 import os
 import time
+from collections.abc import Iterator
 from typing import Any
 
+from .cascade import CascadeBackend
 from .embeddings import EmbeddingCache
-from .semantic import SemanticCache
 from .response_cache import ResponseCache
+from .responses import ResponseStore
+from .semantic import SemanticCache
+from .snapshot_file import write_snapshot_async
 
 log = logging.getLogger(__name__)
 
@@ -58,6 +69,15 @@ class CacheSnapshotter:
         self.semantic_weight = 1.0
         self.semantic_restored = 0
         self.last_saved_semantic = 0
+        self.responses: ResponseStore | None = None
+        self.responses_path: str | os.PathLike[str] | None = None
+        self.responses_restored = 0
+        self.last_saved_responses = 0
+        self.cascade: CascadeBackend | None = None
+        self.cascade_path: str | os.PathLike[str] | None = None
+        self.cascade_weight = 1.0
+        self.cascade_restored = 0
+        self.last_saved_cascade = 0
         self._task: asyncio.Task[None] | None = None
         if embeddings is not None:
             self.attach_embeddings(embeddings, embeddings_path)
@@ -82,6 +102,29 @@ class CacheSnapshotter:
         self.semantic_path = path if path is not None else f"{os.fspath(self.path)}.semantic"
         self.semantic_weight = verifier_weight
 
+    def attach_responses(
+        self, store: ResponseStore, path: str | os.PathLike[str] | None = None
+    ) -> None:
+        """Persist the Responses API's conversations too, at ``path``
+        (default ``<path>.responses``)."""
+        self.responses = store
+        self.responses_path = path if path is not None else f"{os.fspath(self.path)}.responses"
+
+    def attach_cascade(
+        self,
+        cascade: CascadeBackend,
+        path: str | os.PathLike[str] | None = None,
+        weight: float = 1.0,
+    ) -> None:
+        """Persist what the model cascade learned too, at ``path`` (default
+        ``<path>.cascade``). ``weight`` < 1 discounts restored verdicts on the
+        small model (for example after it was upgraded), 0 forgets them."""
+        if not 0 <= weight <= 1:
+            raise ValueError("the cascade's restore weight must be in [0, 1]")
+        self.cascade = cascade
+        self.cascade_path = path if path is not None else f"{os.fspath(self.path)}.cascade"
+        self.cascade_weight = weight
+
     def restore(self) -> int:
         """Load the snapshot if there is one; a corrupt one is logged and skipped."""
         try:
@@ -104,29 +147,69 @@ class CacheSnapshotter:
                 log.warning("ignoring unreadable semantic snapshot %s: %s", self.semantic_path, exc)
                 self.failures += 1
                 self.semantic_restored = 0
+        if self.responses is not None:
+            try:
+                self.responses_restored = self.responses.load(self.responses_path)
+            except (ValueError, KeyError, TypeError, OSError) as exc:
+                log.warning("ignoring unreadable response store snapshot %s: %s", self.responses_path, exc)
+                self.failures += 1
+                self.responses_restored = 0
+        if self.cascade is not None:
+            try:
+                self.cascade_restored = self.cascade.load(self.cascade_path, self.cascade_weight)
+            except (ValueError, KeyError, TypeError, AttributeError, OSError) as exc:
+                log.warning("ignoring unreadable cascade snapshot %s: %s", self.cascade_path, exc)
+                self.failures += 1
+                self.cascade_restored = 0
         return self.restored
 
-    def save(self) -> int:
-        start = time.perf_counter()
-        try:
-            self.last_saved_entries = self.cache.save(self.path)
-            if self.embeddings is not None:
-                self.last_saved_embeddings = self.embeddings.save(self.embeddings_path)
-            if self.semantic is not None:
-                self.last_saved_semantic = self.semantic.save(self.semantic_path)
-        except OSError as exc:
-            log.warning("cache snapshot to %s failed: %s", self.path, exc)
-            self.failures += 1
-            return 0
+    def _targets(self) -> Iterator[tuple[str, Any, str | os.PathLike[str] | None]]:
+        """(name of the counter, what to save, where) for everything attached."""
+        yield "last_saved_entries", self.cache, self.path
+        if self.embeddings is not None:
+            yield "last_saved_embeddings", self.embeddings, self.embeddings_path
+        if self.semantic is not None:
+            yield "last_saved_semantic", self.semantic, self.semantic_path
+        if self.responses is not None:
+            yield "last_saved_responses", self.responses, self.responses_path
+        if self.cascade is not None:
+            yield "last_saved_cascade", self.cascade, self.cascade_path
+
+    def _saved(self, start: float) -> int:
         self.last_save_seconds = time.perf_counter() - start
         self.saves += 1
         return self.last_saved_entries
+
+    def _save_failed(self, exc: OSError) -> int:
+        log.warning("cache snapshot to %s failed: %s", self.path, exc)
+        self.failures += 1
+        return 0
+
+    def save(self) -> int:
+        """Save everything in one go, holding the event loop throughout."""
+        start = time.perf_counter()
+        try:
+            for counter, source, path in self._targets():
+                setattr(self, counter, source.save(path))
+        except OSError as exc:
+            return self._save_failed(exc)
+        return self._saved(start)
+
+    async def save_async(self) -> int:
+        """Save everything while the event loop keeps serving requests."""
+        start = time.perf_counter()
+        try:
+            for counter, source, path in self._targets():
+                setattr(self, counter, await write_snapshot_async(path, source.snapshot()))
+        except OSError as exc:
+            return self._save_failed(exc)
+        return self._saved(start)
 
     async def _run(self) -> None:
         assert self.interval_s is not None
         while True:
             await asyncio.sleep(self.interval_s)
-            self.save()
+            await self.save_async()
 
     async def start(self) -> None:
         self.restore()
@@ -135,7 +218,7 @@ class CacheSnapshotter:
 
     async def stop(self) -> None:
         if self._task is not None:
-            self._task.cancel()
+            self._task.cancel()  # a half-written save is dropped; see below
             try:
                 await self._task
             except asyncio.CancelledError:
@@ -169,6 +252,24 @@ class CacheSnapshotter:
                     "last_saved_semantic": self.last_saved_semantic,
                 }
                 if self.semantic is not None and self.semantic_path is not None
+                else {}
+            ),
+            **(
+                {
+                    "responses_path": os.fspath(self.responses_path),
+                    "responses_restored": self.responses_restored,
+                    "last_saved_responses": self.last_saved_responses,
+                }
+                if self.responses is not None and self.responses_path is not None
+                else {}
+            ),
+            **(
+                {
+                    "cascade_path": os.fspath(self.cascade_path),
+                    "cascade_restored": self.cascade_restored,
+                    "last_saved_cascade": self.last_saved_cascade,
+                }
+                if self.cascade is not None and self.cascade_path is not None
                 else {}
             ),
         }

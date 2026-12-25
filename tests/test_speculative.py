@@ -160,7 +160,7 @@ def test_per_request_gives_code_long_drafts_and_creative_none():
     k = wide.choose_k(cm, 64, 64 * 1000, batch)
 
     def rate(kk):
-        toks = sum(expected_tokens(alpha[r.category], x) for r, x in zip(batch, kk))
+        toks = sum(expected_tokens(alpha[r.category], x) for r, x in zip(batch, kk, strict=True))
         return toks / per.step_time_ks(cm, 64, 64 * 1000, kk)
 
     assert rate(ks) > rate([k] * 64)
@@ -187,7 +187,7 @@ def test_per_request_rejects_bad_params():
 
 def _tpot(spec, cm, bs, kv, batch, ks, alpha):
     t = spec.step_time_ks(cm, bs, kv, ks)
-    return {r.category: t / expected_tokens(alpha[r.category], k) for r, k in zip(batch, ks)}
+    return {r.category: t / expected_tokens(alpha[r.category], k) for r, k in zip(batch, ks, strict=True)}
 
 
 def test_fairness_cap_bounds_every_category_slowdown():

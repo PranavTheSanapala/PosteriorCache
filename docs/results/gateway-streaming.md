@@ -8,7 +8,8 @@ misses most real traffic. The gateway now speaks server-sent events end to end:
 - **Misses are relayed and reassembled.** Upstream chunks are forwarded as they
   arrive; `StreamAccumulator` rebuilds the complete response, and only a stream
   that reached a `finish_reason` is offered to the cache. `stream` is not part of
-  the cache key, so streaming and non-streaming clients share entries.
+  the cache key, so streaming and non-streaming clients share entries. Fields
+  that only some servers send, such as `reasoning_content`, are kept both ways.
 - **Scheduling still works.** The scheduler slot is taken before the first byte,
   so overload is still a clean 429, and it is held until the stream ends.
 - **TTFT is measured.** `/metrics` exports `posteriorcache_ttft_seconds` per

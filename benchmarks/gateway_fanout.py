@@ -22,13 +22,13 @@ import sys
 
 sys.path.insert(0, os.path.dirname(__file__))
 
-from gateway_stream import Server  # noqa: E402
+from gateway_stream import Server
 
-from posteriorcache.gateway.app import create_app  # noqa: E402
-from posteriorcache.gateway.backends import MockBackend  # noqa: E402
-from posteriorcache.gateway.response_cache import ResponseCache  # noqa: E402
-from posteriorcache.gateway.scheduler import DeadlineScheduler  # noqa: E402
-from posteriorcache.loadgen import LoadConfig, run_load, shared_prefix_prompts, summarize  # noqa: E402
+from posteriorcache.gateway.app import create_app
+from posteriorcache.gateway.backends import MockBackend
+from posteriorcache.gateway.response_cache import ResponseCache
+from posteriorcache.gateway.scheduler import DeadlineScheduler
+from posteriorcache.loadgen import LoadConfig, run_load, shared_prefix_prompts, summarize
 
 N_PROMPTS = 12
 BURST = 16  # identical requests per prompt, sent back to back

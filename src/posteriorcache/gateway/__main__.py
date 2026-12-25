@@ -6,21 +6,30 @@ import argparse
 import os
 
 from ..costmodel import CostModel
+from ..entrypoints import add_version_flag
 from .app import create_app
 from .backends import MockBackend, OpenAICompatibleBackend
 from .cascade import CASCADE_POLICIES, CascadeBackend
 from .drain import serve
 from .embeddings import EmbeddingCache, EmbeddingService
-from .response_cache import ResponseCache
 from .hedging import HedgePolicy
+from .ledger import SpendLedger
+from .reasoning import DIALECTS
+from .response_cache import ResponseCache
 from .responses import ResponseStore
 from .router import POLICIES, ReplicaRouter
 from .scheduler import DeadlineScheduler
 from .semantic import SemanticCache
-from .verified import JUDGES, VerifiedThreshold, make_judge
 from .snapshot import CacheSnapshotter
-from .ledger import SpendLedger
 from .tenants import TenantLimiter
+from .verified import JUDGES, VerifiedThreshold, make_judge
+
+
+def positive_seconds(raw: str) -> float:
+    value = float(raw)
+    if not 0 < value < float("inf"):
+        raise argparse.ArgumentTypeError("must be a positive number of seconds")
+    return value
 
 
 def load_config(path: str) -> dict:
@@ -45,12 +54,30 @@ def _model_ids(value: str | list[str] | None) -> list[str] | None:
 
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description="OpenAI-compatible caching gateway")
+    add_version_flag(p)
     p.add_argument("--config", help="TOML file with gateway settings; flags override it")
     p.add_argument(
         "--upstream",
         default=os.environ.get("POSTERIORCACHE_UPSTREAM", "mock"),
         help="OpenAI-compatible base URL (e.g. http://localhost:8000/v1), or 'mock'; "
         "a comma-separated list puts the replica router in front of several servers",
+    )
+    p.add_argument(
+        "--upstream-timeout",
+        type=positive_seconds,
+        default=120.0,
+        metavar="SECONDS",
+        help="give up on an upstream that is silent this long: the whole wait for a plain "
+        "reply, the gap between chunks for a streamed one (default: 120)",
+    )
+    p.add_argument(
+        "--reasoning-control",
+        choices=DIALECTS,
+        default="off",
+        help="how the upstream is told how much to reason, so that `thinking` and "
+        "`output_config.effort` on /v1/messages take effect: openai (reasoning_effort), vllm "
+        "(also a thinking token budget) or deepseek; off sends neither, for servers that "
+        "refuse fields they do not know (default)",
     )
     p.add_argument(
         "--route",
@@ -62,13 +89,14 @@ def build_parser() -> argparse.ArgumentParser:
         "--fail-threshold",
         type=int,
         default=3,
-        help="with several upstreams: consecutive failures that eject a replica",
+        help="consecutive failures that take a server out of use: a replica among several "
+        "upstreams, or the small model of a cascade",
     )
     p.add_argument(
         "--eject-seconds",
         type=float,
         default=10.0,
-        help="with several upstreams: how long an ejected replica gets no traffic",
+        help="how long such a server gets no traffic before it is tried again",
     )
     p.add_argument(
         "--max-attempts",
@@ -164,6 +192,64 @@ def build_parser() -> argparse.ArgumentParser:
         "tokens are seen (0 = wait for and judge the whole small reply)",
     )
     p.add_argument(
+        "--cascade-trust-formats",
+        action="store_true",
+        help="do not check the small model's JSON and tool calls against the request's "
+        "schemas before accepting them; for a small upstream that enforces schemas itself",
+    )
+    p.add_argument(
+        "--cascade-small-timeout",
+        type=positive_seconds,
+        metavar="SECONDS",
+        help="like --upstream-timeout, for the small upstream: how long a request waits for "
+        "it before the large model takes over (default: same as --upstream-timeout)",
+    )
+    p.add_argument(
+        "--cascade-patience",
+        type=float,
+        default=2.0,
+        metavar="TIMES",
+        help="start the large model beside a small one that has been silent for this many "
+        "times its usual wait (95th percentile per category, at least 0.25 s), and keep the "
+        "first good answer (0 = wait for --cascade-small-timeout)",
+    )
+    p.add_argument(
+        "--cascade-max-slowdown",
+        type=float,
+        default=3.0,
+        metavar="TIMES",
+        help="however slow the small model usually is, start the large one once it has been "
+        "silent for this many times the large model's own usual time (95th percentile per "
+        "category); a small model that keeps needing longer is paused (0 = no such limit)",
+    )
+    p.add_argument(
+        "--cascade-time-large",
+        type=float,
+        default=0.02,
+        metavar="SHARE",
+        help="where the small model answers everything, send up to this share of the requests "
+        "to the large one as well, only to learn its usual time for --cascade-max-slowdown; "
+        "the first 20 calls per category (0 = never, also not to refresh it)",
+    )
+    p.add_argument(
+        "--cascade-refresh-large",
+        type=float,
+        default=3600.0,
+        metavar="SECONDS",
+        help="go by the large model's times of the last SECONDS, so that the limit follows a "
+        "large model that gets faster: 20 more timing calls per category in that time, on at "
+        "most a tenth of --cascade-time-large (0 = go by all times, and time it only once)",
+    )
+    p.add_argument(
+        "--cascade-restore-weight",
+        type=float,
+        default=1.0,
+        metavar="W",
+        help="with --cache-snapshot: weight of what was learned about the small model before a "
+        "restart (1 keeps it all, <1 discounts it, e.g. after an upgrade under the same name; "
+        "0 relearns). Another --cascade-small-model always starts afresh",
+    )
+    p.add_argument(
         "--mock-small-quality",
         type=float,
         default=0.7,
@@ -232,7 +318,8 @@ def build_parser() -> argparse.ArgumentParser:
         "--cache-snapshot",
         default=None,
         metavar="PATH",
-        help="persist the response cache here: restored at startup, saved periodically and on shutdown",
+        help="persist the caches, stored /v1/responses conversations and what the model "
+        "cascade learned here: restored at startup, saved periodically and on shutdown",
     )
     p.add_argument(
         "--snapshot-interval",
@@ -303,7 +390,8 @@ def build_parser() -> argparse.ArgumentParser:
         "--response-store-size",
         type=int,
         default=10_000,
-        help="/v1/responses answers kept in memory for previous_response_id (0: keep none)",
+        help="/v1/responses answers kept for previous_response_id (0: keep none); "
+        "with --cache-snapshot they survive restarts",
     )
     p.add_argument(
         "--response-store-days",
@@ -391,6 +479,22 @@ def build_parser() -> argparse.ArgumentParser:
         "--tenant-daily-dollars)",
     )
     p.add_argument(
+        "--ledger-interval",
+        type=float,
+        default=5.0,
+        metavar="SECONDS",
+        help="journal changed spend rows to PATH.journal this often, so a crash loses at "
+        "most this much of a tenant's daily cap (0 = save on shutdown only)",
+    )
+    p.add_argument(
+        "--ledger-hourly-days",
+        type=int,
+        default=31,
+        metavar="DAYS",
+        help="keep spend per hour for this many days, then per UTC day, so the ledger "
+        "stays small and fast to load (0 = per hour forever)",
+    )
+    p.add_argument(
         "--model-prices",
         type=_model_prices,
         default=None,
@@ -471,7 +575,7 @@ def build_app(args: argparse.Namespace):
     else:
         key = os.environ.get("POSTERIORCACHE_API_KEY")
         urls = [u.strip() for u in args.upstream.split(",") if u.strip()]
-        backends = [OpenAICompatibleBackend(u, key) for u in urls]
+        backends = [OpenAICompatibleBackend(u, key, args.upstream_timeout) for u in urls]
     backend = (
         backends[0]
         if len(backends) == 1
@@ -504,7 +608,9 @@ def build_app(args: argparse.Namespace):
             )
         else:
             small = OpenAICompatibleBackend(
-                args.cascade_small, os.environ.get("POSTERIORCACHE_SMALL_API_KEY")
+                args.cascade_small,
+                os.environ.get("POSTERIORCACHE_SMALL_API_KEY"),
+                args.cascade_small_timeout or args.upstream_timeout,
             )
         backend = CascadeBackend(
             small,
@@ -516,6 +622,13 @@ def build_app(args: argparse.Namespace):
             policy=args.cascade_policy,
             min_logprob=args.cascade_min_logprob,
             stream_commit_tokens=args.cascade_stream_commit,
+            check_formats=not args.cascade_trust_formats,
+            fail_threshold=args.fail_threshold,
+            pause_s=args.eject_seconds,
+            patience=args.cascade_patience,
+            max_slowdown=args.cascade_max_slowdown,
+            time_large=args.cascade_time_large,
+            refresh_large_s=args.cascade_refresh_large,
             seed=None,
         )
     cache = ResponseCache(
@@ -567,6 +680,8 @@ def build_app(args: argparse.Namespace):
     )
     if snapshot is not None and semantic is not None:
         snapshot.attach_semantic(semantic, verifier_weight=args.semantic_restore_weight)
+    if snapshot is not None and isinstance(backend, CascadeBackend):
+        snapshot.attach_cascade(backend, weight=args.cascade_restore_weight)
     ledger_flags = (args.usage_ledger, args.model_prices, args.tenant_daily_dollars, args.tenant_caps)
     ledger = (
         SpendLedger(
@@ -575,6 +690,7 @@ def build_app(args: argparse.Namespace):
             caps=args.tenant_caps,
             default_cap=args.tenant_daily_dollars,
             path=args.usage_ledger or None,
+            hourly_days=args.ledger_hourly_days or None,
         )
         if any(f is not None for f in ledger_flags)
         else None
@@ -600,10 +716,12 @@ def build_app(args: argparse.Namespace):
         snapshot=snapshot,
         honest_usage=not args.raw_usage,
         orphan_policy=args.orphan_policy,
+        reasoning_control=args.reasoning_control,
         orphan_min_reuse=args.orphan_min_reuse,
         responses=ResponseStore(args.response_store_size, args.response_store_days * 86_400),
         ledger=ledger,
         ledger_admins=[t.strip() for t in args.ledger_admins.split(",") if t.strip()],
+        ledger_interval_s=args.ledger_interval or None,
     )
 
 

@@ -310,7 +310,7 @@ class PerRequestSpeculation(AdaptiveSpeculation):
             if max(plan.values()) == cap:  # else this cap pays for depth nobody uses
                 candidates.append(plan)
 
-        uniform = [{c: k for c in mix} for k in range(self.max_draft + 1)]
+        uniform = [dict.fromkeys(mix, k) for k in range(self.max_draft + 1)]
         if self.max_slowdown is None:
             best = max([uniform[0], *candidates], key=rate_of)
             return best, rate_of(best)

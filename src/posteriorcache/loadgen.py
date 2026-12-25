@@ -18,10 +18,16 @@ import json
 import random
 import statistics
 import time
+from collections.abc import Sequence
 from dataclasses import dataclass, field
-from typing import Any, Sequence
+from typing import Any
+
+from .entrypoints import add_version_flag
 
 Messages = list[dict[str, Any]]
+
+# Delta fields that hold generated text; reasoning goes by either name.
+_GENERATED = ("content", "reasoning_content", "reasoning")
 
 _WORDS = (
     "cache token prefix decode prefill batch latency throughput memory block "
@@ -37,6 +43,7 @@ class RequestResult:
     ttft_s: float = 0.0
     e2e_s: float = 0.0
     error: str = ""
+    served: str = ""  # the gateway's X-PosteriorCache header, empty from other servers
 
     @property
     def tpot_s(self) -> float:
@@ -93,12 +100,37 @@ def shared_prefix_prompts(
     return out
 
 
+def server_root(url: str) -> str:
+    """The server's address without ``/v1``, which the request paths add."""
+    return url.rstrip("/").removesuffix("/v1")
+
+
+def _error_message(body: Any) -> str:
+    """What went wrong, from an OpenAI-style error body or stream event."""
+    error = body.get("error", body) if isinstance(body, dict) else body
+    if isinstance(error, dict):
+        error = error.get("message") or error.get("type") or error
+    return str(error)
+
+
+def _http_error(resp) -> str:
+    try:
+        return f"HTTP {resp.status_code}: {_error_message(resp.json())}"
+    except ValueError:  # not JSON
+        return f"HTTP {resp.status_code}"
+
+
 def _messages_text(messages: Messages) -> str:
     return "\n".join(str(m.get("content", "")) for m in messages)
 
 
 async def send_one(client, cfg: LoadConfig, messages: Messages) -> RequestResult:
-    """Send one streaming chat completion and time it."""
+    """Send one streaming chat completion and time it.
+
+    The first token is the first one generated, so a reasoning model's hidden
+    thinking counts. A stream that reports an error or stops short is a failure,
+    whatever its HTTP status was.
+    """
     body = {
         "model": cfg.model,
         "messages": messages,
@@ -111,6 +143,7 @@ async def send_one(client, cfg: LoadConfig, messages: Messages) -> RequestResult
     start = time.perf_counter()
     first = None
     chunks = 0
+    finished = False
     usage: dict[str, Any] = {}
     try:
         async with client.stream(
@@ -118,25 +151,32 @@ async def send_one(client, cfg: LoadConfig, messages: Messages) -> RequestResult
         ) as resp:
             if resp.status_code != 200:
                 await resp.aread()
-                return RequestResult(ok=False, error=f"HTTP {resp.status_code}")
+                return RequestResult(ok=False, error=_http_error(resp))
+            served = resp.headers.get("X-PosteriorCache", "")
             async for line in resp.aiter_lines():
                 if not line.startswith("data:"):
                     continue
                 data = line[5:].strip()
                 if data == "[DONE]":
+                    finished = True
                     break
                 event = json.loads(data)
+                if event.get("error"):
+                    return RequestResult(ok=False, error=_error_message(event))
                 if event.get("usage"):
                     usage = event["usage"]
                 for choice in event.get("choices") or []:
                     delta = choice.get("delta") or {}
-                    if delta.get("content"):
+                    finished = finished or bool(choice.get("finish_reason"))
+                    if any(delta.get(name) for name in _GENERATED):
                         if first is None:
                             first = time.perf_counter()
                         chunks += 1
     except Exception as exc:  # network errors, bad JSON, timeouts
         return RequestResult(ok=False, error=f"{type(exc).__name__}: {exc}")
     end = time.perf_counter()
+    if not finished:
+        return RequestResult(ok=False, error="the stream ended before the answer did")
     if first is None:
         first = end
     return RequestResult(
@@ -145,6 +185,7 @@ async def send_one(client, cfg: LoadConfig, messages: Messages) -> RequestResult
         output_tokens=int(usage.get("completion_tokens") or chunks),
         ttft_s=first - start,
         e2e_s=end - start,
+        served=served,
     )
 
 
@@ -161,7 +202,12 @@ async def run_load(
 
     own = client is None
     if own:
-        client = httpx.AsyncClient(base_url=cfg.base_url.rstrip("/"), timeout=cfg.timeout_s)
+        # httpx would cap a run at 100 connections, whatever the concurrency.
+        client = httpx.AsyncClient(
+            base_url=server_root(cfg.base_url),
+            timeout=cfg.timeout_s,
+            limits=httpx.Limits(max_connections=None, max_keepalive_connections=None),
+        )
     sem = asyncio.Semaphore(cfg.concurrency)
     rng = random.Random(cfg.seed)
     results: list[RequestResult] = []
@@ -179,7 +225,7 @@ async def run_load(
         delays.append(t)
     start = time.perf_counter()
     try:
-        await asyncio.gather(*(one(d, p) for d, p in zip(delays, prompts)))
+        await asyncio.gather(*(one(d, p) for d, p in zip(delays, prompts, strict=True)))
     finally:
         if own:
             await client.aclose()
@@ -222,6 +268,7 @@ def summarize(results: Sequence[RequestResult], cfg: LoadConfig, duration_s: flo
         "median_tpot_ms": _pct(tpot, 0.5),
         "p99_tpot_ms": _pct(tpot, 0.99),
         "mean_e2el_ms": mean(e2e) if e2e else 0.0,
+        "median_e2el_ms": _pct(e2e, 0.5),
         "p99_e2el_ms": _pct(e2e, 0.99),
     }
 
@@ -235,6 +282,7 @@ def main(argv: list[str] | None = None) -> None:
         prog="posteriorcache-loadgen",
         description="Benchmark a live OpenAI-compatible /v1/chat/completions endpoint.",
     )
+    add_version_flag(p)
     p.add_argument("--base-url", required=True, help="e.g. http://localhost:8000")
     p.add_argument("--model", default="default")
     p.add_argument("--num-prompts", type=int, default=100)
@@ -247,6 +295,14 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--prefix-tokens", type=int, default=512)
     p.add_argument("--unique-tokens", type=int, default=64)
     p.add_argument("--n-prefixes", type=int, default=4)
+    p.add_argument(
+        "--temperature", type=float, default=None,
+        help="0 makes answers repeatable, which the gateway needs to cache them",
+    )
+    p.add_argument(
+        "--ignore-eos", action="store_true",
+        help="always generate --max-tokens tokens (vLLM and SGLang)",
+    )
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--out", help="append one vllm-style JSON summary per run (JSON lines)")
     args = p.parse_args(argv)
@@ -254,6 +310,11 @@ def main(argv: list[str] | None = None) -> None:
     prompts = shared_prefix_prompts(
         args.num_prompts, args.prefix_tokens, args.unique_tokens, args.n_prefixes, args.seed
     )
+    extra_body: dict[str, Any] = {}
+    if args.temperature is not None:
+        extra_body["temperature"] = args.temperature
+    if args.ignore_eos:
+        extra_body["ignore_eos"] = True
     for conc in args.concurrency:
         cfg = LoadConfig(
             base_url=args.base_url,
@@ -263,6 +324,7 @@ def main(argv: list[str] | None = None) -> None:
             rate=args.rate,
             api_key=os.environ.get("OPENAI_API_KEY"),
             seed=args.seed,
+            extra_body=extra_body,
         )
         results, duration = asyncio.run(run_load(cfg, prompts))
         s = summarize(results, cfg, duration)
@@ -272,6 +334,8 @@ def main(argv: list[str] | None = None) -> None:
             f"TTFT mean/p99={s['mean_ttft_ms']:.0f}/{s['p99_ttft_ms']:.0f} ms "
             f"TPOT mean={s['mean_tpot_ms']:.1f} ms"
         )
+        if s["failed"]:
+            print("  first failure: " + next(r.error for r in results if not r.ok))
         if args.out:
             with open(args.out, "a") as f:
                 f.write(json.dumps(s) + "\n")
