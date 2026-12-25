@@ -226,6 +226,10 @@ upstream, with streaming events, function tools and stored conversations
 (`previous_response_id`), on the same shared cache
 ([docs/responses-api.md](docs/responses-api.md)).
 
+**Raw prompts**: `POST /v1/completions` serves code autocomplete, base models and
+evaluation tools with the same cache and scheduler. Each prompt of a list is cached
+on its own ([docs/completions-api.md](docs/completions-api.md)).
+
 **Honest usage**: replies served from cache report their prompt as
 `cached_tokens` plus billed vs saved tokens (and dollars), so client-side cost
 dashboards see the savings ([docs/usage-accounting.md](docs/usage-accounting.md)).

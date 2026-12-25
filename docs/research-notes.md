@@ -250,3 +250,8 @@ Ideas brief from Kalyan, Dec 14, 2026; sources above checked the same day.
 ## Small models and schemas (2026-12-24)
 - JSONSchemaBench ([arXiv:2501.10868](https://arxiv.org/abs/2501.10868), table 4): without constrained decoding, Llama-3.2-1B matches the schema 90% of the time on simple function-call schemas and 13% on hard GitHub ones. Engines that enforce schemas reach 6% to 100%, because they do not support every keyword.
 - Our use: the cascade checks the small reply itself, on by default even for servers that enforce schemas, and keeps a separate posterior for JSON since compliance differs so much from answer quality. Result ([cascade-formats.md](results/cascade-formats.md)): with those rates confidence alone passes 48% broken JSON.
+
+## Raw prompts next to chat (2026-12-25)
+- vLLM ([OpenAI-compatible server](https://docs.vllm.ai/en/latest/serving/online_serving/openai_compatible_server/)) still serves `/v1/completions`, with `suffix` only for models that can fill in the middle.
+- NVIDIA NeMo Evaluator ([log-probability evaluations](https://docs.nvidia.com/nemo/evaluator/latest/evaluation/run-evals/logprobs.html)): scoring given answers needs a completions endpoint with `echo` and `logprobs`; chat endpoints do not do.
+- Our use: pass raw prompts to the upstream's own endpoint, never through chat, and cache each prompt of a list on its own, since evaluation runs repeat prompts in different groupings.
