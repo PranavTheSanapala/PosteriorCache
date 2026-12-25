@@ -1707,6 +1707,10 @@ def render_prometheus(
             "did answer: the small model is slow, not silent.",
             "# TYPE posteriorcache_cascade_small_late_total counter",
             f'posteriorcache_cascade_small_late_total {cs["small_late"]}',
+            "# HELP posteriorcache_cascade_small_too_slow_total Small replies that were used although "
+            "they took longer than --cascade-max-slowdown allows.",
+            "# TYPE posteriorcache_cascade_small_too_slow_total counter",
+            f'posteriorcache_cascade_small_too_slow_total {cs["small_too_slow"]}',
             "# HELP posteriorcache_cascade_small_paused_total Requests sent straight to the large "
             "model because the small one's server was failing.",
             "# TYPE posteriorcache_cascade_small_paused_total counter",

@@ -572,6 +572,39 @@ def test_rejects_a_slowdown_below_one():
             cascade(Server("small", 1), Server("large", 1), max_slowdown=limit)
 
 
+@MODES
+def test_replies_over_the_limit_that_beat_the_large_model_pause_the_small_one(commit):
+    """At 7 s the small model beats the large one that is started at 6 s, so it
+    is never overtaken. It is over the limit all the same."""
+    small, large, c, learn = slow(commit=commit)
+
+    async def go():
+        await learn()
+        while small.wait_s < 7.0:  # slowly enough to stay within patience
+            small.wait_s = min(7.0, small.wait_s * 1.01)
+            await every_second(c, commit, 10)
+        return await every_second(c, commit, 100)
+
+    answers = virtual(go())
+    assert set(answers[20:]) == {("large", 2.0)}
+    assert c.counts["small_too_slow"] >= c.fail_threshold
+    assert not c.small_healthy
+
+
+@MODES
+def test_one_straggler_over_the_limit_changes_nothing(commit):
+    small, _, c, learn = slow(commit=commit, patience=100)
+
+    async def go():
+        await learn()
+        for wait_s in (7.0, 1.0, 7.0, 1.0, 7.0, 1.0):
+            small.wait_s = wait_s
+            assert await ask(c, commit) == ("small", wait_s)
+
+    virtual(go())
+    assert c.counts["small_too_slow"] == 3 and c.small_faults == 0
+
+
 # -- timing the large model when the small one answers everything --------------
 
 
@@ -616,7 +649,7 @@ def test_a_gradual_slowdown_ends_at_the_limit(commit, time_large, used):
 
     async def go():
         await every_second(c, commit, 400)
-        while small.wait_s < 8.0:  # by 1% every 10 s: always within patience
+        while small.wait_s < 7.0:  # by 1% every 10 s: always within patience
             small.wait_s *= 1.01
             await every_second(c, commit, 10)
         return await every_second(c, commit, 200)

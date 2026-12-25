@@ -64,7 +64,8 @@ count.
 Patience that has caught up with a slower server would let it keep every request
 waiting, however quick the large model is. So the small model never gets more
 than ``max_slowdown`` times as long as the large one usually takes to get as far
-in the same category. One that needs longer is paused like a silent one. The
+in the same category. One that needs longer is paused like a silent one, also
+when it still answers before the large model that was started at the limit. The
 requests that test it from then on ask both models at once, so they do not wait
 for it, and it is used again once it replies within the limit.
 
@@ -184,6 +185,7 @@ class _Attempt:
     limit: float | None = None  # seconds the small model may take (None = no limit)
     side_by_side: bool = False  # the large model was asked at the same time
     late: bool = False  # the large model has answered instead
+    took: float | None = None  # seconds until the small model had answered
 
     def waited(self) -> float:
         return asyncio.get_running_loop().time() - self.started
@@ -313,6 +315,7 @@ class CascadeBackend:
             "small_paused": 0,
             "small_overtaken": 0,
             "small_late": 0,
+            "small_too_slow": 0,
             "large_early": 0,
             "large_timed": 0,
             "stream_committed": 0,
@@ -380,8 +383,15 @@ class CascadeBackend:
         self._small_fault()
         return False
 
-    def _small_is_up(self) -> None:
-        """The small model's server dealt with a request in time."""
+    def _small_is_up(self, attempt: _Attempt | None = None) -> None:
+        """The small model's server dealt with a request before the large one
+        had. Even so it may have needed longer than allowed: its answer is used,
+        but several such replies in a row pause it."""
+        if attempt is not None and self._over_the_limit(attempt):
+            self.counts["small_too_slow"] += 1
+            self._settle_waits(count=True)
+            self._small_fault()
+            return
         self._settle_waits(count=self.small_healthy)
         self.small_faults = 0
 
@@ -401,6 +411,10 @@ class CascadeBackend:
         self._waits_of(wait_for, category).observe(seconds)
         self._waits_of(wait_for, None).observe(seconds)
 
+    def _note_reply(self, attempt: _Attempt) -> None:
+        attempt.took = attempt.waited()
+        self._note_wait(attempt.wait_for, attempt.category, attempt.took)
+
     def _settle_waits(self, count: bool) -> None:
         """Count the waits of overtaken calls, or forget them."""
         if count:
@@ -414,7 +428,7 @@ class CascadeBackend:
         patience has caught up with it. If the large model was asked at the same
         time, being second is not being too late."""
         self.counts["small_late"] += 1
-        self._note_wait(attempt.wait_for, attempt.category, attempt.waited())
+        self._note_reply(attempt)
         self._settle_waits(count=True)
         if attempt.side_by_side and attempt.waited() <= (attempt.limit or 0.0):
             self.small_faults = 0
@@ -463,6 +477,12 @@ class CascadeBackend:
         waits = self._large_waits.get((wait_for, category))
         usual = waits.delay() if waits is not None and self.max_slowdown else None
         return None if usual is None else self.max_slowdown * usual
+
+    def _over_the_limit(self, attempt: _Attempt) -> bool:
+        if self.patience == 0 or self.policy == "small" or attempt.took is None:
+            return False
+        limit = self._slowest_allowed(attempt.wait_for, attempt.category)
+        return limit is not None and attempt.took > max(limit, self.min_patience_s)
 
     def _known_too_slow(self, wait_for: str, category: str, patience: float | None) -> bool:
         """Whether a paused small model would get more time if not for the limit.
@@ -649,8 +669,8 @@ class CascadeBackend:
         if attempt.late:
             self._late_reply(attempt)
             return None
-        self._small_is_up()
-        self._note_wait(attempt.wait_for, attempt.category, attempt.waited())
+        self._note_reply(attempt)
+        self._small_is_up(attempt)
         ok = self._accepts(body, reply)
         self.observe(attempt.category, ok)
         if ok:
@@ -856,7 +876,7 @@ class CascadeBackend:
                         return
                     decided = True
                     self.counts["stream_committed"] += 1
-                    self._note_wait(attempt.wait_for, attempt.category, attempt.waited())
+                    self._note_reply(attempt)
                     for c in held:
                         yield c
                     held.clear()
@@ -869,7 +889,7 @@ class CascadeBackend:
                 self._late_reply(attempt)
                 return
             if not decided:
-                self._note_wait(attempt.wait_for, attempt.category, attempt.waited())
+                self._note_reply(attempt)
             if decided is None:  # short reply: finished before the commit point
                 decided = self._accepts(body, acc.response())
                 if decided:
@@ -886,7 +906,7 @@ class CascadeBackend:
             if failure is None or acc.chunks:  # a call that never started cost nothing
                 self.small_tokens += int(seen)
         if failure is None:
-            self._small_is_up()
+            self._small_is_up(attempt)
         else:
             if attempt.late:  # counted when it was overtaken
                 return
