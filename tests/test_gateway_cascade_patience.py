@@ -427,3 +427,146 @@ def test_patience_flag():
     app = build_app(build_parser().parse_args(flags))
     with TestClient(app) as client:
         assert client.get("/stats").json()["cascade"]["patience"] == 3.5
+
+
+# -- a small model that is too slow for good ----------------------------------
+
+
+def slow(large_s: float = 2.0, commit: int | None = None, **kwargs):
+    """A small model that takes 1 s and a large one, with both usual times known."""
+    small, large = Server("small", 1.0), Server("large", large_s)
+    c = cascade(small, large, commit, pause_s=10.0, **kwargs)
+
+    async def learn():
+        await warm(c, commit)
+        c.policy = "large"
+        await warm(c, commit)
+        c.policy = "cascade"
+
+    c.clock = lambda: asyncio.get_running_loop().time()
+    return small, large, c, learn
+
+
+async def every_second(c, commit, n: int) -> list[tuple[str, float]]:
+    tasks = []
+    for _ in range(n):
+        tasks.append(asyncio.ensure_future(ask(c, commit)))
+        await asyncio.sleep(1)
+    return await asyncio.gather(*tasks)
+
+
+@MODES
+def test_a_model_slower_than_the_limit_does_not_get_its_requests_back(commit):
+    small, _, c, learn = slow(commit=commit)
+
+    async def go():
+        await learn()
+        small.wait_s = 8.0
+        return await every_second(c, commit, 300)
+
+    answers = virtual(go())
+    assert {who for who, _ in answers} == {"large"}
+    assert max(s for _, s in answers) <= 8.0  # the limit of 3 x 2 s, then the large model
+    assert usual(c, commit) == 6.0
+    # Once it is known to be slow, testing it holds nobody up.
+    assert {s for _, s in answers[100:]} == {2.0}
+    assert small.calls > PATIENCE_SAMPLES + 10
+
+
+@MODES
+def test_without_the_limit_it_does(commit):
+    small, _, c, learn = slow(commit=commit, max_slowdown=0)
+
+    async def go():
+        await learn()
+        small.wait_s = 8.0
+        return await every_second(c, commit, 300)
+
+    assert virtual(go())[-1] == ("small", 8.0)
+
+
+@MODES
+@pytest.mark.parametrize("recovered_s", [1.0, 5.0])  # faster than the large model, or just allowed
+def test_it_is_used_again_once_it_replies_within_the_limit(commit, recovered_s):
+    small, _, c, learn = slow(commit=commit)
+
+    async def go():
+        await learn()
+        small.wait_s = 8.0
+        await every_second(c, commit, 200)
+        assert not c.small_healthy
+        small.wait_s = recovered_s
+        await every_second(c, commit, 40)
+        return await ask(c, commit)
+
+    assert virtual(go()) == ("small", recovered_s)
+    assert c.small_healthy
+
+
+def test_a_silent_server_known_to_be_slow_holds_nobody_up():
+    small, _, c, learn = slow()
+
+    async def go():
+        await learn()
+        small.wait_s = 8.0
+        await every_second(c, None, 200)
+        waits = c._waits["reply", "default"].samples()
+        small.wait_s = SILENT
+        answers = await every_second(c, None, 200)
+        return answers[20:], waits, c._waits["reply", "default"].samples()
+
+    answers, before, after = virtual(go())
+    assert set(answers) == {("large", 2.0)}
+    # Being dropped after the large model's 2 s is not a wait of 2 s.
+    assert after.count(2.0) == before.count(2.0) == 0
+
+
+def test_the_limit_needs_large_replies_in_the_same_category():
+    small, _, c, learn = slow()
+
+    async def go():
+        await learn()
+        assert c._slowest_allowed("reply", "default") == 6.0
+        current_category.set("essays")
+        small.wait_s = 20.0
+        assert c._slowest_allowed("reply", "essays") is None
+
+    virtual(go())
+
+
+@pytest.mark.parametrize(
+    "extra, delta, seconds",
+    [
+        ({}, {"content": "x"}, 3.0),  # as far as the small model's commit
+        ({"response_format": {"type": "json_object"}}, {"content": "{"}, 6.0),  # checked whole
+        ({"tools": [{"type": "function", "function": {"name": "f"}}]}, {"content": "x"}, 3.0),
+        (
+            {"tools": [{"type": "function", "function": {"name": "f"}}]},
+            {"tool_calls": [{"index": 0, "function": {"name": "f", "arguments": ""}}]},
+            6.0,
+        ),
+    ],
+)
+def test_a_large_stream_is_timed_as_far_as_the_small_one_is_held_back(extra, delta, seconds):
+    class Ticking(Server):
+        async def stream(self, body):
+            for _ in range(6):
+                await asyncio.sleep(1)
+                yield {"id": "x", "choices": [{"index": 0, "delta": delta}]}
+
+    c = cascade(Server("small", 1.0), Ticking("large", 0.0), commit=3, policy="large")
+
+    async def go():
+        async for _ in c.stream({**BODY, **extra, "stream": True}):
+            pass
+
+    virtual(go())
+    ((wait_for, _),) = c._large_waits
+    (waits,) = c._large_waits.values()
+    assert wait_for == "commit" and waits.samples() == [seconds]
+
+
+def test_rejects_a_slowdown_below_one():
+    for limit in (-1, 0.5, float("nan")):
+        with pytest.raises(ValueError):
+            cascade(Server("small", 1), Server("large", 1), max_slowdown=limit)

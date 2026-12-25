@@ -61,6 +61,13 @@ from here, so when a second call in a row is overtaken, one is left running for
 a while: a late reply shows the server is slow, not silent, and all the waits
 count.
 
+Patience that has caught up with a slower server would let it keep every request
+waiting, however quick the large model is. So the small model never gets more
+than ``max_slowdown`` times as long as the large one usually takes to get as far
+in the same category. One that needs longer is paused like a silent one. The
+requests that test it from then on ask both models at once, so they do not wait
+for it, and it is used again once it replies within the limit.
+
 What the cascade learned (acceptance per category, usual waits) can be saved
 and loaded (:meth:`CascadeBackend.save`), so a restarted gateway does not pay
 for hopeless small calls again and is not helpless against a silent server until
@@ -168,6 +175,8 @@ class _Attempt:
     wait_for: str  # a whole "reply", or enough of a stream to "commit"
     category: str
     started: float  # event loop time
+    limit: float | None = None  # seconds the small model may take (None = no limit)
+    side_by_side: bool = False  # the large model was asked at the same time
     late: bool = False  # the large model has answered instead
 
     def waited(self) -> float:
@@ -206,6 +215,10 @@ class CascadeBackend:
     for that many times its usual wait, and for at least ``min_patience_s``
     (0 = never: wait for the small model's timeout). What is usual is learned,
     so nothing is started early before ``PATIENCE_SAMPLES`` replies were seen.
+
+    ``max_slowdown`` caps that patience at so many times the large model's own
+    usual time (0 = no cap). That takes ``PATIENCE_SAMPLES`` replies by the large
+    model in the category, so there is no cap while the small one answers all.
     """
 
     def __init__(
@@ -229,6 +242,7 @@ class CascadeBackend:
         clock: Callable[[], float] = time.monotonic,
         patience: float = 2.0,
         min_patience_s: float = 0.25,
+        max_slowdown: float = 3.0,
     ):
         if policy not in CASCADE_POLICIES:
             raise ValueError(f"policy must be one of {CASCADE_POLICIES}, not {policy!r}")
@@ -242,10 +256,16 @@ class CascadeBackend:
             raise ValueError("fail_threshold must be >= 1 and pause_s >= 0")
         if patience != 0 and not patience >= 1:
             raise ValueError("patience must be 0 (off) or >= 1")
+        if max_slowdown != 0 and not max_slowdown >= 1:
+            raise ValueError("max_slowdown must be 0 (off) or >= 1")
         self.patience, self.min_patience_s = patience, min_patience_s
+        self.max_slowdown = max_slowdown
         # How long the small model keeps requests waiting, by (what for,
         # category), and by (what for, None) for categories still unknown.
         self._waits: dict[tuple[str, str | None], HedgePolicy] = {}
+        # How long the large model takes to get as far, by category only: other
+        # categories' answers may be much shorter.
+        self._large_waits: dict[tuple[str, str], HedgePolicy] = {}
         # Waits of overtaken calls, not yet known to be stragglers or an outage.
         self._unsettled: deque[tuple[str, str, float]] = deque(maxlen=MAX_UNSETTLED_WAITS)
         self._late_call: asyncio.Task | None = None  # the overtaken call still running
@@ -358,12 +378,10 @@ class CascadeBackend:
 
     # -- patience with a silent small model -----------------------------
     def _waits_of(self, wait_for: str, category: str | None) -> HedgePolicy:
-        key = (wait_for, category)
-        if key not in self._waits:
-            self._waits[key] = HedgePolicy(
-                quantile=0.95, min_samples=PATIENCE_SAMPLES, normalize=False
-            )
-        return self._waits[key]
+        return self._waits.setdefault((wait_for, category), _new_waits())
+
+    def _large_waits_of(self, wait_for: str, category: str) -> HedgePolicy:
+        return self._large_waits.setdefault((wait_for, category), _new_waits())
 
     def _note_wait(self, wait_for: str, category: str, seconds: float) -> None:
         self._waits_of(wait_for, category).observe(seconds)
@@ -379,10 +397,13 @@ class CascadeBackend:
     def _late_reply(self, attempt: _Attempt) -> None:
         """An overtaken call was answered after all: the server is slow, not
         silent. It stays paused, as its answers still come too late to use, until
-        patience has caught up with it."""
+        patience has caught up with it. If the large model was asked at the same
+        time, being second is not being too late."""
         self.counts["small_late"] += 1
         self._note_wait(attempt.wait_for, attempt.category, attempt.waited())
         self._settle_waits(count=True)
+        if attempt.side_by_side and attempt.waited() <= (attempt.limit or 0.0):
+            self.small_faults = 0
 
     def _overtaken(self, attempt: _Attempt) -> bool:
         """The large model answered first. True if the small call should run on
@@ -392,7 +413,8 @@ class CascadeBackend:
         self._small_fault()
         if in_a_row and (self._late_call is None or self._late_call.done()):
             return True
-        self._unsettled.append((attempt.wait_for, attempt.category, attempt.waited()))
+        if not attempt.side_by_side:  # else it was not given its usual time
+            self._unsettled.append((attempt.wait_for, attempt.category, attempt.waited()))
         return False
 
     async def _run_on(
@@ -416,8 +438,25 @@ class CascadeBackend:
         for key in ((wait_for, category), (wait_for, None)):
             usual = self._waits[key].delay() if key in self._waits else None
             if usual is not None:
-                return max(self.min_patience_s, self.patience * usual)
+                limit = self._slowest_allowed(wait_for, category)
+                seconds = self.patience * usual
+                return max(self.min_patience_s, seconds if limit is None else min(seconds, limit))
         return None
+
+    def _slowest_allowed(self, wait_for: str, category: str) -> float | None:
+        """Seconds the small model may take however slow it usually is, or None
+        without a limit or while the large model's usual time is unknown."""
+        waits = self._large_waits.get((wait_for, category))
+        usual = waits.delay() if waits is not None and self.max_slowdown else None
+        return None if usual is None else self.max_slowdown * usual
+
+    def _known_too_slow(self, wait_for: str, category: str, patience: float | None) -> bool:
+        """Whether a paused small model would get more time if not for the limit.
+        It may answer, but probably too late, so nobody should wait to find out."""
+        if self.small_healthy or patience is None:
+            return False
+        limit = self._slowest_allowed(wait_for, category)
+        return limit is not None and patience >= limit > self.min_patience_s
 
     async def _first_answer(
         self,
@@ -434,12 +473,14 @@ class CascadeBackend:
         cleaned up with ``close_small``."""
         if not self._wants_small(category):
             return False, await large()
-        attempt = _Attempt(wait_for, category, asyncio.get_running_loop().time())
         patience = self._patience_s(wait_for, category)
+        both = self._known_too_slow(wait_for, category, patience)
+        started = asyncio.get_running_loop().time()
+        attempt = _Attempt(wait_for, category, started, patience, side_by_side=both)
         small_task: asyncio.Future | None = asyncio.ensure_future(small(attempt))
         large_task: asyncio.Future | None = None
         try:
-            await asyncio.wait({small_task}, timeout=patience)
+            await asyncio.wait({small_task}, timeout=0 if both else patience)
             if not small_task.done():
                 self.counts["large_early"] += 1
                 large_task = asyncio.ensure_future(large())
@@ -587,12 +628,15 @@ class CascadeBackend:
         category = self._category(body)
 
         async def large() -> ChatResponse:
+            started = asyncio.get_running_loop().time()
             try:
                 reply = await self.large.complete(self._with_model(body, self.large_model))
             except asyncio.CancelledError:
                 self.large_tokens += approx_tokens(prompt_text(body))  # as for the small one
                 raise
             self.large_tokens += self._tokens(reply)
+            took = asyncio.get_running_loop().time() - started
+            self._large_waits_of("reply", category).observe(took)
             return reply
 
         _, reply = await self._first_answer(
@@ -611,8 +655,8 @@ class CascadeBackend:
                 yield chunk
             return
         category = self._category(body)
-        large = self._relay(self.large, self._with_model(body, self.large_model))
         early = self.stream_commit_tokens > 0
+        large = self._timed_large(body, "commit" if early else "reply", category)
         if early:
             small: AsyncIterator[dict] | None = None
 
@@ -649,6 +693,39 @@ class CascadeBackend:
             # One that is still running was left to run on, and is closed there.
             if early and small is not None and not small.ag_running:
                 await small.aclose()
+
+    async def _timed_large(
+        self, body: ChatRequest, wait_for: str, category: str
+    ) -> AsyncIterator[dict]:
+        """Relay the large model's stream, noting how long it takes to get as far
+        as the small one has to before its reply is used: ``stream_commit_tokens``
+        chunks for a commit, or the end of a reply that is checked as a whole. (A
+        client that reads slowly makes it look slower, which only raises the
+        limit on the small one.)"""
+        started = asyncio.get_running_loop().time()
+        checking = self.check_formats
+        whole = wait_for == "reply" or (checking and wanted_format(body) is not None)
+        seen, noted = 0, False
+
+        def note() -> None:
+            took = asyncio.get_running_loop().time() - started
+            self._large_waits_of(wait_for, category).observe(took)
+
+        relay = self._relay(self.large, self._with_model(body, self.large_model))
+        try:
+            async for chunk in relay:
+                if not whole and not noted:
+                    deltas = [c.get("delta") or {} for c in chunk.get("choices") or []]
+                    whole = checking and any(d.get("tool_calls") for d in deltas)
+                    seen += any(v for d in deltas for k, v in d.items() if k != "role")
+                    if not whole and seen >= self.stream_commit_tokens:
+                        note()
+                        noted = True
+                yield chunk
+            if not noted:
+                note()
+        finally:
+            await relay.aclose()
 
     async def _relay(self, backend: Backend, body: ChatRequest) -> AsyncIterator[dict]:
         """Relay a backend stream, billing its tokens to the right tier."""
@@ -890,10 +967,16 @@ class CascadeBackend:
             "small_healthy": self.small_healthy,
             "patience": self.patience,
             "patience_s": self._patience_by_category(),
+            "max_slowdown": self.max_slowdown,
             "stream_commit_tokens": self.stream_commit_tokens,
             "relative_cost": round(self.relative_cost(), 1),
             "acceptance": {c: round(p.mean, 4) for c, p in sorted(self.posteriors.items())},
         }
+
+
+def _new_waits() -> HedgePolicy:
+    """Recent waits for one kind of reply; their ``delay()`` is the usual one."""
+    return HedgePolicy(quantile=0.95, min_samples=PATIENCE_SAMPLES, normalize=False)
 
 
 def _amount(value: Any) -> float:
