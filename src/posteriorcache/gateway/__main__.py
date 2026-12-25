@@ -214,6 +214,15 @@ def build_parser() -> argparse.ArgumentParser:
         "first good answer (0 = wait for --cascade-small-timeout)",
     )
     p.add_argument(
+        "--cascade-max-slowdown",
+        type=float,
+        default=3.0,
+        metavar="TIMES",
+        help="however slow the small model usually is, start the large one once it has been "
+        "silent for this many times the large model's own usual time (95th percentile per "
+        "category); a small model that keeps needing longer is paused (0 = no such limit)",
+    )
+    p.add_argument(
         "--cascade-restore-weight",
         type=float,
         default=1.0,
@@ -599,6 +608,7 @@ def build_app(args: argparse.Namespace):
             fail_threshold=args.fail_threshold,
             pause_s=args.eject_seconds,
             patience=args.cascade_patience,
+            max_slowdown=args.cascade_max_slowdown,
             seed=None,
         )
     cache = ResponseCache(

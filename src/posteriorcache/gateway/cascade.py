@@ -861,11 +861,15 @@ class CascadeBackend:
             "commit_tokens": self.stream_commit_tokens,
         }
 
+    def _large_name(self) -> str | None:
+        return self.large_model or getattr(self.large, "base_url", None)
+
     def snapshot(self) -> Snapshot:
         """What was learned as of now, ready to be written as JSON lines: the
         evidence of each category's posterior beyond the prior, and the recent
-        waits. Only the ``MAX_SAVED_CATEGORIES`` with the most evidence."""
-        header = {"version": CASCADE_SNAPSHOT_VERSION, "kind": "cascade", **self._learned_from()}
+        waits for both models. Only the ``MAX_SAVED_CATEGORIES`` with the most evidence."""
+        header: dict[str, Any] = {"version": CASCADE_SNAPSHOT_VERSION, "kind": "cascade"}
+        header |= self._learned_from()
         pa, pb = self.prior
         evidence = {c: (max(0.0, p.a - pa), max(0.0, p.b - pb)) for c, p in self.posteriors.items()}
         seen = {c for _, c in self._waits if c is not None} | {c for c, e in evidence.items() if sum(e)}
@@ -873,9 +877,15 @@ class CascadeBackend:
         kept = ranked[:MAX_SAVED_CATEGORIES]
         saved = {None, *kept}
         waits = [(w, c, p.samples()) for (w, c), p in self._waits.items() if c in saved]
+        large = [(w, c, p.samples()) for (w, c), p in self._large_waits.items() if c in saved]
 
         def lines() -> Iterator[str]:
-            yield json.dumps(header)
+            # In the header, where versions that do not know it pass over it.
+            rows = [
+                {"category": c, "wait_for": w, "seconds": [round(s, 4) for s in seconds]}
+                for w, c, seconds in large
+            ]
+            yield json.dumps({**header, "large": {"model": self._large_name(), "waits": rows}})
             for c in kept:
                 accepted, rejected = evidence.get(c, (0.0, 0.0))
                 yield json.dumps({"category": c, "accepted": accepted, "rejected": rejected})
@@ -893,8 +903,8 @@ class CascadeBackend:
     def load(self, path: str | os.PathLike[str], weight: float = 1.0) -> int:
         """Add what :meth:`save` wrote to what was learned since. Everything is
         skipped if it is about another small model, the posteriors if replies
-        were judged differently, and waits for a commit if that takes another
-        number of tokens. (A custom ``accept`` cannot be told apart from
+        were judged differently, waits for a commit if that takes another number
+        of tokens, and the large model's times if that is another one. (A custom ``accept`` cannot be told apart from
         another.) Each saved verdict counts ``weight`` times: below 1 discounts
         them, for example after the model behind a name was upgraded, and 0
         loads nothing. A missing file loads nothing, a damaged one raises and
@@ -911,6 +921,11 @@ class CascadeBackend:
             header = json.loads(f.readline() or "{}")
             if header.get("version") != CASCADE_SNAPSHOT_VERSION or header.get("kind") != "cascade":
                 raise ValueError(f"not a cascade snapshot (version {header.get('version')!r})")
+            large = header.get("large") or {"model": None, "waits": []}
+            large_waits = [
+                (str(row["wait_for"]), str(row["category"]), [_amount(s) for s in row["seconds"]])
+                for row in large["waits"]
+            ]
             for line in f:
                 row = json.loads(line)
                 if "wait_for" in row:
@@ -931,6 +946,9 @@ class CascadeBackend:
             verdicts = []
         if header["commit_tokens"] != now["commit_tokens"]:
             waits = [w for w in waits if w[0] != "commit"]
+            large_waits = [w for w in large_waits if w[0] != "commit"]
+        if large["model"] != self._large_name():
+            large_waits = []
         restored = {c for _, c, _ in waits if c is not None}
         for category, accepted, rejected in verdicts:
             if accepted or rejected:
@@ -940,6 +958,8 @@ class CascadeBackend:
                 restored.add(category)
         for wait_for, category, seconds in waits:
             self._waits_of(wait_for, category).restore(seconds)
+        for wait_for, category, seconds in large_waits:
+            self._large_waits_of(wait_for, category).restore(seconds)
         return len(restored)
 
     # -- reporting ------------------------------------------------------

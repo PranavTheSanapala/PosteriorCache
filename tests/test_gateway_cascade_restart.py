@@ -281,3 +281,59 @@ def test_periodic_saves_include_it(tmp_path):
 def test_a_weight_outside_0_to_1_stops_the_start(tmp_path):
     with pytest.raises(ValueError, match="restore weight"):
         gateway(tmp_path / "c", "--cascade-restore-weight", "2")
+
+
+def timed(**kwargs) -> CascadeBackend:
+    """A small model that takes 8 s, known to be too slow beside a large one."""
+    c = taught(**kwargs)
+    for _ in range(100):
+        c._note_wait("reply", "faq", 8.0)
+        for wait_for, seconds in (("reply", 2.0), ("commit", 0.01)):
+            c._large_waits_of(wait_for, "faq").observe(seconds)
+    return c
+
+
+def test_the_limit_on_a_slow_small_model_survives_a_restart(path):
+    timed().save(path)
+    new = cascade()
+    new.load(path)
+    assert patience(new) == patience(timed()) == {"reply": {"faq": 6.0}, "commit": {"faq": 0.25}}
+
+
+@pytest.mark.parametrize(
+    "change, limits",
+    [
+        ({"large_model": "another"}, (None, None)),
+        ({"small_model": "another"}, (None, None)),
+        ({"stream_commit_tokens": 8}, (6.0, None)),
+    ],
+)
+def test_the_large_models_times_are_only_used_for_what_was_timed(path, change, limits):
+    timed().save(path)
+    new = cascade(**change)
+    new.load(path)
+    assert tuple(new._slowest_allowed(w, "faq") for w in ("reply", "commit")) == limits
+
+
+def test_a_file_from_before_the_limit_still_loads(path):
+    timed().save(path)
+    header, *rest = path.read_text().splitlines()
+    old = {k: v for k, v in json.loads(header).items() if k != "large"}
+    path.write_text("\n".join([json.dumps(old), *rest]) + "\n")
+    new = cascade()
+    assert new.load(path) == 2
+    assert new._slowest_allowed("reply", "faq") is None
+
+
+def test_damaged_large_model_times_change_nothing(path):
+    timed().save(path)
+    path.write_text(path.read_text().replace("2.0,", "-2.0,", 1))
+    new = cascade()
+    with pytest.raises(ValueError):
+        new.load(path)
+    assert acceptance(new) == {} and not new._large_waits
+
+
+def test_max_slowdown_flag(tmp_path):
+    with gateway(tmp_path / "c", "--cascade-max-slowdown", "1.5") as client:
+        assert client.get("/stats").json()["cascade"]["max_slowdown"] == 1.5
