@@ -79,6 +79,15 @@ from .backends import Backend, ChatResponse, answer_count, list_models, prompt_t
 from .batches import BatchError, BatchStore
 from .cache_control import CacheDirectives, parse_cache_control
 from .cascade import CascadeBackend, current_category
+from .completions import (
+    PROMPT_FIELD,
+    CompletionStream,
+    is_completion,
+    join_replies,
+    reply_from_chat,
+    split_prompts,
+    to_chat,
+)
 from .costroute import current_deadline
 from .drain import DrainMiddleware, DrainState
 from .embeddings import BadEmbeddingRequest, EmbeddingService
@@ -115,11 +124,22 @@ from .streaming import (
     sse,
 )
 from .tenants import RateLimited, TenantLimiter, UnknownKey
-from .usage import partial_usage, served_response, served_usage, usage_headers, wants_usage
+from .usage import (
+    BILLED_HEADER,
+    SAVED_HEADER,
+    partial_usage,
+    served_response,
+    served_usage,
+    usage_headers,
+    wants_usage,
+)
 
 CATEGORY_HEADER = "x-posteriorcache-category"
 DEADLINE_HEADER = "x-posteriorcache-deadline-ms"
 PRIORITY_HEADER = "x-posteriorcache-priority"
+
+
+PROMPTS_AT_ONCE = 64  # of one /v1/completions request, upstream together
 
 
 class BadPriority(ValueError):
@@ -169,7 +189,7 @@ class GatewayMetrics:
         self.cache_control = dict.fromkeys(("no_cache", "no_store", "max_age", "ttl"), 0)
         self.by_priority = {"interactive": 0, "batch": 0}
         # Requests by client wire format (Messages calls also count as chat).
-        self.by_api = {"openai": 0, "anthropic": 0, "responses": 0}
+        self.by_api = {"openai": 0, "anthropic": 0, "responses": 0, "completions": 0}
         # Token-count calls and their cache previews (hit = would cost nothing).
         self.count_preview = {"hit": 0, "miss": 0, "bypass": 0}
         self.quote_preview = {"hit": 0, "coalesced": 0, "miss": 0, "bypass": 0}
@@ -231,6 +251,8 @@ async def chat_request(request: Request) -> dict[str, Any]:
     messages = body.get("messages")
     if not isinstance(messages, list) or not all(isinstance(m, dict) for m in messages):
         raise BadRequest("'messages' must be a list of message objects")
+    if PROMPT_FIELD in body and not getattr(request.state, "raw_prompt", False):
+        raise BadRequest(f"unknown field '{PROMPT_FIELD}'")  # set by /v1/completions only
     return body
 
 
@@ -430,7 +452,8 @@ def create_app(
         if cc.no_store:
             return
         cache.put(key, response, category, owner=owner, ttl=cc.ttl)
-        if semantic is not None and cc.ttl is None:  # semantic entries never expire
+        # semantic entries never expire
+        if semantic is not None and cc.ttl is None and not is_completion(body):
             semantic.put(body, response, namespace)
 
     def reply_headers(outcome: str, age: float | None) -> dict[str, str]:
@@ -640,7 +663,7 @@ def create_app(
             return stream_reply(
                 response_to_chunks(found[0]), "hit", body, request=request, age=found[1]
             )
-        if semantic is not None and cc.semantic_lookup:
+        if semantic is not None and cc.semantic_lookup and not is_completion(body):
             near = semantic.get(body, namespace, category)
             if near is not None:
                 return stream_reply(response_to_chunks(near[0]), "semantic", body, request=request)
@@ -871,7 +894,8 @@ def create_app(
         metrics.by_priority[priority] += 1
         if tenants is not None:
             request.state.tenant = tenants.identify(request.headers)
-            tenants.admit(request.state.tenant)
+            if not getattr(request.state, "admitted", False):
+                tenants.admit(request.state.tenant)
         body = await chat_request(request)
         current_category.set(request.headers.get(CATEGORY_HEADER, "default"))
         budget = budget_for(request)
@@ -893,7 +917,7 @@ def create_app(
         found = lookup(key, category, cc)
         if found is not None:
             return reply(found[0], "hit", request, age=found[1])
-        if semantic is not None and cc.semantic_lookup:
+        if semantic is not None and cc.semantic_lookup and not is_completion(body):
             near = semantic.get(body, namespace, category)
             if near is not None:
                 return reply(near[0], "semantic", request)
@@ -926,11 +950,11 @@ def create_app(
         call.add_done_callback(finish)
         return await shared_reply(call, claim, True, request)
 
-    def as_chat_request(request: Request, chat_body: dict) -> Request:
+    def as_chat_request(request: Request, chat_body: dict, always_usage: bool = True) -> Request:
         """The same HTTP request re-addressed to the chat route with a chat
         body. Anthropic's ``x-api-key`` becomes a bearer token so tenant keys
         work unchanged; every gateway header passes through."""
-        if chat_body.get("stream"):  # these APIs always report usage at the end
+        if always_usage and chat_body.get("stream"):  # these APIs report usage at the end
             chat_body = {**chat_body, "stream_options": {"include_usage": True}}
         raw = json.dumps(chat_body).encode()
         drop = {b"content-length", b"x-api-key"}
@@ -976,6 +1000,73 @@ def create_app(
                 chunk = parse_sse_line(line)
                 if chunk is not None:
                     yield chunk
+
+    async def completion_events(body_iterator) -> AsyncIterator[bytes]:
+        stream = CompletionStream()
+        async for chunk in sse_chunks(body_iterator):
+            out = stream.feed(chunk)
+            if out is not None:
+                yield sse(out)
+        yield DONE
+
+    @app.post("/v1/completions", response_model=None)
+    async def create_completion(request: Request) -> Response:
+        """OpenAI's older Completions API: raw prompts, sent to the model
+        server's own ``/completions``, served through the same exact cache,
+        scheduler, router and billing as chat. The prompts of a list are
+        served one by one, so those seen before are cache hits."""
+        metrics.by_api["completions"] += 1
+        body = await json_object(request)
+        prompts = split_prompts(body)
+        request.state.raw_prompt = True
+        if body.get("stream"):
+            if len(prompts) > 1:
+                raise BadRequest("a streamed request takes one prompt; send one request per prompt")
+            inner = as_chat_request(request, to_chat(body, prompts[0]), always_usage=False)
+            response = await handled(inner)
+            if not isinstance(response, StreamingResponse):
+                return response
+            return UpstreamStreamingResponse(
+                completion_events(response.body_iterator),
+                refused=upstream_failed,
+                broken=lambda exc: sse({"error": upstream_broke(exc)}),
+                media_type="text/event-stream", headers=passthrough_headers(response),
+            )
+        if tenants is not None and len(prompts) > 1:  # one request, however many prompts
+            request.state.tenant = tenants.identify(request.headers)
+            tenants.admit(request.state.tenant)
+            request.state.admitted = True
+        # A long list must not fill the scheduler's queue and shed itself.
+        lanes = PROMPTS_AT_ONCE
+        if scheduler is not None:
+            lanes = max(1, min(lanes, scheduler.max_concurrency))
+        lane = asyncio.Semaphore(lanes)
+
+        async def answer(chat_body: dict) -> Response:
+            async with lane:
+                return await handled(as_chat_request(request, chat_body))
+
+        responses = await asyncio.gather(*[answer(b) for b in [to_chat(body, p) for p in prompts]])
+        failed = next((r for r in responses if r.status_code >= 400), None)
+        if failed is not None:
+            return failed
+        replies = [reply_from_chat(json.loads(r.body)) for r in responses]
+        out = replies[0] if len(replies) == 1 else join_replies(replies, answer_count(body))
+        return JSONResponse(out, headers=joined_headers(responses))
+
+    def joined_headers(responses: list[Response]) -> dict[str, str]:
+        """Headers for a reply made of several: ``partial`` if they were not
+        all served the same way, the age of the oldest, token counts summed."""
+        headers = passthrough_headers(responses[0])
+        if len(responses) == 1:
+            return headers
+        if len({r.headers["X-PosteriorCache"] for r in responses}) > 1:
+            headers["x-posteriorcache"] = "partial"
+        for name, combine in (("age", max), (BILLED_HEADER, sum), (SAVED_HEADER, sum)):
+            values = [int(r.headers[name]) for r in responses if name in r.headers]
+            if values:
+                headers[name.lower()] = str(combine(values))
+        return headers
 
     async def message_events(body_iterator, model: str, thinking: str) -> AsyncIterator[bytes]:
         stream = MessageStream(model, thinking)

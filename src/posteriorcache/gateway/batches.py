@@ -31,7 +31,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-BATCH_ENDPOINTS = ("/v1/chat/completions",)
+BATCH_ENDPOINTS = ("/v1/chat/completions", "/v1/completions")
 COMPLETION_WINDOWS = ("24h",)
 MAX_LINES = 50_000
 TERMINAL = ("completed", "failed", "cancelled", "expired")

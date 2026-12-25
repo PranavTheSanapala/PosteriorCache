@@ -259,7 +259,7 @@ def test_route_shares_cache_with_chat_but_not_ids():
     assert first.json()["id"] != second.json()["id"]
     assert first.json()["usage"]["input_tokens_details"]["cached_tokens"] > 0
     stats = client.get("/stats").json()
-    assert stats["gateway"]["requests_by_api"] == {"openai": 1, "anthropic": 0, "responses": 2}
+    assert stats["gateway"]["requests_by_api"] == {"openai": 1, "anthropic": 0, "responses": 2, "completions": 0}
     assert stats["responses"]["stored"] == 2
 
 
