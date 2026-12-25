@@ -854,6 +854,13 @@ def test_gateway_times_the_large_model_and_reports_it(stream):
         assert "posteriorcache_cascade_large_timed_total 1" in client.get("/metrics").text
 
 
+def test_refresh_large_flag():
+    flags = ["--cascade-small", "mock"]
+    for extra, seconds in (([], 3600.0), (["--cascade-refresh-large", "60"], 60.0)):
+        with TestClient(build_app(build_parser().parse_args(flags + extra))) as client:
+            assert client.get("/stats").json()["cascade"]["refresh_large_s"] == seconds
+
+
 def test_time_large_flag():
     flags = ["--cascade-small", "mock", "--cascade-time-large", "0.5"]
     with TestClient(build_app(build_parser().parse_args(flags))) as client:
