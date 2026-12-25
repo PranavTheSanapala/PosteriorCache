@@ -68,6 +68,12 @@ in the same category. One that needs longer is paused like a silent one. The
 requests that test it from then on ask both models at once, so they do not wait
 for it, and it is used again once it replies within the limit.
 
+That limit takes some of the large model's times, which nobody would see in a
+category where the small one answers everything. There a small share of the
+requests (``time_large``) is also sent to the large model once the small one's
+answer was good, only to time it, until its usual time is known. The client does
+not wait for that call and never sees its reply.
+
 What the cascade learned (acceptance per category, usual waits) can be saved
 and loaded (:meth:`CascadeBackend.save`), so a restarted gateway does not pay
 for hopeless small calls again and is not helpless against a silent server until
@@ -218,7 +224,8 @@ class CascadeBackend:
 
     ``max_slowdown`` caps that patience at so many times the large model's own
     usual time (0 = no cap). That takes ``PATIENCE_SAMPLES`` replies by the large
-    model in the category, so there is no cap while the small one answers all.
+    model in the category. ``time_large`` is the largest share of small replies
+    that may be followed by a large call made only to get them (0 = never).
     """
 
     def __init__(
@@ -243,6 +250,7 @@ class CascadeBackend:
         patience: float = 2.0,
         min_patience_s: float = 0.25,
         max_slowdown: float = 3.0,
+        time_large: float = 0.02,
     ):
         if policy not in CASCADE_POLICIES:
             raise ValueError(f"policy must be one of {CASCADE_POLICIES}, not {policy!r}")
@@ -259,7 +267,12 @@ class CascadeBackend:
         if max_slowdown != 0 and not max_slowdown >= 1:
             raise ValueError("max_slowdown must be 0 (off) or >= 1")
         self.patience, self.min_patience_s = patience, min_patience_s
+        if not 0 <= time_large <= 1:
+            raise ValueError("time_large must be in [0, 1]")
         self.max_slowdown = max_slowdown
+        self.time_large = time_large
+        self._timing_credit = 0.0  # timing calls earned by small replies, at most one
+        self._timing_call: asyncio.Task | None = None  # the one still running
         # How long the small model keeps requests waiting, by (what for,
         # category), and by (what for, None) for categories still unknown.
         self._waits: dict[tuple[str, str | None], HedgePolicy] = {}
@@ -301,6 +314,7 @@ class CascadeBackend:
             "small_overtaken": 0,
             "small_late": 0,
             "large_early": 0,
+            "large_timed": 0,
             "stream_committed": 0,
             "stream_aborted": 0,
             "embed_small": 0,
@@ -458,6 +472,36 @@ class CascadeBackend:
         limit = self._slowest_allowed(wait_for, category)
         return limit is not None and patience >= limit > self.min_patience_s
 
+    def _maybe_time_large(
+        self, wait_for: str, category: str, time_it: Callable[[], Awaitable[Any]]
+    ) -> None:
+        """After a small reply was used: see if the large model should be timed
+        on the same request, and if so start that in the background. Only for a
+        category with enough small replies to have a patience of its own, so that
+        rare ones are not worth a call, and one call at a time."""
+        if not (self.time_large and self.max_slowdown and self.patience) or self.policy == "small":
+            return
+        self._timing_credit = min(1.0, self._timing_credit + self.time_large)
+        if self._timing_credit < 1.0 - 1e-9:  # 50 x 0.02 is a whole call, rounding aside
+            return
+        if self._timing_call is not None and not self._timing_call.done():
+            return
+        key = (wait_for, category)
+        small, large = self._waits.get(key), self._large_waits.get(key)
+        if small is None or small.delay() is None:
+            return
+        if large is not None and large.delay() is not None:
+            return
+        self._timing_credit = 0.0
+        self.counts["large_timed"] += 1
+        self._timing_call = asyncio.create_task(self._time_large(time_it))
+
+    async def _time_large(self, time_it: Callable[[], Awaitable[Any]]) -> None:
+        try:
+            await time_it()  # notes the time itself
+        except Exception as exc:  # nobody asked for this reply
+            log_failure("cascade: could not time the large model", exc)
+
     async def _first_answer(
         self,
         wait_for: str,
@@ -465,12 +509,14 @@ class CascadeBackend:
         small: Callable[[_Attempt], Awaitable[Any]],
         large: Callable[[], Awaitable[Any]],
         close_small: Callable[[], Awaitable[None]] | None = None,
+        time_large: Callable[[], Awaitable[Any]] | None = None,
     ) -> tuple[bool, Any]:
         """Get an answer, or the start of one, from the model that should give
         it: ``(True, small's)`` or ``(False, large's)``. ``small`` returns None
         when its reply is not good enough. The call not used is cancelled, except
         for a small one that is left to run on (:meth:`_overtaken`); that is
-        cleaned up with ``close_small``."""
+        cleaned up with ``close_small``. ``time_large`` makes a large call only to
+        time it (default: ``large``)."""
         if not self._wants_small(category):
             return False, await large()
         patience = self._patience_s(wait_for, category)
@@ -502,6 +548,7 @@ class CascadeBackend:
             except _SmallRefused:
                 refused, answer = True, None
             if answer is not None:
+                self._maybe_time_large(wait_for, category, time_large or large)
                 return True, answer
             answer = await (large_task if large_task is not None else large())
             if refused:  # by the small model only, so the request itself was fine
@@ -656,7 +703,13 @@ class CascadeBackend:
             return
         category = self._category(body)
         early = self.stream_commit_tokens > 0
-        large = self._timed_large(body, "commit" if early else "reply", category)
+        wait_for = "commit" if early else "reply"
+        large = self._timed_large(body, wait_for, category)
+
+        async def time_large() -> None:
+            async for _ in self._timed_large(body, wait_for, category, only_time=True):
+                pass
+
         if early:
             small: AsyncIterator[dict] | None = None
 
@@ -674,11 +727,12 @@ class CascadeBackend:
             close_small = None
         try:
             by_small, first = await self._first_answer(
-                "commit" if early else "reply",
+                wait_for,
                 category,
                 ask_small,
                 lambda: anext(large, None),
                 close_small,
+                time_large,
             )
             if by_small and not early:
                 for chunk in response_to_chunks(first):
@@ -695,13 +749,14 @@ class CascadeBackend:
                 await small.aclose()
 
     async def _timed_large(
-        self, body: ChatRequest, wait_for: str, category: str
+        self, body: ChatRequest, wait_for: str, category: str, only_time: bool = False
     ) -> AsyncIterator[dict]:
         """Relay the large model's stream, noting how long it takes to get as far
         as the small one has to before its reply is used: ``stream_commit_tokens``
         chunks for a commit, or the end of a reply that is checked as a whole. (A
         client that reads slowly makes it look slower, which only raises the
-        limit on the small one.)"""
+        limit on the small one.) With ``only_time`` the stream is dropped as soon as
+        it got that far."""
         started = asyncio.get_running_loop().time()
         checking = self.check_formats
         whole = wait_for == "reply" or (checking and wanted_format(body) is not None)
@@ -721,6 +776,8 @@ class CascadeBackend:
                     if not whole and seen >= self.stream_commit_tokens:
                         note()
                         noted = True
+                        if only_time:
+                            return
                 yield chunk
             if not noted:
                 note()
@@ -988,6 +1045,7 @@ class CascadeBackend:
             "patience": self.patience,
             "patience_s": self._patience_by_category(),
             "max_slowdown": self.max_slowdown,
+            "time_large": self.time_large,
             "stream_commit_tokens": self.stream_commit_tokens,
             "relative_cost": round(self.relative_cost(), 1),
             "acceptance": {c: round(p.mean, 4) for c, p in sorted(self.posteriors.items())},

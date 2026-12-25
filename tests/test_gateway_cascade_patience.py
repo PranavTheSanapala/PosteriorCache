@@ -570,3 +570,136 @@ def test_rejects_a_slowdown_below_one():
     for limit in (-1, 0.5, float("nan")):
         with pytest.raises(ValueError):
             cascade(Server("small", 1), Server("large", 1), max_slowdown=limit)
+
+
+# -- timing the large model when the small one answers everything --------------
+
+
+def lonely(commit: int | None = None, **kwargs):
+    """A small model whose answers are always good, so the large one gets nothing."""
+    small, large = Server("small", 1.0), Server("large", 2.0)
+    kwargs.setdefault("time_large", 0.1)
+    c = cascade(small, large, commit, pause_s=10.0, **kwargs)
+    c.clock = lambda: asyncio.get_running_loop().time()
+    return small, large, c
+
+
+KIND = {None: "reply", 0: "reply", 2: "commit"}
+
+
+@MODES
+def test_the_large_model_is_timed_until_its_usual_time_is_known(commit):
+    _, large, c = lonely(commit)
+
+    async def go():
+        answers = await every_second(c, commit, 190)
+        await asyncio.sleep(5)
+        assert large.calls < PATIENCE_SAMPLES
+        assert c._slowest_allowed(KIND[commit], "default") is None
+        answers += await every_second(c, commit, 400)
+        await asyncio.sleep(5)
+        return answers
+
+    # Nobody waits for these calls, or gets their answer.
+    assert set(virtual(go())) == {("small", 1.0)}
+    assert c._slowest_allowed(KIND[commit], "default") == 6.0
+    assert c.counts["large_timed"] == large.calls == PATIENCE_SAMPLES  # and then no more
+    assert large.cancelled == 0
+    assert c.counts["escalated"] == c.counts["large_early"] == 0
+    assert c.large_tokens > 0  # but they are paid for
+
+
+@MODES
+@pytest.mark.parametrize("time_large, used", [(0.1, {"large"}), (0, {"small"})])
+def test_a_gradual_slowdown_ends_at_the_limit(commit, time_large, used):
+    small, _, c = lonely(commit, time_large=time_large)
+
+    async def go():
+        await every_second(c, commit, 400)
+        while small.wait_s < 8.0:  # by 1% every 10 s: always within patience
+            small.wait_s *= 1.01
+            await every_second(c, commit, 10)
+        return await every_second(c, commit, 200)
+
+    answers = virtual(go())[100:]
+    assert {who for who, _ in answers} == used
+    assert max(s for _, s in answers) == (2.0 if time_large else round(small.wait_s, 6))
+
+
+def test_a_timing_call_takes_only_as_much_of_a_stream_as_it_needs():
+    class Long(Server):
+        sent = 0
+
+        async def stream(self, body):
+            for _ in range(100):
+                await asyncio.sleep(1)
+                self.sent += 1
+                yield {"id": "x", "choices": [{"index": 0, "delta": {"content": "x"}}]}
+
+    large = Long("large", 0.0)
+    c = cascade(Server("small", 1.0), large, commit=2, time_large=1)
+
+    async def go():
+        await warm(c, 2)
+        await asyncio.sleep(50)
+
+    virtual(go())
+    assert c.counts["large_timed"] == 1 and large.sent == 2
+    assert c._large_waits["commit", "default"].samples() == [2.0]
+
+
+def test_one_timing_call_at_a_time_and_a_failed_one_is_only_logged(caplog):
+    _, large, c = lonely(time_large=1)
+    large.wait_s, large.error = 30.0, httpx.ReadTimeout("silent")
+
+    async def go():
+        return await every_second(c, None, PATIENCE_SAMPLES + 70)
+
+    assert set(virtual(go())) == {("small", 1.0)}
+    assert large.calls == 3
+    assert not c._large_waits and c.small_healthy
+    assert "could not time the large model" in caplog.text
+
+
+def test_rare_categories_are_not_timed():
+    _, large, c = lonely(time_large=1)
+
+    async def go():
+        for i in range(200):
+            current_category.set(f"user-{i % 20}")
+            await ask(c)
+
+    virtual(go())
+    assert large.calls == 0
+
+
+@pytest.mark.parametrize("off", [{"max_slowdown": 0}, {"patience": 0}, {"policy": "small"}])
+def test_nothing_is_timed_without_a_limit_to_set(off):
+    _, large, c = lonely(time_large=1, **off)
+
+    async def go():
+        await warm(c, n=2 * PATIENCE_SAMPLES)
+
+    virtual(go())
+    assert large.calls == 0
+
+
+def test_outdated_large_times_correct_themselves():
+    """Both models got slower. The limit still goes by the large model's old
+    times, but then the large one answers, and shows its new ones."""
+    small, large, c = lonely()
+
+    async def go():
+        await every_second(c, None, 400)
+        small.wait_s, large.wait_s = 7.0, 8.0
+        await every_second(c, None, 200)
+        return await ask(c)
+
+    assert virtual(go()) == ("small", 7.0)
+    assert c.small_healthy
+
+
+def test_rejects_a_share_that_is_not_one():
+    for share in (-0.1, 1.1, float("nan")):
+        with pytest.raises(ValueError):
+            cascade(Server("small", 1), Server("large", 1), time_large=share)
