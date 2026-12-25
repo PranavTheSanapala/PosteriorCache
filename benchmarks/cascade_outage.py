@@ -16,6 +16,9 @@ once, as it did at first: a silent server with few replies on record, and one th
 slower for good. The latter is also run without and with a limit on how much
 longer than the large model the small one may take (``--cascade-max-slowdown``).
 
+Then one that slows down gradually while it answers everything, with and without
+timing the large model on a share of the requests (``--cascade-time-large``).
+
 The last table prices that patience while nothing is wrong: reply times then
 vary (lognormal), so some healthy replies are taken for silence.
 
@@ -46,6 +49,8 @@ OUTAGE_S = 600.0  # with few replies on record
 RECORDS = (20, 50, 500)  # replies on record
 SLOWER = (2.5, 4.0, 8.0)  # seconds per reply, for good
 LIMITS = (0, 1.5, 3)  # times the large model's usual time
+GRADUAL_S = 3600.0  # the small model goes from SMALL_S to SLOWER[-1] in this time
+SHARES = (0, 0.02)  # of small replies, to time the large model on
 NEVER = 10**9  # a threshold no outage reaches: escalate, but keep trying
 
 FAILURES = {  # what the caller sees: (seconds until it knows, error)
@@ -193,6 +198,42 @@ async def few_on_record(
     }
 
 
+async def gradual(share: float) -> dict:
+    """The small model slows down evenly over ``GRADUAL_S``, then stays slow for
+    another ``OUTAGE_S``."""
+    loop = asyncio.get_running_loop()
+    small, large = Model("small", SMALL_S), Model("large", LARGE_S)
+    cascade = CascadeBackend(small, large, policy="cascade", clock=loop.time, time_large=share)
+    rows: list[tuple[float, float]] = []  # sent, latency
+    dropped: list[float] = []  # when each request that the large model answered was sent
+    rng, tasks = random.Random(0), []
+
+    async def one() -> None:
+        sent = loop.time()
+        who = (await cascade.complete({"model": "auto", "messages": []}))["model"]
+        rows.append((sent, loop.time() - sent))
+        if who == "large":
+            dropped.append(sent)
+
+    def small_s(at: float) -> float:
+        return SMALL_S + (SLOWER[-1] - SMALL_S) * min(1.0, at / GRADUAL_S)
+
+    while loop.time() < GRADUAL_S + OUTAGE_S:
+        small.seconds = small_s(loop.time())
+        tasks.append(asyncio.create_task(one()))
+        await asyncio.sleep(rng.expovariate(RATE))
+    await asyncio.gather(*tasks)
+    end = sorted(s for sent, s in rows if sent >= GRADUAL_S)
+    return {
+        "timed": cascade.counts["large_timed"],
+        "requests": len(rows),
+        "dropped_at": small_s(min(dropped)) if dropped else None,
+        "p50": end[len(end) // 2],
+        "p99": end[int(0.99 * len(end))],
+        "max": max(s for _, s in rows),
+    }
+
+
 async def cancel_rest() -> None:
     rest = asyncio.all_tasks() - {asyncio.current_task()}
     for task in rest:
@@ -276,6 +317,24 @@ def main() -> None:
                 f"| {seconds} s | {limit or 'none'} | {r['share']:.0%} | {r['small_calls']} "
                 f"| {r['p50']:.1f} s | {r['p99']:.1f} s | {r['max']:.1f} s |"
             )
+    print("\n## Slower little by little\n")
+    print(
+        f"The small model answers everything, and over {GRADUAL_S / 60:.0f} minutes its replies "
+        f"go from {SMALL_S} s to {SLOWER[-1]:.0f} s. The limit is the default 3 times the large "
+        "model's usual time, which only timing calls can show here (`--cascade-time-large`, "
+        "default 0.02). Dropped at: how long a small reply took when the large model first "
+        f"answered instead. Latency is for the {OUTAGE_S / 60:.0f} minutes after that hour; "
+        "slowest is for all of the time.\n"
+    )
+    print("| share timed | timing calls | dropped at | p50 | p99 | slowest |")
+    print("|---|---|---|---|---|---|")
+    for share in SHARES:
+        r = run(share, scenario=gradual)
+        at = "never" if r["dropped_at"] is None else f"{r['dropped_at']:.1f} s"
+        print(
+            f"| {share or 'none (before)'} | {r['timed']} of {r['requests']} requests | {at} "
+            f"| {r['p50']:.1f} s | {r['p99']:.1f} s | {r['max']:.1f} s |"
+        )
     print()
     print("## What patience costs while nothing is wrong\n")
     print(

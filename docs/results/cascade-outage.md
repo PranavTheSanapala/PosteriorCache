@@ -86,6 +86,15 @@ The same with a limit on the small model's time, in multiples of the large model
 | 8.0 s | 1.5 | 0% | 66 | 2.0 s | 2.0 s | 3.0 s |
 | 8.0 s | 3 | 0% | 66 | 2.0 s | 2.0 s | 3.0 s |
 
+## Slower little by little
+
+The small model answers everything, and over 60 minutes its replies go from 0.5 s to 8 s. The limit is the default 3 times the large model's usual time, which only timing calls can show here (`--cascade-time-large`, default 0.02). Dropped at: how long a small reply took when the large model first answered instead. Latency is for the 10 minutes after that hour; slowest is for all of the time.
+
+| share timed | timing calls | dropped at | p50 | p99 | slowest |
+|---|---|---|---|---|---|
+| none (before) | 0 of 21038 requests | never | 8.0 s | 8.0 s | 8.0 s |
+| 0.02 | 20 of 21038 requests | 6.0 s | 2.0 s | 2.0 s | 6.0 s |
+
 ## What patience costs while nothing is wrong
 
 The same traffic without an outage. The small model's median reply takes 0.5 s and its spread is the sigma of a lognormal. Every early start is a large call that was not needed; it is cancelled if the small model still answers first.
@@ -106,7 +115,7 @@ The same traffic without an outage. The small model's median reply takes 0.5 s a
 | 1.0 | 1 | 5.4% | 1.0% | 0.52 s | 4.12 s |
 | 1.0 | 1.5 | 1.8% | 0.6% | 0.52 s | 4.46 s |
 | 1.0 | 2 | 0.9% | 0.5% | 0.52 s | 4.46 s |
-| 1.0 | 3 | 0.5% | 0.3% | 0.52 s | 4.46 s |
+| 1.0 | 3 | 0.5% | 0.4% | 0.52 s | 4.46 s |
 
 ## Findings
 
@@ -139,9 +148,20 @@ The same traffic without an outage. The small model's median reply takes 0.5 s a
   it is not.
 - Testing a model known to be too slow holds nobody up. One request per pause asks
   both models at once, and the small one is used again once it replies in time.
-- The limit needs 20 large-model replies in the same category. A small model that
-  slows down gradually and answers everything itself never lets the large one be
-  timed, so it is not limited.
+- The limit needs 20 large-model replies in the same category, and there are none
+  where the small model answers everything. **So up to 2% of those requests are also
+  sent to the large model, only to time it** (`--cascade-time-large`). It costs 20
+  calls per category, once: times are kept across restarts, and categories with
+  fewer than 20 small replies are not timed. The client never waits for these calls.
+- With that, a small model that slows down over an hour is dropped when it reaches the
+  limit of 6 s. Before, it kept every request, and the median went to 8 s.
+- **Being overtaken is not enough to find a slow model.** At 7 s it still beats the
+  large one, which is started at 6 s and needs 2 s more. Requests then waited 7 s and
+  paid for a large call that was thrown away each time. Replies over the limit are
+  still used, but three in a row now pause the small model.
+- The large model's times are not refreshed while the small one answers. If the large
+  one got slower too, the small one is paused too early, but then the large one
+  answers and is timed again. If it got faster, the limit stays too loose.
 - While nothing is wrong this is cheap: at the default patience of 2, under 1% of
   requests start a large call, even when reply times vary a lot (spread 1.0).
   It is meant for outages: it does not shorten the normal tail.
@@ -158,7 +178,7 @@ The same traffic without an outage. The small model's median reply takes 0.5 s a
 | no connection, timeout, 5xx, 429, unreadable reply | yes | yes | unchanged |
 | 401, 403, 404, 407, 408 (wrong key, model or path) | yes | yes | unchanged |
 | silent until the large model, started early, has answered | yes | yes | unchanged |
-| slower than `--cascade-max-slowdown` allows | yes | yes | unchanged |
+| slower than `--cascade-max-slowdown` allows | if it is first | yes | unchanged if the large model answers |
 | any other 4xx, such as a prompt too long for it | yes | no | a rejection, if the large model accepts the request |
 
 - An outage does not touch the posterior, so the small model gets its old share
@@ -174,4 +194,4 @@ The same traffic without an outage. The small model's median reply takes 0.5 s a
 - A call that is cut short is billed for its prompt (and, in a stream, for the
   tokens seen), since the server never reports its usage.
 
-Reproduce: `python benchmarks/cascade_outage.py` (about 10 s).
+Reproduce: `python benchmarks/cascade_outage.py` (about 15 s).

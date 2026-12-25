@@ -109,7 +109,12 @@ def run(policy: str, commit: int) -> dict:
     small = SimBackend(SMALL_COST, clock, quality=lambda p: QUALITY[cat_of[p]])
     large = SimBackend(LARGE_COST, clock)
     cascade = CascadeBackend(
-        small, large, policy=policy, cost_ratio=COST_RATIO, stream_commit_tokens=commit
+        small,
+        large,
+        policy=policy,
+        cost_ratio=COST_RATIO,
+        stream_commit_tokens=commit,
+        time_large=0,  # background work would count as this client's wait
     )
     ttft, e2e, good = [], [], 0
 

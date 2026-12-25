@@ -75,7 +75,10 @@ def run(policy: str, cost_ratio: float, noise: float) -> dict:
         ok = default_accept(reply)
         return (not ok) if rng.random() < noise else ok
 
-    cascade = CascadeBackend(ts, tl, policy=policy, cost_ratio=cost_ratio, accept=accept)
+    # No timing calls: their background work would count as this client's wait.
+    cascade = CascadeBackend(
+        ts, tl, policy=policy, cost_ratio=cost_ratio, accept=accept, time_large=0
+    )
     latencies, good = [], 0
 
     async def go():

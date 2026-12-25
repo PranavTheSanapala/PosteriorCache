@@ -73,6 +73,8 @@ def requests(seed: int = 0):
 
 
 def run(kind: type[CascadeBackend], ratio: float, **kwargs) -> tuple[CascadeBackend, float, float]:
+    # No timing calls: a fixed number of them is a cost of short runs only.
+    kwargs = {"time_large": 0, **kwargs}
     cascade = kind(Model(small=True), Model(small=False), cost_ratio=ratio, **kwargs)
     valid, wanted = 0, 0
 

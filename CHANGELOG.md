@@ -80,6 +80,9 @@ minor versions.
 - The small model may take at most `--cascade-max-slowdown` times (default 3) as long
   as the large one usually takes in the category. One that keeps needing longer is
   paused, so more requests go to the large model; 0 turns the limit off.
+- Where the small model answers everything, up to `--cascade-time-large` (default 0.02)
+  of its requests are also sent to the large model, only to learn the time that limit
+  is based on. It stops after 20 calls per category; 0 turns it off.
 - The cascade keeps what it learned (acceptance per category, usual waits)
   across restarts, in `<--cache-snapshot path>.cascade`. It starts afresh for
   another small model. New flag: `--cascade-restore-weight`, to discount old
@@ -92,7 +95,9 @@ minor versions.
   `posteriorcache_cascade_format_rejected_total`,
   `posteriorcache_cascade_small_errors_total`,
   `posteriorcache_cascade_large_early_total`,
+  `posteriorcache_cascade_large_timed_total`,
   `posteriorcache_cascade_small_late_total`,
+  `posteriorcache_cascade_small_too_slow_total`,
   `posteriorcache_cascade_small_paused_total`,
   `posteriorcache_cascade_small_healthy` and
   `posteriorcache_snapshot_restored_cascade`.
