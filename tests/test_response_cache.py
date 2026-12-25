@@ -46,6 +46,9 @@ def test_only_deterministic_requests_are_cacheable():
     assert is_cacheable({**body(), "stream": True})
     assert request_key({**body(), "stream": True}) == request_key(body())
     assert not is_cacheable({**body(), "n": 2})
+    for one in (1, None):  # both spell the default
+        assert is_cacheable({**body(), "n": one})
+        assert request_key({**body(), "n": one}) == request_key(body())
 
 
 def test_hit_miss_ttl_and_lru():

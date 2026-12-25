@@ -75,7 +75,7 @@ from .anthropic import (
     messages_to_chat,
     thinking_display,
 )
-from .backends import Backend, ChatResponse, list_models, prompt_tokens
+from .backends import Backend, ChatResponse, answer_count, list_models, prompt_tokens
 from .batches import BatchError, BatchStore
 from .cache_control import CacheDirectives, parse_cache_control
 from .cascade import CascadeBackend, current_category
@@ -1179,19 +1179,22 @@ def create_app(
         n_prompt = prompt_tokens(body)
         bound = body.get("max_completion_tokens", body.get("max_tokens"))
         bound = int(bound) if isinstance(bound, (int, float)) else None
+        answers = answer_count(body)  # the bound is per answer
         out = {
             "object": "chat.completion.quote",
             "model": body.get("model"),
             "cache": preview,
             "prompt_tokens": n_prompt,
             "max_completion_tokens": bound,
+            "n": answers,
             "cost": None,
         }
         if age is not None:
             out["age"] = int(age)
         if ledger is not None:
             out["cost"] = ledger.quote(
-                owner_of(request), body.get("model"), n_prompt, bound,
+                owner_of(request), body.get("model"), n_prompt,
+                None if bound is None else bound * answers,
                 cached=preview in ("hit", "coalesced"),
             )
         headers = {"X-PosteriorCache-Preview": preview}

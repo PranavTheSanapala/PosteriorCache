@@ -58,6 +58,7 @@ from .backends import (
     Backend,
     ChatRequest,
     ChatResponse,
+    answer_count,
     list_models,
     max_output_tokens,
     prefix_blocks,
@@ -378,7 +379,7 @@ class ReplicaRouter:
         self.latency[i].observe(seconds, _size(body), calls, tokens)
         self._last_obs[i] = self.clock()
         usage = resp.get("usage") if isinstance(resp, dict) else None
-        tokens = (usage or {}).get("completion_tokens") or _size(body)
+        tokens = (usage or {}).get("completion_tokens") or _size(body) * answer_count(body)
         self.cost += self.prices[i] * tokens
 
     def _load_before(self, i: int, body: ChatRequest) -> tuple[int, int, float]:

@@ -318,6 +318,19 @@ def test_quote_prices_chat_requests_and_previews_the_cache():
     assert 'posteriorcache_quotes_total{preview="hit"} 1' in client.get("/metrics").text
 
 
+def test_quote_prices_every_answer_it_asks_for():
+    client = make(SpendLedger(prices={"m": (1000.0, 2000.0)}, default_cap=1.0))
+    req = {**body("several", max_tokens=300), "n": 3}
+    quote = client.post("/v1/chat/completions/quote", json=req, headers=auth("sk-a")).json()
+    assert quote["n"] == 3 and quote["max_completion_tokens"] == 300
+    n_prompt = prompt_tokens(req)
+    assert abs(quote["cost"]["billed_dollars"]["max"] - (n_prompt * 1e-3 + 1.8)) < 1e-9
+    assert quote["cost"]["may_exceed_cap"] is True  # one answer would fit
+    client.post("/v1/chat/completions", json=req, headers=auth("sk-a"))
+    usage = client.get("/v1/usage", headers=auth("sk-a")).json()
+    assert abs(usage["data"][0]["billed_dollars"] - quote["cost"]["billed_dollars"]["max"]) < 1e-6
+
+
 def test_quote_reports_spend_cap_refusal_and_auth():
     ledger = SpendLedger(default_price=(1000.0, 1000.0), default_cap=0.001)
     client = make(ledger)

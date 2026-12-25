@@ -147,7 +147,7 @@ curl -s localhost:8000/v1/chat/completions/quote -H "Authorization: Bearer sk-a"
 
 ```json
 {"object": "chat.completion.quote", "model": "gpt-4o", "cache": "miss",
- "prompt_tokens": 12, "max_completion_tokens": 256,
+ "prompt_tokens": 12, "max_completion_tokens": 256, "n": 1,
  "cost": {"billed_dollars": {"min": 0.00003, "max": 0.00259},
           "saved_dollars": {"min": 0.0, "max": 0.0},
           "refused": false, "may_exceed_cap": false,
@@ -160,6 +160,8 @@ curl -s localhost:8000/v1/chat/completions/quote -H "Authorization: Bearer sk-a"
   e.g. `temperature > 0`, or `Cache-Control: no-cache`). It is also sent as
   `X-PosteriorCache-Preview`. Semantic matches are not previewed: deciding one
   feeds the verifier, so a quote can only under-promise.
+- `max_completion_tokens` is per answer, as in the request. With `n` > 1 the
+  dollar range covers all `n` answers.
 - `cost` needs `--usage-ledger`. Input is priced exactly, output at the
   `max_completion_tokens`/`max_tokens` bound (`max` is `null` without one).
   Free answers bill `0` and show the list price as `saved_dollars`.

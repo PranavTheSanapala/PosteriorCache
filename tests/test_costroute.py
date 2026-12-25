@@ -131,6 +131,18 @@ def test_cost_slo_explores_unknown_replicas():
     assert router.choose(req(10))[0] == 2
 
 
+def test_cost_slo_bills_every_answer_when_the_reply_has_no_usage():
+    clock = Clock()
+
+    class Silent(TimedBackend):
+        async def complete(self, body):
+            return {k: v for k, v in (await super().complete(body)).items() if k != "usage"}
+
+    router = ReplicaRouter([Silent(clock, 0.001)], policy="cost_slo", prices=[2.0], clock=clock)
+    asyncio.run(router.complete({**req(10), "n": 3}))
+    assert router.cost == pytest.approx(60)
+
+
 def test_cost_slo_learns_online_and_bills():
     clock = Clock()
     backends = [TimedBackend(clock, 0.001), TimedBackend(clock, 0.02)]

@@ -32,7 +32,7 @@ SNAPSHOT_VERSION = 1
 def is_cacheable(body: ChatRequest) -> bool:
     """Deterministic requests can be cached. ``stream`` is not part of the
     key: a streamed request and a plain one share the same cache entry."""
-    if body.get("n", 1) != 1:
+    if body.get("n") not in (None, 1):
         return False
     return body.get("temperature", 1.0) == 0
 
@@ -44,6 +44,8 @@ def key_fields(body: ChatRequest) -> dict[str, Any]:
     out = {k: v for k, v in body.items() if k not in IGNORED_FIELDS and v is not None}
     if "max_completion_tokens" in out:
         out["max_tokens"] = out.pop("max_completion_tokens")
+    if out.get("n") == 1:
+        del out["n"]  # the default
     return out
 
 
