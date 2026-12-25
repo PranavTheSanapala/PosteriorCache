@@ -14,7 +14,12 @@ from fastapi.testclient import TestClient
 
 from posteriorcache.gateway.__main__ import build_app, build_parser
 from posteriorcache.gateway.app import create_app
-from posteriorcache.gateway.cascade import PATIENCE_SAMPLES, CascadeBackend, current_category
+from posteriorcache.gateway.cascade import (
+    PATIENCE_SAMPLES,
+    CascadeBackend,
+    _LargeTimes,
+    current_category,
+)
 
 sys.path.insert(0, str(Path(__file__).parent.parent / "benchmarks"))
 from cost_routing import VirtualTimeLoop
@@ -71,6 +76,21 @@ def virtual(coro):
     finally:
         loop.run_until_complete(cancel_rest())
         loop.close()
+
+
+def loop_clock():
+    """The event loop's time; after the loop has ended, the last one read."""
+    last = 0.0
+
+    def now() -> float:
+        nonlocal last
+        try:
+            last = asyncio.get_running_loop().time()
+        except RuntimeError:
+            pass
+        return last
+
+    return now
 
 
 async def ask(c, commit: int | None = None) -> tuple[str, float]:
@@ -443,7 +463,7 @@ def slow(large_s: float = 2.0, commit: int | None = None, **kwargs):
         await warm(c, commit)
         c.policy = "cascade"
 
-    c.clock = lambda: asyncio.get_running_loop().time()
+    c.clock = loop_clock()
     return small, large, c, learn
 
 
@@ -613,7 +633,7 @@ def lonely(commit: int | None = None, **kwargs):
     small, large = Server("small", 1.0), Server("large", 2.0)
     kwargs.setdefault("time_large", 0.1)
     c = cascade(small, large, commit, pause_s=10.0, **kwargs)
-    c.clock = lambda: asyncio.get_running_loop().time()
+    c.clock = loop_clock()
     return small, large, c
 
 
@@ -622,7 +642,7 @@ KIND = {None: "reply", 0: "reply", 2: "commit"}
 
 @MODES
 def test_the_large_model_is_timed_until_its_usual_time_is_known(commit):
-    _, large, c = lonely(commit)
+    _, large, c = lonely(commit, refresh_large_s=0)
 
     async def go():
         answers = await every_second(c, commit, 190)
@@ -717,6 +737,80 @@ def test_nothing_is_timed_without_a_limit_to_set(off):
     assert large.calls == 0
 
 
+@MODES
+def test_the_limit_tightens_when_the_large_model_gets_faster(commit):
+    _, large, c = lonely(commit, time_large=0.5, refresh_large_s=1000)
+
+    async def go():
+        await every_second(c, commit, 100)
+        known = large.calls
+        assert known == PATIENCE_SAMPLES and usual(c, commit) == 2.0
+        large.wait_s = 0.5
+        # One call every 1000 s / 20, until all of the old times are replaced.
+        answers = await every_second(c, commit, 900)
+        assert c._slowest_allowed(KIND[commit], "default") == 6.0
+        answers += await every_second(c, commit, 200)
+        assert c._slowest_allowed(KIND[commit], "default") == 1.5
+        return answers, large.calls - known
+
+    answers, calls = virtual(go())
+    assert set(answers) == {("small", 1.0)}  # nobody waits for these calls either
+    assert 20 <= calls <= 22
+
+
+@pytest.mark.parametrize("refresh", [{"refresh_large_s": 0}, {"time_large": 0}])
+def test_the_limit_stays_without_refreshing(refresh):
+    _, large, c = lonely(**{"time_large": 0.5, "refresh_large_s": 1000, **refresh})
+
+    async def go():
+        for _ in range(PATIENCE_SAMPLES):
+            c._note_large("reply", "default", 2.0)
+        large.wait_s = 0.5
+        await every_second(c, None, 1500)
+
+    virtual(go())
+    assert large.calls == 0 and c._slowest_allowed("reply", "default") == 6.0
+
+
+def test_refreshing_takes_a_tenth_of_the_share():
+    _, large, c = lonely(time_large=0.1, refresh_large_s=20)  # one a second, if it could
+
+    async def go():
+        for _ in range(PATIENCE_SAMPLES):
+            c._note_large("reply", "default", 2.0)
+        await every_second(c, None, 1000)
+
+    virtual(go())
+    assert 9 <= large.calls <= 10
+
+
+def test_large_answers_that_were_needed_anyway_keep_the_times_fresh():
+    small, large, c = lonely(time_large=1, refresh_large_s=1000)
+
+    async def go():
+        await every_second(c, None, 100)
+        timed = c.counts["large_timed"]
+        for _ in range(30):
+            small.logprob = -9.0  # not confident, so the large model answers
+            await ask(c)
+            small.logprob = -0.05
+            await every_second(c, None, 40)
+        return timed
+
+    assert virtual(go()) == c.counts["large_timed"]
+
+
+def test_a_busy_minute_is_forgotten_but_never_all_of_the_times():
+    times = _LargeTimes(max_age_s=100)
+    for at in range(50):
+        times.observe(9.0, now=at)
+    assert times.usual(now=1000) == 9.0  # old, but nothing better is known
+    for at in range(PATIENCE_SAMPLES):
+        times.observe(1.0, now=1000 + at)
+    assert times.usual(now=1020) == 1.0
+    assert _LargeTimes(max_age_s=0).usual(now=0) is None
+
+
 def test_outdated_large_times_correct_themselves():
     """Both models got slower. The limit still goes by the large model's old
     times, but then the large one answers, and shows its new ones."""
@@ -736,6 +830,12 @@ def test_rejects_a_share_that_is_not_one():
     for share in (-0.1, 1.1, float("nan")):
         with pytest.raises(ValueError):
             cascade(Server("small", 1), Server("large", 1), time_large=share)
+
+
+def test_rejects_an_age_that_is_not_one():
+    for age in (-1, float("inf"), float("nan")):
+        with pytest.raises(ValueError):
+            cascade(Server("small", 1), Server("large", 1), refresh_large_s=age)
 
 
 @pytest.mark.parametrize("stream", [False, True])

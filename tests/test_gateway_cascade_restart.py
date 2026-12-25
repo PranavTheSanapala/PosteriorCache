@@ -289,7 +289,7 @@ def timed(**kwargs) -> CascadeBackend:
     for _ in range(100):
         c._note_wait("reply", "faq", 8.0)
         for wait_for, seconds in (("reply", 2.0), ("commit", 0.01)):
-            c._large_waits_of(wait_for, "faq").observe(seconds)
+            c._note_large(wait_for, "faq", seconds)
     return c
 
 
@@ -342,9 +342,52 @@ def test_max_slowdown_flag(tmp_path):
 def test_the_large_model_is_not_timed_again_after_a_restart(path):
     old = taught()
     for _ in range(PATIENCE_SAMPLES):
-        old._large_waits_of("reply", "faq").observe(2.0)
+        old._note_large("reply", "faq", 2.0)
     old.save(path)
     new = cascade(time_large=1)
     new.load(path)
     new._maybe_time_large("reply", "faq", None)  # would start a call if a time were missing
     assert new.counts["large_timed"] == 0
+
+
+def aging(at: float, refresh_large_s: float = 1000.0) -> CascadeBackend:
+    return cascade(clock=lambda: at, refresh_large_s=refresh_large_s)
+
+
+def test_the_large_models_times_keep_their_age(path):
+    old = aging(5000.0)
+    old.observe("faq", True)
+    for _ in range(100):
+        old._large_waits_of("reply", "faq").observe(9.0, now=3000.0)
+    for _ in range(PATIENCE_SAMPLES):
+        old._large_waits_of("reply", "faq").observe(2.0, now=4960.0)
+    old.save(path)
+    new = aging(7.0)  # another clock; the time in between is not counted
+    new.load(path)
+    times = new._large_waits["reply", "faq"]
+    assert times.usual(now=7.0) == 2.0
+    assert not times.due(now=16.0) and times.due(now=17.0)  # 50 s after the last one
+
+
+def test_a_file_without_ages_still_loads(path):
+    timed().save(path)
+    header, *rest = path.read_text().splitlines()
+    old = json.loads(header)
+    for row in old["large"]["waits"]:
+        del row["ages"]
+    path.write_text("\n".join([json.dumps(old), *rest]) + "\n")
+    new = cascade()
+    new.load(path)
+    assert new._slowest_allowed("reply", "faq") == 6.0
+
+
+def test_ages_that_do_not_match_the_times_change_nothing(path):
+    timed().save(path)
+    header, *rest = path.read_text().splitlines()
+    bad = json.loads(header)
+    bad["large"]["waits"][0]["ages"].pop()
+    path.write_text("\n".join([json.dumps(bad), *rest]) + "\n")
+    new = cascade()
+    with pytest.raises(ValueError):
+        new.load(path)
+    assert acceptance(new) == {} and not new._large_waits

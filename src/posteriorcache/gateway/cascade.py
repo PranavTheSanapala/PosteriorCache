@@ -73,7 +73,10 @@ That limit takes some of the large model's times, which nobody would see in a
 category where the small one answers everything. There a small share of the
 requests (``time_large``) is also sent to the large model once the small one's
 answer was good, only to time it, until its usual time is known. The client does
-not wait for that call and never sees its reply.
+not wait for that call and never sees its reply. A few more follow as those times
+get old (``refresh_large_s``), so that the limit tightens when the large model
+gets faster. (When it gets slower the small one is dropped too early, and then the
+large one's answers show it.)
 
 What the cascade learned (acceptance per category, usual waits) can be saved
 and loaded (:meth:`CascadeBackend.save`), so a restarted gateway does not pay
@@ -111,7 +114,7 @@ from .backends import (
 )
 from .errors import log_failure
 from .formats import cannot_be_json, format_problem, wanted_format
-from .hedging import HedgePolicy
+from .hedging import HedgePolicy, usual_time
 from .snapshot_file import Snapshot, write_snapshot
 
 log = logging.getLogger(__name__)
@@ -159,6 +162,14 @@ _SERVER_WIDE = (401, 403, 404, 407, 408, 429)
 
 # Small replies to see before judging one of them overdue.
 PATIENCE_SAMPLES = 20
+
+# What counts as usual among recent waits.
+USUAL_QUANTILE = 0.95
+
+# Keeping the large model's times fresh goes on for as long as the gateway runs, so
+# it may take only this part of ``time_large``: with a small model at a tenth of the
+# price, 0.2% of its requests cost 2% on top.
+REFRESH_PART = 0.1
 
 # How long an overtaken small call may run on, in multiples of the patience it
 # exceeded. A server slower than that is as good as silent.
@@ -228,6 +239,8 @@ class CascadeBackend:
     usual time (0 = no cap). That takes ``PATIENCE_SAMPLES`` replies by the large
     model in the category. ``time_large`` is the largest share of small replies
     that may be followed by a large call made only to get them (0 = never).
+    ``refresh_large_s`` is how old those times may get: older ones are replaced,
+    one at a time, on at most ``REFRESH_PART`` of that share (0 = keep them).
     """
 
     def __init__(
@@ -253,6 +266,7 @@ class CascadeBackend:
         min_patience_s: float = 0.25,
         max_slowdown: float = 3.0,
         time_large: float = 0.02,
+        refresh_large_s: float = 3600.0,
     ):
         if policy not in CASCADE_POLICIES:
             raise ValueError(f"policy must be one of {CASCADE_POLICIES}, not {policy!r}")
@@ -272,15 +286,19 @@ class CascadeBackend:
         if not 0 <= time_large <= 1:
             raise ValueError("time_large must be in [0, 1]")
         self.max_slowdown = max_slowdown
-        self.time_large = time_large
-        self._timing_credit = 0.0  # timing calls earned by small replies, at most one
+        if not 0 <= refresh_large_s < math.inf:
+            raise ValueError("refresh_large_s must be >= 0")
+        self.time_large, self.refresh_large_s = time_large, refresh_large_s
+        # Timing calls earned by small replies, at most one of each kind: to get to
+        # know the large model's usual time, and to keep it fresh.
+        self._timing_credit = self._refresh_credit = 0.0
         self._timing_call: asyncio.Task | None = None  # the one still running
         # How long the small model keeps requests waiting, by (what for,
         # category), and by (what for, None) for categories still unknown.
         self._waits: dict[tuple[str, str | None], HedgePolicy] = {}
         # How long the large model takes to get as far, by category only: other
         # categories' answers may be much shorter.
-        self._large_waits: dict[tuple[str, str], HedgePolicy] = {}
+        self._large_waits: dict[tuple[str, str], _LargeTimes] = {}
         # Waits of overtaken calls, not yet known to be stragglers or an outage.
         self._unsettled: deque[tuple[str, str, float]] = deque(maxlen=MAX_UNSETTLED_WAITS)
         self._late_call: asyncio.Task | None = None  # the overtaken call still running
@@ -404,8 +422,12 @@ class CascadeBackend:
     def _waits_of(self, wait_for: str, category: str | None) -> HedgePolicy:
         return self._waits.setdefault((wait_for, category), _new_waits())
 
-    def _large_waits_of(self, wait_for: str, category: str) -> HedgePolicy:
-        return self._large_waits.setdefault((wait_for, category), _new_waits())
+    def _large_waits_of(self, wait_for: str, category: str) -> _LargeTimes:
+        new = _LargeTimes(self.refresh_large_s)
+        return self._large_waits.setdefault((wait_for, category), new)
+
+    def _note_large(self, wait_for: str, category: str, seconds: float) -> None:
+        self._large_waits_of(wait_for, category).observe(seconds, self.clock())
 
     def _note_wait(self, wait_for: str, category: str, seconds: float) -> None:
         self._waits_of(wait_for, category).observe(seconds)
@@ -475,7 +497,7 @@ class CascadeBackend:
         """Seconds the small model may take however slow it usually is, or None
         without a limit or while the large model's usual time is unknown."""
         waits = self._large_waits.get((wait_for, category))
-        usual = waits.delay() if waits is not None and self.max_slowdown else None
+        usual = waits.usual(self.clock()) if waits is not None and self.max_slowdown else None
         return None if usual is None else self.max_slowdown * usual
 
     def _over_the_limit(self, attempt: _Attempt) -> bool:
@@ -498,21 +520,29 @@ class CascadeBackend:
         """After a small reply was used: see if the large model should be timed
         on the same request, and if so start that in the background. Only for a
         category with enough small replies to have a patience of its own, so that
-        rare ones are not worth a call, and one call at a time."""
+        rare ones are not worth a call, and one call at a time. Once its usual time
+        is known, only often enough to keep that from getting old."""
         if not (self.time_large and self.max_slowdown and self.patience) or self.policy == "small":
             return
         self._timing_credit = min(1.0, self._timing_credit + self.time_large)
-        if self._timing_credit < 1.0 - 1e-9:  # 50 x 0.02 is a whole call, rounding aside
+        self._refresh_credit = min(1.0, self._refresh_credit + self.time_large * REFRESH_PART)
+        key = (wait_for, category)
+        times = self._large_waits.get(key)
+        known = times is not None and times.known
+        if known and not times.due(self.clock()):
+            return
+        credit = self._refresh_credit if known else self._timing_credit
+        if credit < 1.0 - 1e-9:  # 50 x 0.02 is a whole call, rounding aside
             return
         if self._timing_call is not None and not self._timing_call.done():
             return
-        key = (wait_for, category)
-        small, large = self._waits.get(key), self._large_waits.get(key)
+        small = self._waits.get(key)
         if small is None or small.delay() is None:
             return
-        if large is not None and large.delay() is not None:
-            return
-        self._timing_credit = 0.0
+        if known:
+            self._refresh_credit = 0.0
+        else:
+            self._timing_credit = 0.0
         self.counts["large_timed"] += 1
         self._timing_call = asyncio.create_task(self._time_large(time_it))
 
@@ -703,7 +733,7 @@ class CascadeBackend:
                 raise
             self.large_tokens += self._tokens(reply)
             took = asyncio.get_running_loop().time() - started
-            self._large_waits_of("reply", category).observe(took)
+            self._note_large("reply", category, took)
             return reply
 
         _, reply = await self._first_answer(
@@ -784,7 +814,7 @@ class CascadeBackend:
 
         def note() -> None:
             took = asyncio.get_running_loop().time() - started
-            self._large_waits_of(wait_for, category).observe(took)
+            self._note_large(wait_for, category, took)
 
         relay = self._relay(self.large, self._with_model(body, self.large_model))
         try:
@@ -954,13 +984,19 @@ class CascadeBackend:
         kept = ranked[:MAX_SAVED_CATEGORIES]
         saved = {None, *kept}
         waits = [(w, c, p.samples()) for (w, c), p in self._waits.items() if c in saved]
-        large = [(w, c, p.samples()) for (w, c), p in self._large_waits.items() if c in saved]
+        now = self.clock()
+        large = [(w, c, p.aged(now)) for (w, c), p in self._large_waits.items() if c in saved]
 
         def lines() -> Iterator[str]:
             # In the header, where versions that do not know it pass over it.
             rows = [
-                {"category": c, "wait_for": w, "seconds": [round(s, 4) for s in seconds]}
-                for w, c, seconds in large
+                {
+                    "category": c,
+                    "wait_for": w,
+                    "seconds": [round(s, 4) for _, s in times],
+                    "ages": [round(age, 1) for age, _ in times],
+                }
+                for w, c, times in large
             ]
             yield json.dumps({**header, "large": {"model": self._large_name(), "waits": rows}})
             for c in kept:
@@ -1000,7 +1036,7 @@ class CascadeBackend:
                 raise ValueError(f"not a cascade snapshot (version {header.get('version')!r})")
             large = header.get("large") or {"model": None, "waits": []}
             large_waits = [
-                (str(row["wait_for"]), str(row["category"]), [_amount(s) for s in row["seconds"]])
+                (str(row["wait_for"]), str(row["category"]), _aged_times(row))
                 for row in large["waits"]
             ]
             for line in f:
@@ -1035,8 +1071,8 @@ class CascadeBackend:
                 restored.add(category)
         for wait_for, category, seconds in waits:
             self._waits_of(wait_for, category).restore(seconds)
-        for wait_for, category, seconds in large_waits:
-            self._large_waits_of(wait_for, category).restore(seconds)
+        for wait_for, category, times in large_waits:
+            self._large_waits_of(wait_for, category).restore(times, self.clock())
         return len(restored)
 
     # -- reporting ------------------------------------------------------
@@ -1066,6 +1102,7 @@ class CascadeBackend:
             "patience_s": self._patience_by_category(),
             "max_slowdown": self.max_slowdown,
             "time_large": self.time_large,
+            "refresh_large_s": self.refresh_large_s,
             "stream_commit_tokens": self.stream_commit_tokens,
             "relative_cost": round(self.relative_cost(), 1),
             "acceptance": {c: round(p.mean, 4) for c, p in sorted(self.posteriors.items())},
@@ -1074,7 +1111,56 @@ class CascadeBackend:
 
 def _new_waits() -> HedgePolicy:
     """Recent waits for one kind of reply; their ``delay()`` is the usual one."""
-    return HedgePolicy(quantile=0.95, min_samples=PATIENCE_SAMPLES, normalize=False)
+    return HedgePolicy(quantile=USUAL_QUANTILE, min_samples=PATIENCE_SAMPLES, normalize=False)
+
+
+class _LargeTimes:
+    """How long the large model recently took for one kind of reply.
+
+    What is usual goes by the times of the last ``max_age_s`` seconds, or the
+    newest ``PATIENCE_SAMPLES`` if those are fewer (0 = by all of them)."""
+
+    def __init__(self, max_age_s: float, window: int = 512):
+        self.max_age_s = max_age_s
+        self._times: deque[tuple[float, float]] = deque(maxlen=window)  # (noted at, seconds)
+
+    def observe(self, seconds: float, now: float) -> None:
+        self._times.append((now, seconds))
+
+    def samples(self) -> list[float]:
+        """Seconds, oldest first."""
+        return [seconds for _, seconds in self._times]
+
+    def aged(self, now: float) -> list[tuple[float, float]]:
+        """(age, seconds) of each, oldest first."""
+        return [(max(0.0, now - at), seconds) for at, seconds in self._times]
+
+    def restore(self, aged: list[tuple[float, float]], now: float) -> None:
+        """Put back what :meth:`aged` returned earlier, as older than everything
+        observed since. The time in between, a restart, is not counted."""
+        old = ((now - age, seconds) for age, seconds in aged)
+        self._times = deque([*old, *self._times], maxlen=self._times.maxlen)
+
+    @property
+    def known(self) -> bool:
+        return len(self._times) >= PATIENCE_SAMPLES
+
+    def usual(self, now: float) -> float | None:
+        """The usual time in seconds, or None while too few were seen."""
+        if not self.known:
+            return None
+        times = list(self._times)
+        if self.max_age_s:
+            fresh = sum(now - at <= self.max_age_s for at, _ in times)
+            times = times[-max(fresh, PATIENCE_SAMPLES) :]
+        return usual_time((seconds for _, seconds in times), USUAL_QUANTILE)
+
+    def due(self, now: float) -> bool:
+        """Whether another one is needed to have enough that are not too old. They
+        are spread out, so that one bad minute does not set the limit for hours."""
+        if not self.max_age_s:
+            return False
+        return now - self._times[-1][0] >= self.max_age_s / PATIENCE_SAMPLES
 
 
 def _amount(value: Any) -> float:
@@ -1083,6 +1169,13 @@ def _amount(value: Any) -> float:
     if not (math.isfinite(number) and number >= 0):
         raise ValueError(f"not a count or a time: {value!r}")
     return number
+
+
+def _aged_times(row: dict[str, Any]) -> list[tuple[float, float]]:
+    """(age, seconds) pairs read from a file; older files have no ages."""
+    seconds = [_amount(s) for s in row["seconds"]]
+    ages = [_amount(a) for a in row.get("ages", [0.0] * len(seconds))]
+    return list(zip(ages, seconds, strict=True))
 
 
 def _strip_logprobs(chunk: dict[str, Any]) -> dict[str, Any]:
