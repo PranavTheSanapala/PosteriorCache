@@ -82,7 +82,10 @@ minor versions.
   paused, so more requests go to the large model; 0 turns the limit off.
 - Where the small model answers everything, up to `--cascade-time-large` (default 0.02)
   of its requests are also sent to the large model, only to learn the time that limit
-  is based on. It stops after 20 calls per category; 0 turns it off.
+  is based on; 0 turns it off. After 20 calls per category it only keeps that time
+  fresh, on at most a tenth of that share, so the limit follows a large model that
+  gets faster. `--cascade-refresh-large` sets how long a time counts (default 3600
+  seconds; 0 = for good).
 - The cascade keeps what it learned (acceptance per category, usual waits)
   across restarts, in `<--cache-snapshot path>.cascade`. It starts afresh for
   another small model. New flag: `--cascade-restore-weight`, to discount old

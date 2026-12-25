@@ -19,6 +19,9 @@ longer than the large model the small one may take (``--cascade-max-slowdown``).
 Then one that slows down gradually while it answers everything, with and without
 timing the large model on a share of the requests (``--cascade-time-large``).
 
+Then a large model that gets faster before the small one gets slower, with and
+without keeping its times fresh (``--cascade-refresh-large``).
+
 The last table prices that patience while nothing is wrong: reply times then
 vary (lognormal), so some healthy replies are taken for silence.
 
@@ -51,6 +54,9 @@ SLOWER = (2.5, 4.0, 8.0)  # seconds per reply, for good
 LIMITS = (0, 1.5, 3)  # times the large model's usual time
 GRADUAL_S = 3600.0  # the small model goes from SMALL_S to SLOWER[-1] in this time
 SHARES = (0, 0.02)  # of small replies, to time the large model on
+FASTER_S = 1.0  # the large model's reply time after an upgrade
+UPGRADE_AT, SLOW_AT = 1800.0, 5400.0  # large one faster, small one starts to slow down
+REFRESH = (0, 3600)  # seconds the large model's times count
 NEVER = 10**9  # a threshold no outage reaches: escalate, but keep trying
 
 FAILURES = {  # what the caller sees: (seconds until it knows, error)
@@ -234,6 +240,45 @@ async def gradual(share: float) -> dict:
     }
 
 
+async def upgraded(refresh_s: float) -> dict:
+    """The large model gets twice as fast; an hour later the small one starts to
+    slow down evenly, to 4 s after ``GRADUAL_S``."""
+    loop = asyncio.get_running_loop()
+    small, large = Model("small", SMALL_S), Model("large", LARGE_S)
+    cascade = CascadeBackend(
+        small, large, policy="cascade", clock=loop.time, refresh_large_s=refresh_s
+    )
+    rows: list[tuple[float, float]] = []  # sent, latency
+    rng, tasks = random.Random(0), []
+    tightened: float | None = None
+
+    async def one() -> None:
+        sent = loop.time()
+        await cascade.complete({"model": "auto", "messages": []})
+        rows.append((sent, loop.time() - sent))
+
+    slow_from = SLOW_AT + GRADUAL_S
+    while loop.time() < slow_from + OUTAGE_S:
+        now = loop.time()
+        large.seconds = LARGE_S if now < UPGRADE_AT else FASTER_S
+        slowed = min(1.0, max(0.0, now - SLOW_AT) / GRADUAL_S)
+        small.seconds = SMALL_S + (SLOWER[1] - SMALL_S) * slowed
+        if tightened is None and now >= UPGRADE_AT:
+            if cascade._slowest_allowed("reply", "default") <= cascade.max_slowdown * FASTER_S:
+                tightened = now - UPGRADE_AT
+        tasks.append(asyncio.create_task(one()))
+        await asyncio.sleep(rng.expovariate(RATE))
+    await asyncio.gather(*tasks)
+    end = sorted(s for sent, s in rows if sent >= slow_from)
+    return {
+        "timed": cascade.counts["large_timed"],
+        "requests": len(rows),
+        "tightened": tightened,
+        "p50": end[len(end) // 2],
+        "p99": end[int(0.99 * len(end))],
+    }
+
+
 async def cancel_rest() -> None:
     rest = asyncio.all_tasks() - {asyncio.current_task()}
     for task in rest:
@@ -334,6 +379,25 @@ def main() -> None:
         print(
             f"| {share or 'none (before)'} | {r['timed']} of {r['requests']} requests | {at} "
             f"| {r['p50']:.1f} s | {r['p99']:.1f} s | {r['max']:.1f} s |"
+        )
+    print("\n## A large model that gets faster\n")
+    print(
+        f"The large model's replies go from {LARGE_S:.0f} s to {FASTER_S:.0f} s after "
+        f"{UPGRADE_AT / 60:.0f} minutes, while the small one answers everything. "
+        f"{(SLOW_AT - UPGRADE_AT) / 60:.0f} minutes later the small one starts to slow down, from "
+        f"{SMALL_S} s to {SLOWER[1]:.0f} s in {GRADUAL_S / 60:.0f} minutes, which is over the new limit of 3 x {FASTER_S:.0f} s but not the old "
+        "one. Times count for: `--cascade-refresh-large`. Latency is for the "
+        f"{OUTAGE_S / 60:.0f} minutes after that.\n"
+    )
+    print("| times count for | timing calls | limit follows after | p50 | p99 |")
+    print("|---|---|---|---|---|")
+    for refresh_s in REFRESH:
+        r = run(refresh_s, scenario=upgraded)
+        after = "never" if r["tightened"] is None else f"{r['tightened'] / 60:.0f} min"
+        print(
+            f"| {f'{refresh_s} s' if refresh_s else 'ever (before)'} "
+            f"| {r['timed']} of {r['requests']} requests | {after} "
+            f"| {r['p50']:.1f} s | {r['p99']:.1f} s |"
         )
     print()
     print("## What patience costs while nothing is wrong\n")

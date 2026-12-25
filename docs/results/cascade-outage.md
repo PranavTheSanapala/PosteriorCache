@@ -93,7 +93,16 @@ The small model answers everything, and over 60 minutes its replies go from 0.5 
 | share timed | timing calls | dropped at | p50 | p99 | slowest |
 |---|---|---|---|---|---|
 | none (before) | 0 of 21038 requests | never | 8.0 s | 8.0 s | 8.0 s |
-| 0.02 | 20 of 21038 requests | 6.0 s | 2.0 s | 2.0 s | 6.0 s |
+| 0.02 | 33 of 21038 requests | 6.0 s | 2.0 s | 2.0 s | 6.0 s |
+
+## A large model that gets faster
+
+The large model's replies go from 2 s to 1 s after 30 minutes, while the small one answers everything. 60 minutes later the small one starts to slow down, from 0.5 s to 4 s in 60 minutes, which is over the new limit of 3 x 1 s but not the old one. Times count for: `--cascade-refresh-large`. Latency is for the 10 minutes after that.
+
+| times count for | timing calls | limit follows after | p50 | p99 |
+|---|---|---|---|---|
+| ever (before) | 20 of 48125 requests | never | 4.0 s | 4.0 s |
+| 3600 s | 62 of 48125 requests | 58 min | 1.0 s | 1.0 s |
 
 ## What patience costs while nothing is wrong
 
@@ -150,18 +159,27 @@ The same traffic without an outage. The small model's median reply takes 0.5 s a
   both models at once, and the small one is used again once it replies in time.
 - The limit needs 20 large-model replies in the same category, and there are none
   where the small model answers everything. **So up to 2% of those requests are also
-  sent to the large model, only to time it** (`--cascade-time-large`). It costs 20
-  calls per category, once: times are kept across restarts, and categories with
-  fewer than 20 small replies are not timed. The client never waits for these calls.
+  sent to the large model, only to time it** (`--cascade-time-large`). It takes 20
+  calls per category to know the usual time, and it is kept across restarts.
+  Categories with fewer than 20 small replies are not timed. The client never waits
+  for these calls.
 - With that, a small model that slows down over an hour is dropped when it reaches the
   limit of 6 s. Before, it kept every request, and the median went to 8 s.
 - **Being overtaken is not enough to find a slow model.** At 7 s it still beats the
   large one, which is started at 6 s and needs 2 s more. Requests then waited 7 s and
   paid for a large call that was thrown away each time. Replies over the limit are
   still used, but three in a row now pause the small model.
-- The large model's times are not refreshed while the small one answers. If the large
-  one got slower too, the small one is paused too early, but then the large one
-  answers and is timed again. If it got faster, the limit stays too loose.
+- **The large model's times have to stay fresh.** After it got twice as fast, the
+  limit stayed at 6 s, and a small model that slowed down to 4 s kept every request
+  although the large one needed 1 s. Now only the times of the last hour count, or
+  the newest 20 (`--cascade-refresh-large`), and the limit follows within the hour.
+- That goes on for as long as the gateway runs: about 20 calls per hour and category,
+  on at most 0.2% of the requests (a tenth of `--cascade-time-large`). With a small
+  model at a tenth of the price that adds at most about 2% to the cost of its replies.
+  With few requests it is the 0.2% that counts, and the limit follows more slowly: at
+  1,000 requests a day, replacing 20 times takes 10 days.
+- If the large model got slower, the small one is paused too early, but then the large
+  one answers and shows its new times.
 - While nothing is wrong this is cheap: at the default patience of 2, under 1% of
   requests start a large call, even when reply times vary a lot (spread 1.0).
   It is meant for outages: it does not shorten the normal tail.

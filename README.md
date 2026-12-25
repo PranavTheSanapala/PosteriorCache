@@ -213,6 +213,7 @@ for twice its usual reply time (`--cascade-patience`), the large model is starte
 beside it and the first good answer wins. A small model that got slower for good is
 dropped once it needs over 3 times as long as the large one usually does
 (`--cascade-max-slowdown`), also when it slows down little by little
+or the large one gets faster
 ([results](docs/results/cascade-outage.md)).
 
 **Anthropic clients too**: `POST /v1/messages` serves the Anthropic Messages API
