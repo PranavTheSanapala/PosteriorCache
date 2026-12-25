@@ -66,6 +66,16 @@ def max_output_tokens(body: ChatRequest, default: int = 32) -> int:
     return int(body.get("max_completion_tokens") or body.get("max_tokens") or default)
 
 
+MAX_ANSWERS = 128  # OpenAI's limit on ``n``
+
+
+def answer_count(body: ChatRequest) -> int:
+    """How many answers (``n``) a chat request asks for. A value that is not a
+    count is for the model server to refuse, and reads as one here."""
+    n = body.get("n")
+    return min(n, MAX_ANSWERS) if type(n) is int and n > 1 else 1
+
+
 BLOCK_CHARS = 64  # about 16 tokens, the usual paged-KV block size
 
 
@@ -157,9 +167,8 @@ class MockBackend:
 
     async def complete(self, body: ChatRequest) -> ChatResponse:
         prompt, n_prompt, n_out, n_prefill = self._account(body)
-        await self._sleep(
-            self.cost.prefill_time(n_prefill) + n_out * self.cost.decode_step_time(1, n_prompt)
-        )
+        step = self.cost.decode_step_time(answer_count(body), n_prompt)
+        await self._sleep(self.cost.prefill_time(n_prefill) + n_out * step)
         return self._response(body, prompt, n_prompt, n_out)
 
     async def stream(self, body: ChatRequest) -> AsyncIterator[dict[str, Any]]:
@@ -170,7 +179,8 @@ class MockBackend:
         prompt, n_prompt, n_out, n_prefill = self._account(body)
         await self._sleep(self.cost.prefill_time(n_prefill))
         chunks = list(response_to_chunks(self._response(body, prompt, n_prompt, n_out)))
-        step = n_out * self.cost.decode_step_time(1, n_prompt) / max(1, len(chunks) - 1)
+        decode = n_out * self.cost.decode_step_time(answer_count(body), n_prompt)
+        step = decode / max(1, len(chunks) - 1)
         for i, chunk in enumerate(chunks):
             if i:
                 await self._sleep(step)
@@ -206,10 +216,28 @@ class MockBackend:
 
     def _response(self, body: ChatRequest, prompt: str, n_prompt: int, n_out: int) -> ChatResponse:
         digest = hashlib.sha256(prompt.encode()).hexdigest()[:12]
-        text = f"mock reply {digest}"
+        n = answer_count(body)
+        choices = [self._choice(body, prompt, i, n_out) for i in range(n)]
+        return {
+            "id": f"chatcmpl-mock-{digest}",
+            "object": "chat.completion",
+            "created": int(time.time()),
+            "model": body.get("model", "mock"),
+            "choices": choices,
+            "usage": {
+                "prompt_tokens": n_prompt,
+                "completion_tokens": n * n_out,
+                "total_tokens": n_prompt + n * n_out,
+            },
+        }
+
+    def _choice(self, body: ChatRequest, prompt: str, index: int, n_out: int) -> dict[str, Any]:
+        """Answer number ``index``; each differs, and is good or bad on its own."""
+        seed = f"{prompt}\x00{index}" if index else prompt
+        digest = hashlib.sha256(seed.encode()).hexdigest()[:12]
         choice: dict[str, Any] = {
-            "index": 0,
-            "message": {"role": "assistant", "content": text},
+            "index": index,
+            "message": {"role": "assistant", "content": f"mock reply {digest}"},
             "finish_reason": "stop",
         }
         if body.get("logprobs"):
@@ -218,18 +246,7 @@ class MockBackend:
             choice["logprobs"] = {
                 "content": [{"token": f"t{i}", "logprob": lp} for i in range(min(n_out, 16))]
             }
-        return {
-            "id": f"chatcmpl-mock-{digest}",
-            "object": "chat.completion",
-            "created": int(time.time()),
-            "model": body.get("model", "mock"),
-            "choices": [choice],
-            "usage": {
-                "prompt_tokens": n_prompt,
-                "completion_tokens": n_out,
-                "total_tokens": n_prompt + n_out,
-            },
-        }
+        return choice
 
 
 class OpenAICompatibleBackend:
