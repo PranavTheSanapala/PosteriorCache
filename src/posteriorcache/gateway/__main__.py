@@ -223,6 +223,15 @@ def build_parser() -> argparse.ArgumentParser:
         "category); a small model that keeps needing longer is paused (0 = no such limit)",
     )
     p.add_argument(
+        "--cascade-time-large",
+        type=float,
+        default=0.02,
+        metavar="SHARE",
+        help="where the small model answers everything, send up to this share of the requests "
+        "to the large one as well, only to learn its usual time for --cascade-max-slowdown; "
+        "stops after 20 calls per category (0 = never)",
+    )
+    p.add_argument(
         "--cascade-restore-weight",
         type=float,
         default=1.0,
@@ -609,6 +618,7 @@ def build_app(args: argparse.Namespace):
             pause_s=args.eject_seconds,
             patience=args.cascade_patience,
             max_slowdown=args.cascade_max_slowdown,
+            time_large=args.cascade_time_large,
             seed=None,
         )
     cache = ResponseCache(

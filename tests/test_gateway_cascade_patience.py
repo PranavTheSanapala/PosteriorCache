@@ -703,3 +703,25 @@ def test_rejects_a_share_that_is_not_one():
     for share in (-0.1, 1.1, float("nan")):
         with pytest.raises(ValueError):
             cascade(Server("small", 1), Server("large", 1), time_large=share)
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_gateway_times_the_large_model_and_reports_it(stream):
+    small, large = Server("small", 0.0), Server("large", 0.0)
+    c = cascade(small, large, time_large=1, min_patience_s=60)
+    with TestClient(create_app(c)) as client:
+        for i in range(PATIENCE_SAMPLES):
+            body = {"model": "auto", "messages": [{"role": "user", "content": f"q{i}"}]}
+            reply = client.post("/v1/chat/completions", json={**body, "stream": stream})
+            assert "small" in reply.text
+        deadline = time.monotonic() + 10
+        while not c._large_waits and time.monotonic() < deadline:
+            client.get("/healthz")  # let the gateway's loop run
+        assert client.get("/stats").json()["cascade"]["large_timed"] == large.calls == 1
+        assert "posteriorcache_cascade_large_timed_total 1" in client.get("/metrics").text
+
+
+def test_time_large_flag():
+    flags = ["--cascade-small", "mock", "--cascade-time-large", "0.5"]
+    with TestClient(build_app(build_parser().parse_args(flags))) as client:
+        assert client.get("/stats").json()["cascade"]["time_large"] == 0.5

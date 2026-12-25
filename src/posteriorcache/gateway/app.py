@@ -1699,6 +1699,10 @@ def render_prometheus(
             "model was still silent.",
             "# TYPE posteriorcache_cascade_large_early_total counter",
             f'posteriorcache_cascade_large_early_total {cs["large_early"]}',
+            "# HELP posteriorcache_cascade_large_timed_total Large calls made only to learn how long "
+            "the large model takes.",
+            "# TYPE posteriorcache_cascade_large_timed_total counter",
+            f'posteriorcache_cascade_large_timed_total {cs["large_timed"]}',
             "# HELP posteriorcache_cascade_small_late_total Overtaken small calls left running that "
             "did answer: the small model is slow, not silent.",
             "# TYPE posteriorcache_cascade_small_late_total counter",

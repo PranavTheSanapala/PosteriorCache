@@ -337,3 +337,14 @@ def test_damaged_large_model_times_change_nothing(path):
 def test_max_slowdown_flag(tmp_path):
     with gateway(tmp_path / "c", "--cascade-max-slowdown", "1.5") as client:
         assert client.get("/stats").json()["cascade"]["max_slowdown"] == 1.5
+
+
+def test_the_large_model_is_not_timed_again_after_a_restart(path):
+    old = taught()
+    for _ in range(PATIENCE_SAMPLES):
+        old._large_waits_of("reply", "faq").observe(2.0)
+    old.save(path)
+    new = cascade(time_large=1)
+    new.load(path)
+    new._maybe_time_large("reply", "faq", None)  # would start a call if a time were missing
+    assert new.counts["large_timed"] == 0
