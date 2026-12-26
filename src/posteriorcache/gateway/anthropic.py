@@ -34,6 +34,7 @@ import binascii
 import json
 from typing import Any
 
+from .media import IMAGES_BELOW, tool_images
 from .reasoning import ReasoningReader, history_for_upstream, reasoning_controls, reasoning_of
 
 ANTHROPIC_VERSION = "2023-06-01"
@@ -74,7 +75,7 @@ class BadMessagesRequest(ValueError):
     """The body is not a valid Messages request (answered with 400)."""
 
 
-def _text_of(blocks: Any, where: str) -> str:
+def _text_of(blocks: Any, where: str, allowed: str = "text") -> str:
     if isinstance(blocks, str):
         return blocks
     if not isinstance(blocks, list):
@@ -82,7 +83,7 @@ def _text_of(blocks: Any, where: str) -> str:
     parts = []
     for block in blocks:
         if not isinstance(block, dict) or block.get("type") != "text":
-            raise BadMessagesRequest(f"{where} may only hold text blocks")
+            raise BadMessagesRequest(f"{where} may only hold {allowed} blocks")
         parts.append(block.get("text", ""))
     return "\n".join(parts)
 
@@ -98,17 +99,35 @@ def _image_part(block: dict) -> dict:
     return {"type": "image_url", "image_url": {"url": url}}
 
 
+def _tool_result(block: dict) -> tuple[str, list[dict]]:
+    """A tool_result's text, and the parts that show its images. The chat
+    API's tool messages hold only text, so the images go in the user message
+    after them, each group under a line naming the call it came from."""
+    content = block.get("content", "")
+    images: list[dict] = []
+    if isinstance(content, list):
+        images = [_image_part(b) for b in content if isinstance(b, dict) and b.get("type") == "image"]
+        content = [b for b in content if not (isinstance(b, dict) and b.get("type") == "image")]
+    text = _text_of(content, "tool_result content", "text and image")
+    return text, tool_images(block.get("tool_use_id"), images)
+
+
 def _user_messages(content: Any) -> list[dict]:
     """A user turn becomes tool messages (one per tool_result) followed by
-    the user's own text/images, in the order the chat API expects."""
+    the images the tools returned and the user's own text/images, in the
+    order the chat API expects."""
     if isinstance(content, str):
         return [{"role": "user", "content": content}]
     tools: list[dict] = []
+    shown: list[dict] = []
     parts: list[dict] = []
     for block in content:
         kind = block.get("type")
         if kind == "tool_result":
-            text = _text_of(block.get("content", ""), "tool_result content")
+            text, images = _tool_result(block)
+            if images and not text:
+                text = IMAGES_BELOW
+            shown += images
             if block.get("is_error"):
                 text = f"[tool error] {text}"
             tools.append({"role": "tool", "tool_call_id": block.get("tool_use_id"), "content": text})
@@ -119,6 +138,7 @@ def _user_messages(content: Any) -> list[dict]:
         else:
             raise BadMessagesRequest(f"unsupported user content block {kind!r}")
     out = list(tools)
+    parts = shown + parts
     if parts:
         plain = all(p["type"] == "text" for p in parts)
         content_out: Any = "\n".join(p["text"] for p in parts) if plain else parts

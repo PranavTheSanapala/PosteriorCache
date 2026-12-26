@@ -31,6 +31,7 @@ vice versa (covered by `tests/test_gateway_anthropic.py`).
 | assistant `tool_use` blocks | `tool_calls` |
 | `thinking` blocks | `reasoning_content` / `reasoning` ([below](#thinking)) |
 | user `tool_result` blocks | `tool` messages (before the user's text) |
+| images in a `tool_result` | the user message after the `tool` messages, labelled with the call id (chat tool messages hold only text) |
 | `tools[].input_schema`, `tool_choice` auto/any/none/tool | function tools, `auto`/`required`/`none`/named |
 | `tools[].strict` | `strict` on the function |
 | `output_config.format` | `response_format` ([below](#structured-outputs)) |

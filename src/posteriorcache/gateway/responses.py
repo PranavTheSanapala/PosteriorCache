@@ -29,6 +29,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from typing import Any
 
+from .media import IMAGES_BELOW, tool_images
 from .reasoning import ReasoningReader, history_for_upstream, reasoning_controls, reasoning_of
 from .snapshot_file import Snapshot, write_snapshot
 
@@ -103,6 +104,7 @@ def items_to_messages(items: Any) -> list[dict]:
         raise BadResponsesRequest("input must be a string or a list of items", "input")
     messages: list[dict] = []
     reasoning = ""  # of the assistant turn that comes next
+    shown: list[dict] = []  # images from tools, held until all their outputs are in
 
     def reasoned(message: dict) -> None:
         nonlocal reasoning
@@ -114,13 +116,23 @@ def items_to_messages(items: Any) -> list[dict]:
         if not isinstance(item, dict):
             raise BadResponsesRequest("input items must be objects", "input")
         kind = item.get("type") or "message"
+        after_images = bool(shown) and kind != "function_call_output"
+        if after_images:
+            messages.append({"role": "user", "content": shown})
+            shown = []
         if kind == "message":
             role = item.get("role")
             if role not in ("user", "assistant", "system", "developer"):
                 raise BadResponsesRequest(f"unsupported role {role!r}", "input")
             # open-weight chat templates know "system", few know "developer"
-            messages.append({"role": "system" if role == "developer" else role,
-                             "content": _content(item.get("content"))})
+            content = _content(item.get("content"))
+            if role == "user" and after_images:
+                # one user turn: many chat templates refuse two in a row
+                own = [{"type": "text", "text": content}] if isinstance(content, str) else content
+                messages[-1]["content"] += own
+            else:
+                messages.append({"role": "system" if role == "developer" else role,
+                                 "content": content})
             if role == "assistant":
                 reasoned(messages[-1])
             reasoning = ""  # a turn cut off while reasoning has no answer to join
@@ -138,13 +150,17 @@ def items_to_messages(items: Any) -> list[dict]:
             if not item.get("call_id"):
                 raise BadResponsesRequest("function_call_output needs call_id", "input")
             output = _content(item.get("output", ""))
-            if not isinstance(output, str):
-                raise BadResponsesRequest("function_call_output may only hold text", "input")
+            if not isinstance(output, str):  # tool messages hold only text
+                images = [p for p in output if p["type"] != "text"]
+                output = "\n".join(p["text"] for p in output if p["type"] == "text") or IMAGES_BELOW
+                shown += tool_images(item["call_id"], images)
             messages.append({"role": "tool", "tool_call_id": item["call_id"], "content": output})
         elif kind == "reasoning":
             reasoning += _reasoning_text(item)
         else:
             raise BadResponsesRequest(f"unsupported input item {kind!r}", "input")
+    if shown:
+        messages.append({"role": "user", "content": shown})
     return messages
 
 

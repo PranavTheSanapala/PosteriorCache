@@ -7,6 +7,9 @@ minor versions.
 
 ## Unreleased
 
+- Fixed: tools that return images (screenshots, charts) were refused with a 400
+  on `/v1/messages` and `/v1/responses`. The images now reach the model in the
+  user message after the tool results.
 - New: `posteriorcache-compare` measures a running model server with and without
   the gateway and writes a report. See
   [docs/gpu-benchmark.md](docs/gpu-benchmark.md).
