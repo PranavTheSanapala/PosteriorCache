@@ -7,6 +7,7 @@ import os
 
 from ..costmodel import CostModel
 from ..entrypoints import add_version_flag
+from . import pdf_text
 from .app import create_app
 from .backends import MockBackend, OpenAICompatibleBackend
 from .cascade import CASCADE_POLICIES, CascadeBackend
@@ -78,6 +79,19 @@ def build_parser() -> argparse.ArgumentParser:
         "`output_config.effort` on /v1/messages take effect: openai (reasoning_effort), vllm "
         "(also a thinking token budget) or deepseek; off sends neither, for servers that "
         "refuse fields they do not know (default)",
+    )
+    p.add_argument(
+        "--read-pdfs",
+        action="store_true",
+        help="send the text of PDFs to the upstream instead of the files, for model servers that "
+        "cannot read PDFs; pictures and scans in them are lost (needs pypdfium2)",
+    )
+    p.add_argument(
+        "--pdf-timeout",
+        type=positive_seconds,
+        default=20.0,
+        metavar="SECONDS",
+        help="with --read-pdfs, refuse a PDF that takes longer than this to read (default: 20)",
     )
     p.add_argument(
         "--route",
@@ -562,6 +576,8 @@ def _floats(value, n: int, flag: str) -> list[float] | None:
 
 
 def build_app(args: argparse.Namespace):
+    if args.read_pdfs and not pdf_text.available():
+        raise SystemExit("--read-pdfs needs pypdfium2. Install it with: pip install pypdfium2")
     if args.upstream == "mock":
         n = max(1, args.mock_replicas)
         scales = _floats(args.mock_replica_scales, n, "--mock-replica-scales") or [1.0] * n
@@ -717,6 +733,7 @@ def build_app(args: argparse.Namespace):
         honest_usage=not args.raw_usage,
         orphan_policy=args.orphan_policy,
         reasoning_control=args.reasoning_control,
+        pdfs=pdf_text.PdfReader(args.pdf_timeout) if args.read_pdfs else None,
         orphan_min_reuse=args.orphan_min_reuse,
         responses=ResponseStore(args.response_store_size, args.response_store_days * 86_400),
         ledger=ledger,

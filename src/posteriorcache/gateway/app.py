@@ -101,6 +101,7 @@ from .errors import (
 from .ledger import SpendCapExceeded, SpendLedger
 from .ledger_journal import LedgerJournal
 from .lint import lint_request
+from .pdf_text import PdfReader, UnreadablePdf, read_pdfs
 from .reasoning import DIALECTS
 from .response_cache import ResponseCache, is_cacheable, request_key
 from .responses import (
@@ -291,6 +292,7 @@ def create_app(
     orphan_min_reuse: float = 0.5,
     responses: ResponseStore | None = None,
     reasoning_control: str = "off",
+    pdfs: PdfReader | None = None,
 ) -> FastAPI:
     """Build the gateway. ``dollars_per_mtok`` prices backend tokens so the
     gateway can report the dollars its caches saved. ``scheduler`` bounds
@@ -352,7 +354,11 @@ def create_app(
 
     ``reasoning_control`` names the words the model servers understand for how
     much to reason (:data:`.reasoning.DIALECTS`), so ``/v1/messages`` clients'
-    ``thinking`` and effort reach them; ``"off"`` drops those settings."""
+    ``thinking`` and effort reach them; ``"off"`` drops those settings.
+
+    ``pdfs`` reads the PDFs in requests, on every chat API, and sends their
+    text upstream instead (:mod:`.pdf_text`), for model servers that cannot
+    read PDFs; without it they are sent on as they are."""
     if reasoning_control not in DIALECTS:
         raise ValueError(f"reasoning_control must be one of {', '.join(DIALECTS)}")
     if orphan_policy not in ("finish", "cancel", "posterior"):
@@ -417,6 +423,7 @@ def create_app(
     app.state.embeddings = embeddings
     responses = responses if responses is not None else ResponseStore()
     app.state.responses = responses
+    app.state.pdfs = pdfs
     if snapshot is not None and embeddings is not None and snapshot.embeddings is None:
         snapshot.attach_embeddings(embeddings.cache)
     if snapshot is not None and semantic is not None and snapshot.semantic is None:
@@ -436,6 +443,16 @@ def create_app(
             owner = owner_of(request)
             return f"{owner}:{key}", owner
         return key, ""
+
+    async def with_pdf_text(body: dict, request: Request) -> dict:
+        """``body`` as the backend will get it, or :class:`BadRequest` if a
+        PDF in it cannot be read."""
+        if pdfs is None:
+            return body
+        try:
+            return await read_pdfs(body, pdfs, owner_of(request) if cache_scope == "tenant" else "")
+        except UnreadablePdf as exc:
+            raise BadRequest(str(exc), "unreadable_pdf") from None
 
     def directives(request: Request) -> CacheDirectives:
         cc = parse_cache_control(request.headers)
@@ -901,6 +918,7 @@ def create_app(
         budget = budget_for(request)
         # On time.monotonic, the replica router's default clock (cost_slo routing).
         current_deadline.set(None if budget is None else time.monotonic() + budget)
+        body = await with_pdf_text(body, request)  # its time counts towards the deadline
         metrics.requests += 1
         lint_count = len(lint_request(body))
         metrics.lint_findings += lint_count
@@ -1220,6 +1238,10 @@ def create_app(
             except UnknownKey as exc:
                 status = 401
                 return JSONResponse(error_body(status, str(exc)), status_code=status)
+        try:
+            chat_body = await with_pdf_text(chat_body, inner)
+        except BadRequest as exc:
+            return JSONResponse(error_body(400, str(exc)), status_code=400)
         cc = parse_cache_control(request.headers)
         age = None
         if not (cc.lookup and is_cacheable(chat_body)):
@@ -1253,6 +1275,7 @@ def create_app(
             return bad_quote(f"invalid JSON: {exc}")
         if not isinstance(body, dict) or not isinstance(body.get("messages"), list):
             return bad_quote("body must be a chat request with messages")
+        body = await with_pdf_text(body, request)
         cc = parse_cache_control(request.headers)
         age = None
         if not (cc.lookup and is_cacheable(body)):
@@ -1373,6 +1396,7 @@ def create_app(
             ledger=ledger,
             journal=journal,
             drain=drain,
+            pdfs=pdfs,
         )
 
     if ledger is not None:
@@ -1449,6 +1473,8 @@ def create_app(
             out["embeddings"] = embeddings.stats()
         if semantic is not None:
             out["semantic"] = semantic.stats()
+        if pdfs is not None:
+            out["pdfs"] = pdfs.stats()
         if ledger is not None:
             out["ledger"] = {
                 t: {**ledger.totals(t), "budget": ledger.budget(t)}
@@ -1476,6 +1502,7 @@ def render_prometheus(
     ledger: SpendLedger | None = None,
     journal: LedgerJournal | None = None,
     drain: DrainState | None = None,
+    pdfs: PdfReader | None = None,
 ) -> str:
     """Metrics in the Prometheus text exposition format."""
     lines = [
@@ -1840,6 +1867,17 @@ def render_prometheus(
             "# HELP posteriorcache_http_in_flight API requests being answered, open streams included.",
             "# TYPE posteriorcache_http_in_flight gauge",
             f"posteriorcache_http_in_flight {drain.in_flight}",
+        ]
+    if pdfs is not None:
+        lines += [
+            "# HELP posteriorcache_pdfs_total PDFs in requests: read, reused from an earlier request, or unreadable.",
+            "# TYPE posteriorcache_pdfs_total counter",
+            f'posteriorcache_pdfs_total{{result="read"}} {pdfs.read}',
+            f'posteriorcache_pdfs_total{{result="reused"}} {pdfs.reused}',
+            f'posteriorcache_pdfs_total{{result="failed"}} {pdfs.failed}',
+            "# HELP posteriorcache_pdf_read_seconds_total Time spent reading PDFs.",
+            "# TYPE posteriorcache_pdf_read_seconds_total counter",
+            f"posteriorcache_pdf_read_seconds_total {pdfs.seconds:.6f}",
         ]
     lines += _histogram(
         "posteriorcache_ttft_seconds",
