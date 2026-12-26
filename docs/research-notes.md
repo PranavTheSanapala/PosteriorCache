@@ -281,3 +281,8 @@ Ideas brief from Kalyan, Dec 14, 2026; sources above checked the same day.
 - OpenAI ([realtime costs](https://developers.openai.com/docs/guides/realtime-costs)) counts 1 token per 100 ms a user speaks and 1 per 50 ms the model speaks. We assume the same for its chat audio models.
 - Qwen3-Omni ([arXiv:2509.17765](https://arxiv.org/abs/2509.17765)) hears at 12.5 tokens a second, one per 80 ms.
 - Our use: 12.5 a second in and 20 out, from the length in the file's header. OpenAI's API gives every spoken answer an `expires_at`, after which later turns cannot refer to it, so that date limits how long the answer may be cached.
+
+## What a video costs (2026-12-26)
+- Qwen3-VL ([video processor](https://github.com/huggingface/transformers/blob/main/src/transformers/models/qwen3_vl/video_processing_qwen3_vl.py)) samples 2 frames a second, 4 to 768 in all, and merges frames in pairs and pixels in 32x32 patches. Its authors ([repository](https://github.com/QwenLM/Qwen3-VL)) advise at most 24,576 patches over all frames, so 12,288 tokens.
+- vLLM ([media loader](https://github.com/vllm-project/vllm/blob/main/vllm/multimodal/media/video.py)) also takes a video as a comma-separated list of JPEG frames and reads the first 32 by default. It can keep media under a client's `uuid` ([multimodal inputs](https://github.com/vllm-project/vllm/blob/main/docs/features/multimodal_inputs.md)), and fails a request that names media it does not have.
+- Our use: the same count, from the length and size in the file's index. The `uuid` identifies media in cache-aware routing.

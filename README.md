@@ -237,6 +237,10 @@ on its own ([docs/completions-api.md](docs/completions-api.md)).
 answers are cached only while the client can still reply to them
 ([docs/audio.md](docs/audio.md)).
 
+**Video**: clips count by length and frame size in quotes and routing, and a
+conversation about a clip stays on the replica that has watched it
+([docs/video.md](docs/video.md)).
+
 **Honest usage**: replies served from cache report their prompt as
 `cached_tokens` plus billed vs saved tokens (and dollars), so client-side cost
 dashboards see the savings ([docs/usage-accounting.md](docs/usage-accounting.md)).

@@ -7,6 +7,10 @@ minor versions.
 
 ## Unreleased
 
+- Fixed: videos counted as no tokens in quotes, routing and estimated bills. They
+  now count by their length and frame size. See [docs/video.md](docs/video.md).
+- Fixed: with `--route cache_aware`, a turn that only names its media (vLLM's
+  `uuid`) could go to a replica that never got them, which refuses it.
 - New: `/v1/responses` takes `input_audio` parts. See [docs/audio.md](docs/audio.md).
 - Fixed: a cached spoken answer could be served after the model server had
   forgotten its id, so the client's next turn was refused. Spoken answers now
