@@ -233,6 +233,10 @@ upstream, with streaming events, function tools and stored conversations
 evaluation tools with the same cache and scheduler. Each prompt of a list is cached
 on its own ([docs/completions-api.md](docs/completions-api.md)).
 
+**Sound**: recordings count by the second in quotes and routing, and spoken
+answers are cached only while the client can still reply to them
+([docs/audio.md](docs/audio.md)).
+
 **Honest usage**: replies served from cache report their prompt as
 `cached_tokens` plus billed vs saved tokens (and dollars), so client-side cost
 dashboards see the savings ([docs/usage-accounting.md](docs/usage-accounting.md)).

@@ -7,6 +7,17 @@ minor versions.
 
 ## Unreleased
 
+- New: `/v1/responses` takes `input_audio` parts. See [docs/audio.md](docs/audio.md).
+- Fixed: a cached spoken answer could be served after the model server had
+  forgotten its id, so the client's next turn was refused. Spoken answers now
+  leave the cache halfway to their `expires_at`.
+- Fixed: recordings counted as no tokens in quotes, routing and estimated bills,
+  and neither did the sound and transcript of a spoken answer whose stream
+  reported no usage or was abandoned. They now count by the second.
+- Fixed: a streamed spoken answer was cut short in the cache if the model server
+  encoded each piece of sound on its own.
+- Fixed: the model cascade rejected every spoken answer of the small model, and
+  the semantic cache's judge took all spoken answers for the same one.
 - New: `--read-pdfs` sends a PDF's text to the model server instead of the file,
   on every chat API, for servers that cannot read PDFs. Each PDF is read once, in
   a process with a time and memory limit. Needs the new `pdf` extra. See

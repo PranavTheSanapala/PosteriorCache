@@ -276,3 +276,8 @@ Ideas brief from Kalyan, Dec 14, 2026; sources above checked the same day.
 - Text extraction is an attack surface in any library: pypdf's [CVE-2026-49461](https://access.redhat.com/security/cve/CVE-2026-49461) lets a self-referencing form eat all memory while its text is extracted.
 - One informal test ([7 Python extractors](https://dev.to/onlyoneaman/i-tested-7-python-pdf-extractors-so-you-dont-have-to-2025-edition-akm), a single one-page file) has pypdfium2 at about 0.003 s a page and pypdf at 0.024 s, with cleaner spacing from pypdfium2.
 - Our use: pypdfium2, in a new process per file with a time and memory limit. Starting it costs most of the 80 ms a short PDF takes, so the text is kept: a conversation sends the whole file again with every question.
+
+## What sound costs (2026-12-26)
+- OpenAI ([realtime costs](https://developers.openai.com/docs/guides/realtime-costs)) counts 1 token per 100 ms a user speaks and 1 per 50 ms the model speaks. We assume the same for its chat audio models.
+- Qwen3-Omni ([arXiv:2509.17765](https://arxiv.org/abs/2509.17765)) hears at 12.5 tokens a second, one per 80 ms.
+- Our use: 12.5 a second in and 20 out, from the length in the file's header. OpenAI's API gives every spoken answer an `expires_at`, after which later turns cannot refer to it, so that date limits how long the answer may be cached.
