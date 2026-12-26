@@ -57,8 +57,8 @@ def test_anthropic_failed_tool_keeps_its_image():
 
 
 def test_anthropic_tool_result_still_refuses_other_blocks():
-    with pytest.raises(BadMessagesRequest, match="text and image blocks"):
-        messages_user_turn(tool_result("t1", {"type": "document"}))
+    with pytest.raises(BadMessagesRequest, match="may only hold text, image, document"):
+        messages_user_turn(tool_result("t1", {"type": "tool_reference"}))
 
 
 def test_responses_tool_images_follow_all_tool_messages():

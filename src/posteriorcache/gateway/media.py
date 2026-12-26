@@ -23,15 +23,23 @@ LOW_DETAIL_SIDE = 512  # ``detail: low`` shrinks an image to fit this square
 UNKNOWN_SIZE = (1024, 1024)
 HEADER_BYTES = 256 * 1024  # JPEGs may hold a preview and a colour profile first
 
-IMAGES_BELOW = "[image, shown below]"  # the text of a tool result that has none
+# The text of a tool result that has none.
+IMAGES_BELOW = "[image, shown below]"
+FILES_BELOW = "[file, shown below]"
 
 
-def tool_images(call_id: Any, images: list[dict]) -> list[dict]:
-    """User message parts showing the images a tool call returned, or ``[]``.
-    With several calls in one turn, only the label says whose they are."""
-    if not images:
-        return []
-    return [{"type": "text", "text": f"[returned by tool call {call_id}]"}, *images]
+def split_tool_output(call_id: Any, parts: list[dict]) -> tuple[str, list[dict]]:
+    """What a tool returned, as the text of its tool message, which holds
+    nothing else in the chat API, and the user message parts that show its
+    images and files. With several calls in one turn, only the label on those
+    says whose they are."""
+    text = "\n".join(p["text"] for p in parts if p["type"] == "text")
+    media = [p for p in parts if p["type"] != "text"]
+    if not media:
+        return text, []
+    images = all(p["type"] == "image_url" for p in media)
+    label = {"type": "text", "text": f"[returned by tool call {call_id}]"}
+    return text or (IMAGES_BELOW if images else FILES_BELOW), [label, *media]
 
 
 def _jpeg_size(data: bytes) -> tuple[int, int] | None:
