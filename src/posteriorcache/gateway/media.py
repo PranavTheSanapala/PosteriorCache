@@ -40,6 +40,7 @@ PAGE_TOKENS = 2_250 + 1_568
 MAX_IMAGE_TOKENS = 4_784
 LOW_DETAIL_SIDE = 512  # ``detail: low`` shrinks an image to fit this square
 UNKNOWN_SIZE = (1024, 1024)
+NAMED_TOKENS = 1_024  # what a part with a ``uuid`` weighs in cache-aware routing
 HEADER_BYTES = 256 * 1024  # JPEGs may hold a preview and a colour profile first
 
 # The text of a tool result that has none.
@@ -194,9 +195,19 @@ def part_digest(part: Any) -> str:
 
 
 def stand_in(part: Any) -> str:
-    """Text to stand for an image, sound, video or file where prompts are compared by
-    their text: unique to its content, and as long as text of its token count,
-    so that a shared image weighs as much as the prefill it saves."""
-    digest = part_digest(part)
-    chars = max(len(digest), 4 * part_tokens(part))
+    """Text to stand for an image, sound, video or file where prompts are
+    compared by their text: unique to its content, and as long as text of its
+    token count, so that a shared image weighs as much as the prefill it saves.
+
+    vLLM lets a client name a part with a ``uuid`` and leave the media out from
+    then on. Only the server that got the media can answer that, so a named
+    part is told apart by its name alone, with or without its media, and always
+    has the same length."""
+    name = part.get("uuid") if isinstance(part, dict) else None
+    if isinstance(name, str) and name:
+        digest = part_digest({"type": part.get("type"), "uuid": name})
+        chars = 4 * NAMED_TOKENS
+    else:
+        digest = part_digest(part)
+        chars = max(len(digest), 4 * part_tokens(part))
     return (digest * (chars // len(digest) + 1))[:chars]

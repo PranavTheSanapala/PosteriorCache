@@ -113,9 +113,8 @@ from .backends import (
     ChatRequest,
     ChatResponse,
     answer_count,
-    approx_tokens,
     list_models,
-    prompt_text,
+    prompt_tokens,
 )
 from .errors import log_failure
 from .formats import cannot_be_json, format_problem, wanted_format
@@ -702,7 +701,7 @@ class CascadeBackend:
         try:
             reply = await self.small.complete(self._with_model(body, self.small_model, logprobs=True))
         except asyncio.CancelledError:
-            self.small_tokens += approx_tokens(prompt_text(body))  # all that is known of its cost
+            self.small_tokens += prompt_tokens(body)  # all that is known of its cost
             raise
         except Exception as exc:
             if self.policy == "small":
@@ -747,7 +746,7 @@ class CascadeBackend:
             try:
                 reply = await self.large.complete(self._with_model(body, self.large_model))
             except asyncio.CancelledError:
-                self.large_tokens += approx_tokens(prompt_text(body))  # as for the small one
+                self.large_tokens += prompt_tokens(body)  # as for the small one
                 raise
             self.large_tokens += self._tokens(reply)
             took = asyncio.get_running_loop().time() - started
@@ -871,7 +870,7 @@ class CascadeBackend:
                 yield chunk
         finally:
             tokens = int(usage.get("total_tokens") or 0) or (
-                approx_tokens(prompt_text(body)) + generated
+                prompt_tokens(body) + generated
             )
             if backend is self.large:
                 self.large_tokens += tokens
@@ -964,7 +963,7 @@ class CascadeBackend:
                 await aclose()
             # Also when the client or the large model cut this short.
             seen = (acc.usage or {}).get("total_tokens") or (
-                approx_tokens(prompt_text(body)) + sum(
+                prompt_tokens(body) + sum(
                     max(len(a.logprobs), len(a.parts)) for a in acc.answers.values()
                 )
             )

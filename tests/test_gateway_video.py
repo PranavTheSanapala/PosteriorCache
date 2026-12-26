@@ -9,7 +9,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from posteriorcache.gateway.app import create_app
-from posteriorcache.gateway.backends import MockBackend
+from posteriorcache.gateway.backends import MockBackend, prompt_text
 from posteriorcache.gateway.media import part_tokens
 from posteriorcache.gateway.router import ReplicaRouter
 from posteriorcache.gateway.video import MAX_VIDEO_TOKENS, video_info, video_tokens
@@ -160,3 +160,51 @@ def test_cache_aware_routing_keeps_a_video_on_one_replica():
 
     asyncio.run(go())
     assert [b.calls for b in backends] == [5, 5, 5]
+
+
+class RemembersMedia(MockBackend):
+    """Like vLLM: a part may leave its media out if this server has had it
+    under the same ``uuid``."""
+
+    def __init__(self):
+        super().__init__(time_scale=0)
+        self.seen = set()
+
+    async def complete(self, body):
+        for message in body["messages"]:
+            for part in message["content"] if isinstance(message["content"], list) else ():
+                if "uuid" in part:
+                    if part[part["type"]] is None:
+                        assert part["uuid"] in self.seen, "media not known here"
+                    self.seen.add(part["uuid"])
+        return await super().complete(body)
+
+
+@pytest.mark.parametrize("part", [
+    clip(mp4()),
+    {"type": "image_url", "image_url": {"url": "https://x/y.png"}},
+    {"type": "input_audio", "input_audio": {"data": b64(b"\0" * 96_000), "format": "pcm16"}},
+], ids=["video", "image", "sound"])
+def test_a_later_turn_that_only_names_its_media_reaches_the_server_that_has_it(part):
+    servers = [RemembersMedia() for _ in range(3)]
+    router = ReplicaRouter(servers, policy="cache_aware")
+
+    async def go():
+        for i in range(6):
+            body = ask("what is this?", {**part, "uuid": f"item-{i}"})
+            answer = (await router.complete(body))["choices"][0]["message"]
+            again = ask("what is this?", {"type": part["type"], part["type"]: None, "uuid": f"item-{i}"})
+            again["messages"] += [answer, {"role": "user", "content": "and why?"}]
+            await router.complete(again)
+
+    asyncio.run(go())
+    assert all(s.seen for s in servers)  # and they still share the work
+
+
+def test_named_media_are_told_apart():
+    def text(**part):
+        return prompt_text(ask("q", {**clip(mp4()), **part}))
+
+    assert text(uuid="a") == text(uuid="a", video_url=None) != text(uuid="b")
+    assert text(uuid=3) == text(uuid=3) != text(uuid=4)  # not a name: compared as a whole
+    assert text(uuid="a") != text(uuid="a", type="image_url")
