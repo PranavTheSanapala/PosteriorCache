@@ -71,11 +71,18 @@ def _scoped(parts: tuple[str, str] | None, namespace: str) -> tuple[str, str] | 
     return f"{namespace}\x00{parts[0]}", parts[1]
 
 
+# From the first document to the last. What lies between two of them is taken
+# along: better to miss a reworded question than to mix up documents.
+DOCUMENTS = re.compile(r"<(document|search_result)>.*</(document|search_result)>", re.DOTALL)
+
+
 def split_request(body: ChatRequest) -> tuple[str, str] | None:
     """Return (context key, last user message), or None if not applicable.
 
     Images and other media in the last message belong to the context: only
-    the wording of a question may differ, never the picture it is about."""
+    the wording of a question may differ, never the picture it is about. So do
+    documents in ``<document>`` tags, as the gateway writes them: next to a
+    long document, two different questions look nearly the same."""
     messages: Sequence[dict] = body.get("messages") or []
     if not messages or messages[-1].get("role") != "user":
         return None
@@ -91,8 +98,15 @@ def split_request(body: ChatRequest) -> tuple[str, str] | None:
         last = "\n".join(texts)
     if not isinstance(last, str):
         return None
+    documents = DOCUMENTS.search(last)
+    if documents:
+        last = (last[: documents.start()] + last[documents.end() :]).strip()
+        if not last:
+            return None
     context = {k: v for k, v in key_fields(body).items() if k != "messages"}
     context["history"] = list(messages[:-1])
+    if documents:
+        context["documents"] = documents.group()
     if layout is not None and any(p != {"type": "text"} for p in layout):
         context["layout"] = layout  # plain text in parts is the same as a string
     key = hashlib.sha256(
