@@ -28,9 +28,11 @@ vice versa (covered by `tests/test_gateway_anthropic.py`).
 | --- | --- |
 | `system` (string or text blocks) | leading `system` message |
 | text / image blocks (base64 or url) | text / `image_url` parts |
+| `document` and `search_result` blocks | tagged text, or a `file` part for a PDF ([below](#documents)) |
 | assistant `tool_use` blocks | `tool_calls` |
 | `thinking` blocks | `reasoning_content` / `reasoning` ([below](#thinking)) |
 | user `tool_result` blocks | `tool` messages (before the user's text) |
+| images and PDFs in a `tool_result` | the user message after the `tool` messages, labelled with the call id (chat tool messages hold only text) |
 | `tools[].input_schema`, `tool_choice` auto/any/none/tool | function tools, `auto`/`required`/`none`/named |
 | `tools[].strict` | `strict` on the function |
 | `output_config.format` | `response_format` ([below](#structured-outputs)) |
@@ -50,6 +52,65 @@ shedding reported as `overloaded_error`).
 
 `/stats` reports `gateway.requests_by_api` and `/metrics` exports
 `posteriorcache_api_requests_total{api="openai"|"anthropic"|"responses"}`.
+
+## Documents
+
+A `document` block of plain text, or of text and image blocks, goes into the
+prompt in the tags Anthropic recommends for long documents, so it works on any
+model server:
+
+```
+<document>
+<source>the block's title</source>
+<context>the block's context</context>
+<document_content>
+...
+</document_content>
+</document>
+```
+
+`search_result` blocks are written the same way. A base64 PDF is sent on as the
+chat API's `file` part. The gateway does not read it, so the model server must
+be able to (OpenAI's can); one that cannot answers with its own error, unless
+the gateway [sends the text instead](#pdfs-for-servers-that-cannot-read-them).
+Tools may return documents too.
+
+* PDFs given as a URL or a file id are refused with a 400: the chat API takes
+  neither a URL nor another service's id.
+* `citations` is ignored. The answer comes back without them.
+* The [semantic cache](results/verified-semantic-cache.md) compares only the
+  question. The documents must be the same to the letter.
+
+### PDFs for servers that cannot read them
+
+With `--read-pdfs` the gateway sends a PDF's text, in the tags above, in place of
+the file. It does so on every chat API, `/v1/chat/completions` and
+`/v1/responses` included, and needs `pip install pypdfium2` (the `pdf` extra;
+the Docker image has it).
+
+* Pages are marked `[page 1]`, `[page 2]`, so a question can name one.
+* **Only text is sent.** Pictures, charts and table layout are lost, and a page
+  without text is marked `[page 3: no text]`. Leave the flag off if the model
+  server reads PDFs itself.
+* A PDF with no text at all (a scan), a damaged or password-protected one, or
+  one that takes longer than `--pdf-timeout` (20 s) is a 400 that names the file,
+  with the code `unreadable_pdf` on the OpenAI APIs.
+* Each PDF is read once, in a process of its own with a time limit, a memory
+  limit (1 GB, on Linux) and none of the gateway's API keys, so a file
+  that crashes the reader ends only that process. Its text is kept in memory for the next question.
+  With `--cache-scope tenant` tenants do not share it.
+* `count_tokens`, quotes and all caches see the text. `/stats` (`pdfs`) and
+  `posteriorcache_pdfs_total` count what was read, reused and refused.
+
+Time added to a request, for generated PDFs with 50 lines of text a page, on the
+4-core development container:
+
+| pages | first time | again |
+| --- | --- | --- |
+| 1 | 79 ms | under 0.1 ms |
+| 10 | 84 ms | under 0.1 ms |
+| 100 | 208 ms | 0.3 ms |
+| 500 | 839 ms | 1.7 ms |
 
 ## Thinking
 
@@ -175,6 +236,11 @@ Tenant API keys apply as on `/v1/messages`. `/stats` reports
 * `redacted_thinking` blocks, and blocks from Anthropic's API whose text was
   omitted, cannot be read here and are dropped.
 * Token counts are estimates (about 4 characters per token), not the target
-  model's tokenizer; images are not counted.
+  model's tokenizer. An image counts one token per 28x28 pixels, at most 4,784,
+  read from the size in its header; one given as a URL is not fetched and counts
+  as 1024x1024 (1,369 tokens). Models that shrink or tile images differently
+  will bill differently. A PDF counts 3,818 tokens per page, for its text and a
+  picture of it; the real figure depends on how full the pages are. With
+  `--read-pdfs` its text is counted instead.
 * The Message Batches API is not translated (use the OpenAI-style
   `/v1/batches`).

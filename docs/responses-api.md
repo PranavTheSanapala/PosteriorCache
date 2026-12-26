@@ -26,6 +26,9 @@ the default temperature is 1.
 | `instructions` | leading `system` message |
 | `input` string or items, `developer` role | `messages`, `system` role |
 | `input_text` / `input_image` (URL or data URL) | text / `image_url` |
+| `input_file` with `file_data` | a `file` part for a PDF ([or its text](anthropic-api.md#pdfs-for-servers-that-cannot-read-them)), [tagged text](anthropic-api.md#documents) for any UTF-8 file |
+| `input_audio` | `input_audio`, see [audio.md](audio.md) |
+| images and PDFs in a `function_call_output` | the user message after the `tool` messages, labelled with the call id |
 | `function_call`, `function_call_output` items | `tool_calls`, `tool` messages |
 | `reasoning` items | `reasoning_content` / `reasoning` ([below](#reasoning)) |
 | function `tools`, `tool_choice` | same, nested under `function` |
@@ -108,6 +111,8 @@ the 30 days. Without `--cache-snapshot` the store is memory only.
 
 Refused with a 400 naming the field, not silently dropped: hosted tools (web
 search, file search, code interpreter, MCP), `background`, `conversation`,
-`prompt` templates, `input_file` and `item_reference`.
+`prompt` templates, `item_reference`, and `input_file` with a `file_url` or
+`file_id`, or with `file_data` that is neither a PDF nor UTF-8 text (Word
+files, spreadsheets).
 `/v1/responses/{id}/input_items` is not served, and `/v1/batches` takes chat
 completion lines only.

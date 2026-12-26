@@ -7,6 +7,42 @@ minor versions.
 
 ## Unreleased
 
+- New: `/v1/responses` takes `input_audio` parts. See [docs/audio.md](docs/audio.md).
+- Fixed: a cached spoken answer could be served after the model server had
+  forgotten its id, so the client's next turn was refused. Spoken answers now
+  leave the cache halfway to their `expires_at`.
+- Fixed: recordings counted as no tokens in quotes, routing and estimated bills,
+  and neither did the sound and transcript of a spoken answer whose stream
+  reported no usage or was abandoned. They now count by the second.
+- Fixed: a streamed spoken answer was cut short in the cache if the model server
+  encoded each piece of sound on its own.
+- Fixed: the model cascade rejected every spoken answer of the small model, and
+  the semantic cache's judge took all spoken answers for the same one.
+- New: `--read-pdfs` sends a PDF's text to the model server instead of the file,
+  on every chat API, for servers that cannot read PDFs. Each PDF is read once, in
+  a process with a time and memory limit. Needs the new `pdf` extra. See
+  [docs/anthropic-api.md](docs/anthropic-api.md#pdfs-for-servers-that-cannot-read-them).
+- New: documents. `/v1/messages` takes `document` and `search_result` blocks and
+  `/v1/responses` takes `input_file` with `file_data`, also from tools; all were
+  refused with a 400. Text goes into the prompt, PDFs are sent on for the model
+  server to read. See [docs/anthropic-api.md](docs/anthropic-api.md#documents).
+- Fixed: the semantic cache could answer a question about a long document with
+  the answer to another question about it, as the shared text made the two look
+  alike. Documents in `<document>` tags must now match exactly, and only the
+  question is compared.
+- Fixed: PDFs counted as no tokens in `count_tokens`, quotes, cache-aware routing
+  and the bill for an abandoned stream. They now count by their pages.
+- Fixed: tools that return images (screenshots, charts) were refused with a 400
+  on `/v1/messages` and `/v1/responses`. The images now reach the model in the
+  user message after the tool results.
+- New: the semantic cache also answers reworded questions about the same image,
+  and questions sent as text parts instead of a string. It used to skip both.
+- Fixed: images counted as no tokens at all in `count_tokens`, in quotes and in
+  the bill for a stream the client abandons. They are now estimated from their
+  size. A finished reply is still billed by the model server's own count.
+- Fixed: `--route cache_aware` did not see images, so conversations about
+  different images looked alike and one about a large image looked short. It now
+  sends follow-up questions to the replica that has already read the image.
 - New: `posteriorcache-compare` measures a running model server with and without
   the gateway and writes a report. See
   [docs/gpu-benchmark.md](docs/gpu-benchmark.md).

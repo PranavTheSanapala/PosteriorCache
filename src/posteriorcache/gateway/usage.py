@@ -42,17 +42,21 @@ def wants_usage(body: dict[str, Any]) -> bool:
     return isinstance(options, dict) and bool(options.get("include_usage"))
 
 
-def partial_usage(prompt_tokens: int, text: str, generated: int | None = None) -> dict[str, Any]:
+def partial_usage(
+    prompt_tokens: int, text: str, generated: int | None = None, spoken: int = 0
+) -> dict[str, Any]:
     """Usage block for a stream that ended without one: the client left before
     the final chunk, or the model server does not report usage.
 
     So the prompt is counted from the
     request and the completion from what was relayed: ``generated`` when the
-    stream reported per-token logprobs, else about four characters a token.
+    stream reported per-token logprobs, else about four characters a token,
+    plus the tokens of any sound (``spoken``).
     ``estimated`` marks the block so ledgers can tell it from a real one.
     """
     if generated is None:
         generated = max(1, len(text) // 4) if text else 0
+    generated += spoken
     return {
         "prompt_tokens": prompt_tokens,
         "completion_tokens": generated,

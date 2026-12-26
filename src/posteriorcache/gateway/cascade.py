@@ -107,6 +107,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from .audio import message_text
 from .backends import (
     Backend,
     ChatRequest,
@@ -158,7 +159,7 @@ def _choice_ok(choice: dict[str, Any], min_logprob: float) -> bool:
     calls_tools = bool(message.get("tool_calls"))
     if choice.get("finish_reason") not in (None, "stop", *(["tool_calls"] if calls_tools else [])):
         return False
-    if not calls_tools and not (message.get("content") or "").strip():
+    if not calls_tools and not message_text(message).strip():
         return False
     lp = _choice_logprob(choice)
     return lp is None or lp >= min_logprob

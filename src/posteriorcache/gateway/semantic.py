@@ -5,7 +5,7 @@ reset my password?" / "how can I reset my password"). An exact-match cache
 misses these. The semantic cache embeds the final user message and returns a
 cached response when cosine similarity to a previous message clears a
 threshold, but only among requests whose everything-else (model, system prompt,
-earlier turns, sampling settings) is identical.
+earlier turns, sampling settings, attached images) is identical.
 
 The default embedder is a dependency-free hashed character n-gram vector,
 which catches rewordings and typos but not true paraphrases; pass any
@@ -24,6 +24,7 @@ from collections.abc import Iterator, Sequence
 from typing import Protocol
 
 from .backends import ChatRequest, ChatResponse
+from .media import is_text, part_digest
 from .response_cache import key_fields
 from .snapshot_file import Snapshot, write_snapshot
 from .verified import VerifiedThreshold
@@ -70,16 +71,44 @@ def _scoped(parts: tuple[str, str] | None, namespace: str) -> tuple[str, str] | 
     return f"{namespace}\x00{parts[0]}", parts[1]
 
 
+# From the first document to the last. What lies between two of them is taken
+# along: better to miss a reworded question than to mix up documents.
+DOCUMENTS = re.compile(r"<(document|search_result)>.*</(document|search_result)>", re.DOTALL)
+
+
 def split_request(body: ChatRequest) -> tuple[str, str] | None:
-    """Return (context key, last user message), or None if not applicable."""
+    """Return (context key, last user message), or None if not applicable.
+
+    Images and other media in the last message belong to the context: only
+    the wording of a question may differ, never the picture it is about. So do
+    documents in ``<document>`` tags, as the gateway writes them: next to a
+    long document, two different questions look nearly the same."""
     messages: Sequence[dict] = body.get("messages") or []
     if not messages or messages[-1].get("role") != "user":
         return None
-    last = messages[-1].get("content")
+    last, layout = messages[-1].get("content"), None
+    if isinstance(last, list):
+        texts = [p.get("text") for p in last if is_text(p)]
+        if not texts or not all(isinstance(t, str) for t in texts):
+            return None
+        # where the text goes among the media, and options set on a text part
+        layout = [
+            {k: v for k, v in p.items() if k != "text"} if is_text(p) else part_digest(p) for p in last
+        ]
+        last = "\n".join(texts)
     if not isinstance(last, str):
         return None
+    documents = DOCUMENTS.search(last)
+    if documents:
+        last = (last[: documents.start()] + last[documents.end() :]).strip()
+        if not last:
+            return None
     context = {k: v for k, v in key_fields(body).items() if k != "messages"}
     context["history"] = list(messages[:-1])
+    if documents:
+        context["documents"] = documents.group()
+    if layout is not None and any(p != {"type": "text"} for p in layout):
+        context["layout"] = layout  # plain text in parts is the same as a string
     key = hashlib.sha256(
         json.dumps(context, sort_keys=True, separators=(",", ":")).encode()
     ).hexdigest()

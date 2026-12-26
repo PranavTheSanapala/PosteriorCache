@@ -135,6 +135,9 @@ For reasoning models, `--reasoning-control openai|vllm|deepseek` lets Anthropic
 SDK clients set how much the model reasons
 ([docs](docs/anthropic-api.md#how-much-the-model-reasons)).
 
+For model servers that cannot read PDFs, `--read-pdfs` sends their text instead
+([docs](docs/anthropic-api.md#pdfs-for-servers-that-cannot-read-them)).
+
 ### Streaming
 
 `stream: true` requests are served as server-sent events. Cache hits replay as
@@ -229,6 +232,10 @@ upstream, with streaming events, function tools and stored conversations
 **Raw prompts**: `POST /v1/completions` serves code autocomplete, base models and
 evaluation tools with the same cache and scheduler. Each prompt of a list is cached
 on its own ([docs/completions-api.md](docs/completions-api.md)).
+
+**Sound**: recordings count by the second in quotes and routing, and spoken
+answers are cached only while the client can still reply to them
+([docs/audio.md](docs/audio.md)).
 
 **Honest usage**: replies served from cache report their prompt as
 `cached_tokens` plus billed vs saved tokens (and dollars), so client-side cost
