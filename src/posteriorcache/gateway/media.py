@@ -1,4 +1,4 @@
-"""Images, sound and PDFs in chat requests: what they cost in tokens, and telling
+"""Images, sound, video and PDFs in chat requests: what they cost in tokens, and telling
 them apart.
 
 Token counts are estimates, like the text ones. Current vision models charge
@@ -12,7 +12,7 @@ A PDF is charged per page, for its text and for a picture of it. A page of
 text takes 1,500 to 3,000 tokens and its picture up to 1,568 on Claude; we
 count the middle and the maximum. One whose pages cannot be counted (sent by
 id, encrypted) counts as a single page. Sound is charged by the second, see
-audio.py.
+audio.py, and video by the frames a model looks at, see video.py.
 """
 
 from __future__ import annotations
@@ -24,8 +24,16 @@ import json
 import struct
 from typing import Any
 
-from .audio import heard_tokens
+from .audio import data_url, heard_tokens
 from .pdf import page_count
+from .video import (
+    MAX_SENT_FRAMES,
+    UNKNOWN_SECONDS,
+    frame_tokens,
+    video_info,
+    video_tokens,
+)
+from .video import UNKNOWN_SIZE as UNKNOWN_VIDEO_SIZE
 
 PATCH = 28
 PAGE_TOKENS = 2_250 + 1_568
@@ -97,10 +105,10 @@ def image_size(data: bytes) -> tuple[int, int] | None:
 
 
 def _data_url_size(url: str) -> tuple[int, int] | None:
-    head, comma, _ = url[:200].partition(",")
-    if not (comma and head.startswith("data:") and head.endswith(";base64")):
+    inline = data_url(url)
+    if not inline:
         return None
-    start = len(head) + 1
+    start = inline[1]
     # whole groups of four characters, so that a cut-off file still decodes
     chars = min(len(url) - start, HEADER_BYTES // 3 * 4) // 4 * 4
     try:
@@ -120,14 +128,29 @@ def _file_tokens(file: Any) -> int:
     return max(1, pages) * PAGE_TOKENS
 
 
+def _video_tokens(video: Any) -> int:
+    url = video.get("url") if isinstance(video, dict) else video
+    inline = data_url(url)
+    if not inline:
+        return video_tokens(UNKNOWN_SECONDS, UNKNOWN_VIDEO_SIZE)
+    kind, start = inline
+    if kind == "video/jpeg":  # vLLM: the frames as pictures, separated by commas
+        frames = min(url.count(",", start) + 1, MAX_SENT_FRAMES)
+        first = url[: url.find(",", start) if frames > 1 else len(url)]
+        return frame_tokens(frames, _data_url_size(first) or UNKNOWN_VIDEO_SIZE)
+    return video_tokens(*video_info(url, start))
+
+
 def part_tokens(part: Any) -> int:
-    """Estimated input tokens of a content part that is an image, a sound or a
-    file, 0 for any other (text is counted elsewhere)."""
+    """Estimated input tokens of a content part that is an image, a sound, a
+    video or a file, 0 for any other (text is counted elsewhere)."""
     kind = part.get("type") if isinstance(part, dict) else None
     if kind == "file":
         return _file_tokens(part.get("file"))
     if kind in ("input_audio", "audio_url"):
         return heard_tokens(part)
+    if kind == "video_url":
+        return _video_tokens(part.get("video_url"))
     if kind != "image_url":
         return 0
     image = part.get("image_url")
@@ -142,7 +165,7 @@ def part_tokens(part: Any) -> int:
 
 
 def media_tokens(messages: Any) -> int:
-    """Estimated input tokens of the images, sounds and files in a conversation."""
+    """Estimated input tokens of the images, sounds, videos and files in a conversation."""
     return sum(
         part_tokens(part)
         for m in messages
@@ -156,19 +179,22 @@ def is_text(part: Any) -> bool:
 
 
 def part_digest(part: Any) -> str:
-    """Identifies an image, sound or file by its content."""
+    """Identifies an image, sound, video or file by its content."""
     h = hashlib.blake2b(digest_size=16)
-    if isinstance(part, dict) and isinstance(part.get("image_url"), dict):
-        image = dict(part["image_url"])
-        if isinstance(image.get("url"), str):  # often megabytes: hash it as it is
-            h.update(image.pop("url").encode())
-        part = {**part, "image_url": image}
+    kind = part.get("type") if isinstance(part, dict) else None
+    holder = part.get(kind) if isinstance(kind, str) else None
+    if isinstance(holder, dict):
+        holder = dict(holder)
+        for name in ("url", "data", "file_data"):  # often megabytes: hash it as it is
+            if isinstance(holder.get(name), str):
+                h.update(holder.pop(name).encode())
+        part = {**part, kind: holder}
     h.update(json.dumps(part, sort_keys=True).encode())
     return h.hexdigest()
 
 
 def stand_in(part: Any) -> str:
-    """Text to stand for an image, sound or file where prompts are compared by
+    """Text to stand for an image, sound, video or file where prompts are compared by
     their text: unique to its content, and as long as text of its token count,
     so that a shared image weighs as much as the prefill it saves."""
     digest = part_digest(part)

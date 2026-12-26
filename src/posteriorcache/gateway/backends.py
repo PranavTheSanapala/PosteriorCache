@@ -49,7 +49,7 @@ def approx_tokens(text: str) -> int:
 
 def prompt_text(body: ChatRequest) -> str:
     """The prompt as one string, for comparing prompts by their prefix. An
-    image, sound or file is represented by a ``stand_in``."""
+    image, sound, video or file is represented by a ``stand_in``."""
     return _prompt_text(body, stand_in)
 
 
@@ -70,8 +70,8 @@ def _prompt_text(body: ChatRequest, show_media: Callable[[Any], str]) -> str:
 
 def prompt_tokens(body: ChatRequest) -> int:
     """Approximate input tokens of a chat request: the conversation with its
-    images, sounds and files, plus any tool definitions (sent to the model as part of the
-    prompt) and, with tools, the reasoning of earlier turns (ignored by
+    images, sounds, videos and files, plus any tool definitions (sent to the
+    model as part of the prompt) and, with tools, the reasoning of earlier turns (ignored by
     servers otherwise)."""
     if is_completion(body) and isinstance(raw_prompt(body), list):
         return len(raw_prompt(body))

@@ -47,6 +47,17 @@ class Base64Bytes:
         return data[offset - first * 3 :][:n]
 
 
+def data_url(url: Any) -> tuple[str, int] | None:
+    """The type of the file inside a base64 ``data:`` address and where its
+    base64 starts, or None if ``url`` is anything else."""
+    if not isinstance(url, str) or not url.startswith("data:"):
+        return None
+    head, comma, _ = url[:200].partition(",")
+    if not (comma and head.endswith(";base64")):
+        return None
+    return head[len("data:") :].partition(";")[0].lower(), len(head) + 1
+
+
 def _wav_seconds(data: Base64Bytes) -> float | None:
     offset, rate = 12, 0
     while offset < SEARCH_BYTES:
@@ -140,11 +151,10 @@ def heard_tokens(part: dict) -> int:
     else:
         clip = part.get("audio_url")
         url = clip.get("url") if isinstance(clip, dict) else clip
-        if isinstance(url, str) and url.startswith("data:"):
-            head = url[:200].partition(",")[0]
-            if head.endswith(";base64"):
-                kind = head[len("data:") :].partition(";")[0].rpartition("/")[2]
-                seconds = audio_seconds(url, kind, len(head) + 1)
+        inline = data_url(url)
+        if inline:
+            kind, start = inline
+            seconds = audio_seconds(url, kind.rpartition("/")[2], start)
     return max(1, math.ceil(seconds * HEARD_PER_SECOND))
 
 
