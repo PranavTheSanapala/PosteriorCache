@@ -1,8 +1,27 @@
-"""Images in chat requests."""
+"""Images in chat requests: what they cost in tokens, and telling them apart.
+
+Token counts are estimates, like the text ones. Current vision models charge
+one token per 28x28 patch (Claude, Qwen2.5-VL) or 32x32 patch (Qwen3-VL,
+OpenAI), and shrink large images first. We count 28x28 patches up to the limit
+of Claude's high-resolution tier. The size is read from the image's own header,
+so nothing is decoded and no image library is needed. An image given as a web
+address is not fetched: it counts as one of ``UNKNOWN_SIZE``.
+"""
 
 from __future__ import annotations
 
+import base64
+import binascii
+import hashlib
+import json
+import struct
 from typing import Any
+
+PATCH = 28
+MAX_IMAGE_TOKENS = 4_784
+LOW_DETAIL_SIDE = 512  # ``detail: low`` shrinks an image to fit this square
+UNKNOWN_SIZE = (1024, 1024)
+HEADER_BYTES = 256 * 1024  # JPEGs may hold a preview and a colour profile first
 
 IMAGES_BELOW = "[image, shown below]"  # the text of a tool result that has none
 
@@ -13,3 +32,110 @@ def tool_images(call_id: Any, images: list[dict]) -> list[dict]:
     if not images:
         return []
     return [{"type": "text", "text": f"[returned by tool call {call_id}]"}, *images]
+
+
+def _jpeg_size(data: bytes) -> tuple[int, int] | None:
+    i = 2
+    while i + 9 <= len(data) and data[i] == 0xFF:
+        marker = data[i + 1]
+        if marker == 0xFF:  # padding
+            i += 1
+        elif 0xC0 <= marker <= 0xCF and marker not in (0xC4, 0xC8, 0xCC):
+            height, width = struct.unpack(">HH", data[i + 5 : i + 9])
+            return width, height
+        else:
+            i += 2 + int.from_bytes(data[i + 2 : i + 4], "big")
+    return None
+
+
+def _webp_size(data: bytes) -> tuple[int, int] | None:
+    kind = data[12:16]
+    if kind == b"VP8X":
+        return 1 + int.from_bytes(data[24:27], "little"), 1 + int.from_bytes(data[27:30], "little")
+    if kind == b"VP8L":
+        bits = int.from_bytes(data[21:25], "little")
+        return 1 + (bits & 0x3FFF), 1 + (bits >> 14 & 0x3FFF)
+    if kind == b"VP8 ":
+        width, height = struct.unpack("<HH", data[26:30])
+        return width & 0x3FFF, height & 0x3FFF
+    return None
+
+
+def image_size(data: bytes) -> tuple[int, int] | None:
+    """(width, height) from the start of a PNG, JPEG, GIF or WebP file, or
+    None if it is something else or broken."""
+    size = None
+    if data[:2] == b"\xff\xd8":
+        size = _jpeg_size(data)
+    elif len(data) >= 30:
+        if data.startswith(b"\x89PNG\r\n\x1a\n"):
+            size = struct.unpack(">II", data[16:24])
+        elif data[:4] == b"GIF8":
+            size = struct.unpack("<HH", data[6:10])
+        elif data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+            size = _webp_size(data)
+    return size if size and min(size) > 0 else None
+
+
+def _data_url_size(url: str) -> tuple[int, int] | None:
+    head, comma, _ = url[:200].partition(",")
+    if not (comma and head.startswith("data:") and head.endswith(";base64")):
+        return None
+    start = len(head) + 1
+    # whole groups of four characters, so that a cut-off file still decodes
+    chars = min(len(url) - start, HEADER_BYTES // 3 * 4) // 4 * 4
+    try:
+        return image_size(base64.b64decode(url[start : start + chars]))
+    except (binascii.Error, ValueError):
+        return None
+
+
+def part_tokens(part: Any) -> int:
+    """Estimated input tokens of a content part that is an image, 0 for any
+    other (text is counted elsewhere, audio and files are not estimated)."""
+    if not isinstance(part, dict) or part.get("type") != "image_url":
+        return 0
+    image = part.get("image_url")
+    if not isinstance(image, dict):
+        image = {"url": image}
+    url = image.get("url")
+    width, height = (isinstance(url, str) and _data_url_size(url)) or UNKNOWN_SIZE
+    if image.get("detail") == "low":
+        shrink = min(1.0, LOW_DETAIL_SIDE / max(width, height))
+        width, height = max(1, int(width * shrink)), max(1, int(height * shrink))
+    return min(-(-width // PATCH) * -(-height // PATCH), MAX_IMAGE_TOKENS)
+
+
+def media_tokens(messages: Any) -> int:
+    """Estimated input tokens of the images in a conversation."""
+    return sum(
+        part_tokens(part)
+        for m in messages
+        if isinstance(m.get("content"), list)
+        for part in m["content"]
+    )
+
+
+def is_text(part: Any) -> bool:
+    return isinstance(part, dict) and part.get("type", "text") == "text"
+
+
+def part_digest(part: Any) -> str:
+    """Identifies an image, sound or file by its content."""
+    h = hashlib.blake2b(digest_size=16)
+    if isinstance(part, dict) and isinstance(part.get("image_url"), dict):
+        image = dict(part["image_url"])
+        if isinstance(image.get("url"), str):  # often megabytes: hash it as it is
+            h.update(image.pop("url").encode())
+        part = {**part, "image_url": image}
+    h.update(json.dumps(part, sort_keys=True).encode())
+    return h.hexdigest()
+
+
+def stand_in(part: Any) -> str:
+    """Text to stand for an image, sound or file where prompts are compared by
+    their text: unique to its content, and as long as text of its token count,
+    so that a shared image weighs as much as the prefill it saves."""
+    digest = part_digest(part)
+    chars = max(len(digest), 4 * part_tokens(part))
+    return (digest * (chars // len(digest) + 1))[:chars]

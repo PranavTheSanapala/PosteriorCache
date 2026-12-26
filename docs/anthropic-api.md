@@ -176,6 +176,9 @@ Tenant API keys apply as on `/v1/messages`. `/stats` reports
 * `redacted_thinking` blocks, and blocks from Anthropic's API whose text was
   omitted, cannot be read here and are dropped.
 * Token counts are estimates (about 4 characters per token), not the target
-  model's tokenizer; images are not counted.
+  model's tokenizer. An image counts one token per 28x28 pixels, at most 4,784,
+  read from the size in its header; one given as a URL is not fetched and counts
+  as 1024x1024 (1,369 tokens). Models that shrink or tile images differently
+  will bill differently.
 * The Message Batches API is not translated (use the OpenAI-style
   `/v1/batches`).

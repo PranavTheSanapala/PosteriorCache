@@ -10,6 +10,12 @@ minor versions.
 - Fixed: tools that return images (screenshots, charts) were refused with a 400
   on `/v1/messages` and `/v1/responses`. The images now reach the model in the
   user message after the tool results.
+- Fixed: images counted as no tokens at all in `count_tokens`, in quotes and in
+  the bill for a stream the client abandons. They are now estimated from their
+  size. A finished reply is still billed by the model server's own count.
+- Fixed: `--route cache_aware` did not see images, so conversations about
+  different images looked alike and one about a large image looked short. It now
+  sends follow-up questions to the replica that has already read the image.
 - New: `posteriorcache-compare` measures a running model server with and without
   the gateway and writes a report. See
   [docs/gpu-benchmark.md](docs/gpu-benchmark.md).

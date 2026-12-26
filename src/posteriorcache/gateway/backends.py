@@ -18,6 +18,7 @@ from .completions import (
     reply_to_chat,
     upstream_body,
 )
+from .media import is_text, media_tokens, stand_in
 from .reasoning import reasoning_of
 
 ChatRequest = dict[str, Any]
@@ -47,6 +48,12 @@ def approx_tokens(text: str) -> int:
 
 
 def prompt_text(body: ChatRequest) -> str:
+    """The prompt as one string, for comparing prompts by their prefix. An
+    image, sound or file is represented by a ``stand_in``."""
+    return _prompt_text(body, stand_in)
+
+
+def _prompt_text(body: ChatRequest, show_media: Callable[[Any], str]) -> str:
     if is_completion(body):  # a raw prompt, as text or token ids
         prompt = raw_prompt(body)
         return prompt if isinstance(prompt, str) else " ".join(map(str, prompt))
@@ -54,18 +61,21 @@ def prompt_text(body: ChatRequest) -> str:
     for m in body.get("messages", []):
         content = m.get("content", "")
         if isinstance(content, list):  # OpenAI content parts
-            content = " ".join(p.get("text", "") for p in content if isinstance(p, dict))
+            content = " ".join(p.get("text", "") if is_text(p) else show_media(p) for p in content)
         parts.append(f"{m.get('role', '')}: {content}")
     return "\n".join(parts)
 
 
 def prompt_tokens(body: ChatRequest) -> int:
-    """Approximate input tokens of a chat request: the conversation plus any
-    tool definitions (sent to the model as part of the prompt) and, with
-    tools, the reasoning of earlier turns (ignored by servers otherwise)."""
+    """Approximate input tokens of a chat request: the conversation with its
+    images, plus any tool definitions (sent to the model as part of the
+    prompt) and, with tools, the reasoning of earlier turns (ignored by
+    servers otherwise)."""
     if is_completion(body) and isinstance(raw_prompt(body), list):
         return len(raw_prompt(body))
-    n = approx_tokens(prompt_text(body))
+    n = approx_tokens(_prompt_text(body, lambda part: ""))
+    if not is_completion(body):
+        n += media_tokens(body.get("messages", []))
     tools = body.get("tools")
     if tools:
         n += sum(len(reasoning_of(m)) for m in body.get("messages", [])) // 4
