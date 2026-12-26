@@ -53,6 +53,14 @@ class UpstreamStreamError(httpx.HTTPError):
         self.response = httpx.Response(status, json={"error": error})
 
 
+class UnusableReply(httpx.HTTPError):
+    """An upstream that answered 200 with something the gateway cannot use."""
+
+    def __init__(self, message: str):
+        super().__init__(message)
+        self.response = httpx.Response(502, json={"error": {"message": message}})
+
+
 @dataclass
 class Failure:
     status: int

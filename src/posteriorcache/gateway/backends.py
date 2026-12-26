@@ -153,6 +153,8 @@ class MockBackend:
         self.embedding_dim = embedding_dim
         self.embed_calls = 0
         self.embed_inputs = 0
+        self.rerank_calls = 0
+        self.rerank_documents = 0
 
     def _prefix_hit_chars(self, prompt: str) -> int:
         """Look up and then insert ``prompt``'s blocks; return cached chars."""
@@ -235,6 +237,34 @@ class MockBackend:
             "object": "list",
             "data": data,
             "model": body.get("model", self.model_id),
+            "usage": {"prompt_tokens": total, "total_tokens": total},
+        }
+
+    async def rerank(self, body: dict[str, Any]) -> dict[str, Any]:
+        """vLLM's ``/v1/rerank``: scores a document by the share of the query's
+        words it has, plus a little that depends on the pair, after one
+        batched prefill over all pairs."""
+        from .rerank import text_tokens
+
+        def text(content: Any) -> str:
+            return content if isinstance(content, str) else json.dumps(content, sort_keys=True)
+
+        query, docs = body["query"], body["documents"]
+        self.rerank_calls += 1
+        self.rerank_documents += len(docs)
+        total = sum(text_tokens(query) + text_tokens(doc) for doc in docs)
+        await self._sleep(self.cost.prefill_time(total))
+        words = set(text(query).lower().split())
+        results = []
+        for i, doc in enumerate(docs):
+            shared = len(words & set(text(doc).lower().split())) / max(1, len(words))
+            noise = hashlib.sha256(f"{text(query)}\n{text(doc)}".encode()).digest()[0] / 255
+            results.append({"index": i, "relevance_score": 0.9 * shared + 0.1 * noise})
+        results.sort(key=lambda r: -r["relevance_score"])
+        return {
+            "id": "rerank-mock",
+            "model": body.get("model", self.model_id),
+            "results": results[: body.get("top_n") or len(results)],
             "usage": {"prompt_tokens": total, "total_tokens": total},
         }
 
@@ -343,6 +373,11 @@ class OpenAICompatibleBackend:
 
     async def embed(self, body: dict[str, Any]) -> dict[str, Any]:
         resp = await self.client.post("/embeddings", json=body)
+        resp.raise_for_status()
+        return resp.json()
+
+    async def rerank(self, body: dict[str, Any]) -> dict[str, Any]:
+        resp = await self.client.post("/rerank", json=body)
         resp.raise_for_status()
         return resp.json()
 

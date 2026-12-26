@@ -328,6 +328,8 @@ class CascadeBackend:
         self.alias = alias
         if hasattr(large, "embed") or hasattr(small, "embed"):
             self.embed = self._embed  # only advertised when a tier serves embeddings
+        if hasattr(large, "rerank") or hasattr(small, "rerank"):
+            self.rerank = self._rerank
         self.cost_ratio = cost_ratio
         self.policy = policy
         self.accept = accept or (lambda r: default_accept(r, min_logprob))
@@ -355,6 +357,8 @@ class CascadeBackend:
             "stream_aborted": 0,
             "embed_small": 0,
             "embed_large": 0,
+            "rerank_small": 0,
+            "rerank_large": 0,
         }
         self.small_tokens = 0
         self.large_tokens = 0
@@ -641,17 +645,23 @@ class CascadeBackend:
         return list(dict.fromkeys(ids))
 
     async def _embed(self, body: dict) -> dict:
-        """Embeddings are not cascaded: a request naming the small model goes
-        to the small tier, anything else to the large tier (whichever serves
-        embeddings if only one does). The cascade alias is not an embedding
-        model, so it is replaced by the chosen tier's pinned model."""
+        return await self._pooled("embed", body)
+
+    async def _rerank(self, body: dict) -> dict:
+        return await self._pooled("rerank", body)
+
+    async def _pooled(self, method: str, body: dict) -> dict:
+        """Embeddings and reranking are not cascaded: a request naming the
+        small model goes to the small tier, anything else to the large tier
+        (whichever serves the method if only one does). The cascade alias is
+        not such a model, so it is replaced by the chosen tier's pinned one."""
         named_small = self.small_model is not None and body.get("model") == self.small_model
-        to_small = (named_small or not hasattr(self.large, "embed")) and hasattr(self.small, "embed")
+        to_small = (named_small or not hasattr(self.large, method)) and hasattr(self.small, method)
         backend, pinned = (self.small, self.small_model) if to_small else (self.large, self.large_model)
-        self.counts["embed_small" if to_small else "embed_large"] += 1
+        self.counts[f"{method}_{'small' if to_small else 'large'}"] += 1
         if self.alias is not None and body.get("model") == self.alias:
             body = self._with_model(body, pinned)
-        return await backend.embed(body)  # type: ignore[attr-defined]
+        return await getattr(backend, method)(body)
 
     def _with_model(self, body: ChatRequest, model: str | None, logprobs: bool = False) -> dict:
         out = dict(body)

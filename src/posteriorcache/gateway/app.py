@@ -51,6 +51,7 @@ import math
 import time
 from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
+from functools import partial
 from typing import Annotated, Any
 
 import anyio
@@ -104,6 +105,7 @@ from .ledger_journal import LedgerJournal
 from .lint import lint_request
 from .pdf_text import PdfReader, UnreadablePdf, read_pdfs
 from .reasoning import DIALECTS
+from .rerank import RerankService
 from .response_cache import ResponseCache, is_cacheable, request_key
 from .responses import (
     BadResponsesRequest,
@@ -285,6 +287,7 @@ def create_app(
     batch_concurrency: int = 16,
     batch_state_dir: str | None = None,
     embeddings: EmbeddingService | None = None,
+    rerank: RerankService | None = None,
     honest_usage: bool = True,
     ledger: SpendLedger | None = None,
     ledger_admins: Sequence[str] = (),
@@ -325,6 +328,8 @@ def create_app(
     ``/v1/embeddings`` is served when the backend has ``embed()``: each input
     is cached on its own (:mod:`.embeddings`), so only inputs nobody has
     embedded yet go upstream. Pass ``embeddings`` to size the cache.
+    ``/v1/rerank`` works the same way when the backend has ``rerank()``, with
+    a score per query and document (:mod:`.rerank`).
 
     ``honest_usage`` rewrites the ``usage`` of answers served without a backend
     call (hit, semantic, coalesced): the prompt is reported as cached tokens and
@@ -422,11 +427,16 @@ def create_app(
     if embeddings is None and hasattr(backend, "embed"):
         embeddings = EmbeddingService(backend.embed)
     app.state.embeddings = embeddings
+    if rerank is None and hasattr(backend, "rerank"):
+        rerank = RerankService(backend.rerank)
+    app.state.rerank = rerank
     responses = responses if responses is not None else ResponseStore()
     app.state.responses = responses
     app.state.pdfs = pdfs
     if snapshot is not None and embeddings is not None and snapshot.embeddings is None:
         snapshot.attach_embeddings(embeddings.cache)
+    if snapshot is not None and rerank is not None and rerank.mode != "off" and snapshot.rerank is None:
+        snapshot.attach_rerank(rerank.cache)
     if snapshot is not None and semantic is not None and snapshot.semantic is None:
         snapshot.attach_semantic(semantic)
     if snapshot is not None and responses.max_entries > 0 and snapshot.responses is None:
@@ -1324,14 +1334,12 @@ def create_app(
         error = {"message": str(exc), "type": "invalid_request_error", "code": "invalid_input"}
         return JSONResponse({"error": error}, status_code=400)
 
-    @app.post("/v1/embeddings", response_model=None)
-    async def create_embeddings(request: Request) -> JSONResponse:
-        """OpenAI ``embeddings.create`` with a per-input cache: the reply says
+    async def per_item_reply(request: Request, serve, call) -> JSONResponse:
+        """Answer a request whose items are cached one by one. ``serve(body,
+        namespace, use_cache, upstream=, admit=, join=)`` is the service and
+        ``call`` the backend method that computes missing items. The reply says
         ``X-PosteriorCache: hit|coalesced|partial|miss|bypass`` and
         ``X-PosteriorCache-Inputs-Cached: <served without upstream>/<inputs>``."""
-        if embeddings is None:
-            error = {"message": "the backend does not serve embeddings", "type": "invalid_request_error"}
-            return JSONResponse({"error": error}, status_code=404)
         request.state.arrival = scheduler.clock() if scheduler is not None else 0.0
         priority = request.headers.get(PRIORITY_HEADER, "interactive").strip().lower()
         if priority not in PRIORITIES:
@@ -1350,12 +1358,13 @@ def create_app(
             return enqueue(request)
 
         async def upstream(up_body: dict, ticket: Ticket | None) -> dict:
-            return await run_shared(lambda: _timed_embed(up_body), ticket)
+            return await run_shared(lambda: _timed_call(call, up_body), ticket)
 
         namespace = owner_of(request) if cache_scope == "tenant" else ""
         try:
-            resp, out = await embeddings.embed(
-                body, namespace, use_cache, upstream, admit, lambda ticket: join(ticket, request)
+            resp, out = await serve(
+                body, namespace, use_cache,
+                upstream=upstream, admit=admit, join=lambda ticket: join(ticket, request),
             )
         except UPSTREAM_ERRORS as exc:
             return upstream_failed(exc)
@@ -1369,13 +1378,36 @@ def create_app(
         headers["X-PosteriorCache-Inputs-Cached"] = f"{out.inputs - out.upstream}/{out.inputs}"
         return JSONResponse(resp, headers=headers)
 
-    async def _timed_embed(body: dict) -> dict:
+    async def _timed_call(call, body: dict) -> dict:
         start = time.perf_counter()
         try:
-            return await backend.embed(body)  # type: ignore[attr-defined]
+            return await call(body)
         finally:
             metrics.backend_calls += 1
             metrics.backend_seconds += time.perf_counter() - start
+
+    def not_served(what: str) -> JSONResponse:
+        error = {"message": f"the backend does not serve {what}", "type": "invalid_request_error"}
+        return JSONResponse({"error": error}, status_code=404)
+
+    @app.post("/v1/embeddings", response_model=None)
+    async def create_embeddings(request: Request) -> JSONResponse:
+        """OpenAI ``embeddings.create`` with a per-input cache."""
+        if embeddings is None:
+            return not_served("embeddings")
+        return await per_item_reply(request, embeddings.embed, backend.embed)  # type: ignore[attr-defined]
+
+    @app.post("/rerank", response_model=None)
+    @app.post("/v1/rerank", response_model=None)
+    @app.post("/v2/rerank", response_model=None)
+    async def create_rerank(request: Request) -> JSONResponse:
+        """Rerank as vLLM, Jina and Cohere serve it, with a cache of scores
+        per query and document. ``/v2`` is Cohere's, whose replies leave the
+        documents out unless asked."""
+        if rerank is None:
+            return not_served("reranking")
+        serve = partial(rerank.rerank, show_documents=not request.url.path.endswith("/v2/rerank"))
+        return await per_item_reply(request, serve, backend.rerank)  # type: ignore[attr-defined]
 
     @app.post("/v1/lint")
     async def lint(request: Request) -> dict[str, Any]:
@@ -1395,6 +1427,7 @@ def create_app(
             snapshot=snapshot,
             batches=batches,
             embeddings=embeddings,
+            rerank=rerank,
             semantic=semantic,
             ledger=ledger,
             journal=journal,
@@ -1474,6 +1507,8 @@ def create_app(
             out["batches"] = batches.stats()
         if embeddings is not None:
             out["embeddings"] = embeddings.stats()
+        if rerank is not None:
+            out["rerank"] = {"mode": rerank.mode, **rerank.stats()}
         if semantic is not None:
             out["semantic"] = semantic.stats()
         if pdfs is not None:
@@ -1501,6 +1536,7 @@ def render_prometheus(
     cascade: Any = None,
     batches: BatchStore | None = None,
     embeddings: EmbeddingService | None = None,
+    rerank: RerankService | None = None,
     semantic: SemanticCache | None = None,
     ledger: SpendLedger | None = None,
     journal: LedgerJournal | None = None,
@@ -1726,6 +1762,9 @@ def render_prometheus(
             "# HELP posteriorcache_snapshot_restored_embeddings Embedding vectors restored at startup.",
             "# TYPE posteriorcache_snapshot_restored_embeddings gauge",
             f"posteriorcache_snapshot_restored_embeddings {snapshot.embeddings_restored}",
+            "# HELP posteriorcache_snapshot_restored_rerank Rerank scores restored at startup.",
+            "# TYPE posteriorcache_snapshot_restored_rerank gauge",
+            f"posteriorcache_snapshot_restored_rerank {snapshot.rerank_restored}",
             "# HELP posteriorcache_snapshot_restored_semantic Semantic cache entries and verifier bins restored at startup.",
             "# TYPE posteriorcache_snapshot_restored_semantic gauge",
             f'posteriorcache_snapshot_restored_semantic{{kind="entries"}} {snapshot.semantic_restored}',
@@ -1771,6 +1810,22 @@ def render_prometheus(
             "# HELP posteriorcache_embedding_cache_entries Cached embedding vectors.",
             "# TYPE posteriorcache_embedding_cache_entries gauge",
             f"posteriorcache_embedding_cache_entries {es['entries']}",
+        ]
+    if rerank is not None:
+        rs = rerank.stats()
+        lines += [
+            "# HELP posteriorcache_rerank_documents_total Documents to rank by how they were scored.",
+            "# TYPE posteriorcache_rerank_documents_total counter",
+        ]
+        for k in ("hits", "coalesced", "duplicates", "upstream_inputs"):
+            lines.append(f'posteriorcache_rerank_documents_total{{outcome="{k.removesuffix("_inputs")}"}} {rs[k]}')
+        lines += [
+            "# HELP posteriorcache_rerank_upstream_calls_total Upstream rerank calls.",
+            "# TYPE posteriorcache_rerank_upstream_calls_total counter",
+            f"posteriorcache_rerank_upstream_calls_total {rs['upstream_calls']}",
+            "# HELP posteriorcache_rerank_cache_entries Cached rerank scores.",
+            "# TYPE posteriorcache_rerank_cache_entries gauge",
+            f"posteriorcache_rerank_cache_entries {rs['entries']}",
         ]
     if semantic is not None and semantic.verifier is not None:
         vs = semantic.verifier.stats()

@@ -16,6 +16,7 @@ from .embeddings import EmbeddingCache, EmbeddingService
 from .hedging import HedgePolicy
 from .ledger import SpendLedger
 from .reasoning import DIALECTS
+from .rerank import RERANK_MODES, RerankCache, RerankService
 from .response_cache import ResponseCache
 from .responses import ResponseStore
 from .router import POLICIES, ReplicaRouter
@@ -312,6 +313,20 @@ def build_parser() -> argparse.ArgumentParser:
         type=int,
         default=100_000,
         help="/v1/embeddings: vectors kept in the per-input LRU cache (default 100000)",
+    )
+    p.add_argument(
+        "--rerank-cache",
+        choices=RERANK_MODES,
+        default="documents",
+        help="/v1/rerank: keep a score per query and document (default), or per query and "
+        "whole candidate list (lists; for rerankers that read the candidates together, "
+        "such as jina-reranker-v3), or nothing (off)",
+    )
+    p.add_argument(
+        "--rerank-cache-size",
+        type=int,
+        default=200_000,
+        help="/v1/rerank: scores (with lists: lists of scores) kept (default 200000)",
     )
     p.add_argument(
         "--batch-state-dir",
@@ -727,6 +742,11 @@ def build_app(args: argparse.Namespace):
         embeddings=(
             EmbeddingService(backend.embed, EmbeddingCache(args.embedding_cache_size))
             if hasattr(backend, "embed")
+            else None
+        ),
+        rerank=(
+            RerankService(backend.rerank, RerankCache(args.rerank_cache_size), args.rerank_cache)
+            if hasattr(backend, "rerank")
             else None
         ),
         snapshot=snapshot,
