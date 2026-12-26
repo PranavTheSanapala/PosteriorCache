@@ -11,7 +11,8 @@ from fastapi.testclient import TestClient
 from posteriorcache.gateway.anthropic import BadMessagesRequest, messages_to_chat
 from posteriorcache.gateway.app import create_app
 from posteriorcache.gateway.backends import MockBackend
-from posteriorcache.gateway.media import FILES_BELOW
+from posteriorcache.gateway.media import FILES_BELOW, PAGE_TOKENS, part_tokens
+from posteriorcache.gateway.pdf import page_count
 from posteriorcache.gateway.responses import BadResponsesRequest, items_to_messages
 
 
@@ -188,3 +189,40 @@ def test_openai_sdk_and_anthropic_sdk_share_a_document_answer():
                 "messages": [{"role": "user", "content": TERMS + "\nWhen?"}]}
         assert client.post("/v1/chat/completions", json=chat).headers["X-PosteriorCache"] == "hit"
     assert bodies == len(backend.bodies) == 1
+
+
+# Token estimates
+
+@pytest.mark.parametrize("data, pages", [
+    (pdf(3), 3),
+    (pdf(250, compressed=True), 250),
+    (pdf(2) + pdf(2, compressed=True), 4),
+    (b"%PDF-1.5 << /Type /ObjStm >> stream\nbroken endstream" + pdf(1, compressed=True), 1),
+    (b"%PDF-1.5 << /Type /ObjStm >> stream\ncut off", 0),
+    (b"", 0),
+])
+def test_page_count(data, pages):
+    assert page_count(data) == pages
+
+
+def test_pdf_compression_bomb_is_cut_short(monkeypatch):
+    monkeypatch.setattr("posteriorcache.gateway.pdf.MAX_INFLATED", 1_000)
+    assert 0 < page_count(pdf(100_000, compressed=True)) < 100
+
+
+@pytest.mark.parametrize("file, pages", [
+    (PDF_PART["file"], 3),
+    ({"file_data": PDF}, 3),
+    ({"file_data": "data:application/pdf;base64,A"}, 1),
+    ({"file_id": "file-1"}, 1),
+    (None, 1),
+])
+def test_files_are_estimated_by_their_pages(file, pages):
+    assert part_tokens({"type": "file", "file": file}) == pages * PAGE_TOKENS
+
+
+def test_count_tokens_counts_a_document():
+    body = {"model": "m", "max_tokens": 8, "messages": [
+        {"role": "user", "content": [document(PDF_SOURCE), text("When?")]}]}
+    with TestClient(create_app(MockBackend(time_scale=0))) as client:
+        assert client.post("/v1/messages/count_tokens", json=body).json()["input_tokens"] > 3 * PAGE_TOKENS

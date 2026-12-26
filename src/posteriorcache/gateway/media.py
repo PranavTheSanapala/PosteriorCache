@@ -1,4 +1,5 @@
-"""Images in chat requests: what they cost in tokens, and telling them apart.
+"""Images and PDFs in chat requests: what they cost in tokens, and telling
+them apart.
 
 Token counts are estimates, like the text ones. Current vision models charge
 one token per 28x28 patch (Claude, Qwen2.5-VL) or 32x32 patch (Qwen3-VL,
@@ -6,6 +7,11 @@ OpenAI), and shrink large images first. We count 28x28 patches up to the limit
 of Claude's high-resolution tier. The size is read from the image's own header,
 so nothing is decoded and no image library is needed. An image given as a web
 address is not fetched: it counts as one of ``UNKNOWN_SIZE``.
+
+A PDF is charged per page, for its text and for a picture of it. A page of
+text takes 1,500 to 3,000 tokens and its picture up to 1,568 on Claude; we
+count the middle and the maximum. One whose pages cannot be counted (sent by
+id, encrypted) counts as a single page.
 """
 
 from __future__ import annotations
@@ -17,7 +23,10 @@ import json
 import struct
 from typing import Any
 
+from .pdf import page_count
+
 PATCH = 28
+PAGE_TOKENS = 2_250 + 1_568
 MAX_IMAGE_TOKENS = 4_784
 LOW_DETAIL_SIDE = 512  # ``detail: low`` shrinks an image to fit this square
 UNKNOWN_SIZE = (1024, 1024)
@@ -98,10 +107,24 @@ def _data_url_size(url: str) -> tuple[int, int] | None:
         return None
 
 
+def _file_tokens(file: Any) -> int:
+    data = file.get("file_data") if isinstance(file, dict) else None
+    pages = 0
+    if isinstance(data, str):
+        try:
+            pages = page_count(base64.b64decode(data.rpartition(",")[2]))
+        except (binascii.Error, ValueError):
+            pass
+    return max(1, pages) * PAGE_TOKENS
+
+
 def part_tokens(part: Any) -> int:
-    """Estimated input tokens of a content part that is an image, 0 for any
-    other (text is counted elsewhere, audio and files are not estimated)."""
-    if not isinstance(part, dict) or part.get("type") != "image_url":
+    """Estimated input tokens of a content part that is an image or a file, 0
+    for any other (text is counted elsewhere, audio is not estimated)."""
+    kind = part.get("type") if isinstance(part, dict) else None
+    if kind == "file":
+        return _file_tokens(part.get("file"))
+    if kind != "image_url":
         return 0
     image = part.get("image_url")
     if not isinstance(image, dict):
@@ -115,7 +138,7 @@ def part_tokens(part: Any) -> int:
 
 
 def media_tokens(messages: Any) -> int:
-    """Estimated input tokens of the images in a conversation."""
+    """Estimated input tokens of the images and files in a conversation."""
     return sum(
         part_tokens(part)
         for m in messages

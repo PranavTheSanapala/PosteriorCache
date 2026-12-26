@@ -68,7 +68,7 @@ def _prompt_text(body: ChatRequest, show_media: Callable[[Any], str]) -> str:
 
 def prompt_tokens(body: ChatRequest) -> int:
     """Approximate input tokens of a chat request: the conversation with its
-    images, plus any tool definitions (sent to the model as part of the
+    images and files, plus any tool definitions (sent to the model as part of the
     prompt) and, with tools, the reasoning of earlier turns (ignored by
     servers otherwise)."""
     if is_completion(body) and isinstance(raw_prompt(body), list):
