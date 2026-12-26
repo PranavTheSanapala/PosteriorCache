@@ -286,3 +286,9 @@ Ideas brief from Kalyan, Dec 14, 2026; sources above checked the same day.
 - Qwen3-VL ([video processor](https://github.com/huggingface/transformers/blob/main/src/transformers/models/qwen3_vl/video_processing_qwen3_vl.py)) samples 2 frames a second, 4 to 768 in all, and merges frames in pairs and pixels in 32x32 patches. Its authors ([repository](https://github.com/QwenLM/Qwen3-VL)) advise at most 24,576 patches over all frames, so 12,288 tokens.
 - vLLM ([media loader](https://github.com/vllm-project/vllm/blob/main/vllm/multimodal/media/video.py)) also takes a video as a comma-separated list of JPEG frames and reads the first 32 by default. It can keep media under a client's `uuid` ([multimodal inputs](https://github.com/vllm-project/vllm/blob/main/docs/features/multimodal_inputs.md)), and fails a request that names media it does not have.
 - Our use: the same count, from the length and size in the file's index. The `uuid` identifies media in cache-aware routing.
+
+## Caching rerank scores (2026-12-26)
+- vLLM ([protocol](https://github.com/vllm-project/vllm/blob/main/vllm/entrypoints/pooling/scoring/protocol.py), [routes](https://github.com/vllm-project/vllm/blob/main/vllm/entrypoints/pooling/scoring/api_router.py)) serves `/rerank`, `/v1/rerank` and `/v2/rerank`. `top_n` 0 means all, and documents are returned by default.
+- Cohere ([v2 reference](https://docs.cohere.com/v2/reference/rerank)) returns an index and a score only, and advises at most 1,000 documents a request.
+- jina-reranker-v3 ([arXiv:2509.25085](https://arxiv.org/abs/2509.25085)) reads the query and all candidates in one context window, so its scores are not independent.
+- Our use: one cached score per query and document by default, and per candidate list with `--rerank-cache lists`.

@@ -7,6 +7,10 @@ minor versions.
 
 ## Unreleased
 
+- New: `/v1/rerank` (also `/rerank` and Cohere's `/v2/rerank`), with a cache of
+  scores per query and document: only documents not yet scored for a query go
+  upstream. `--rerank-cache lists` is for rerankers that read all candidates
+  together. See [docs/results/rerank-cache.md](docs/results/rerank-cache.md).
 - Fixed: videos counted as no tokens in quotes, routing and estimated bills. They
   now count by their length and frame size. See [docs/video.md](docs/video.md).
 - Fixed: with `--route cache_aware`, a turn that only names its media (vLLM's

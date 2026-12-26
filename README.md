@@ -34,6 +34,7 @@ likely each one is to be reused, learned online per traffic category.
 | Offline batch priority with 4 reserved slots vs. a shared FIFO queue | backend busy 22% to 84% with chat 99.9% in SLO (FIFO: 0%) ([results](docs/results/batch-priority.md)) |
 | 600-line eval job via `/v1/batches` vs. a client-side loop, with live chat | chat 100% in SLO vs. 26-47%; repeated prompts free (600 lines, 400 calls) ([results](docs/results/batch-api.md)) |
 | RAG re-index (5% of chunks edited per pass) + repeated queries via `/v1/embeddings` | per-input cache: 5.4x less backend compute (18.5x on the first re-index after a restart, via the snapshot); whole-request cache: 0.6% ([results](docs/results/embedding-cache.md)) |
+| RAG reranking (50 candidates per query, popular queries, 5% of chunks edited now and then) via `/v1/rerank` | a score per query and document: 17% of the modelled compute, vs 37% for a whole-request cache; 86% when 4 of 5 queries are new ([results](docs/results/rerank-cache.md)) |
 | 2,000-line batch through 3 gateway restarts, durable (`--batch-state-dir`) vs. in memory | 2,032 vs. 5,040 upstream calls, output 2.2x sooner ([results](docs/results/batch-restart.md)) |
 | Streaming (SSE) through the gateway with the response cache, Zipf FAQ mix | 2.6x req/s, p50 TTFT 7x lower, 63% fewer GPU calls ([results](docs/results/gateway-streaming.md)) |
 | Bursts of identical streamed misses, one upstream stream fanned out | 16x fewer backend calls, p50 TTFT 5.9x lower, 3.1x req/s ([results](docs/results/gateway-fanout.md)) |
