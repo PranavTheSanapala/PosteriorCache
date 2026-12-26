@@ -1,7 +1,7 @@
-"""Sound in chat requests: how long it is, and what it costs.
+"""Sound in chat requests and replies: how long it is, and what it costs.
 
 Audio models charge by the second. Qwen3-Omni hears 12.5 tokens a second and
-OpenAI's models 10; we count 12.5.
+OpenAI's models 10; we count 12.5. OpenAI's models speak 20 tokens a second.
 The length is read from the file's own headers, so nothing is decoded and no
 audio library is needed: WAV, MP3 and FLAC say it, and for anything else it is
 guessed from the file's size.
@@ -12,12 +12,17 @@ from __future__ import annotations
 import base64
 import binascii
 import math
+import re
+import time
+from typing import Any
 
 HEARD_PER_SECOND = 12.5
+SPOKEN_PER_SECOND = 20
 UNKNOWN_SECONDS = 30.0  # a clip given as a web address, which is not fetched
 PCM_BYTES_PER_SECOND = 24_000 * 2  # ``pcm16``: 24 kHz, one channel
 OTHER_BYTES_PER_SECOND = 64_000 // 8  # a usual rate for compressed speech
 SEARCH_BYTES = 64 * 1024  # how far to look for a header
+REPLAY_CHARS = 32_000  # of base64 in one replayed chunk, half a second of pcm16
 
 
 class Base64Bytes:
@@ -108,13 +113,13 @@ def audio_seconds(text: str, kind: str | None = None, start: int = 0) -> float:
     ``kind`` is the format it is said to have; only ``pcm16``, which has no
     header, needs it."""
     data = Base64Bytes(text, start)
-    if kind in ("pcm16", "pcm"):
-        return data.size / PCM_BYTES_PER_SECOND
     seconds = None
     try:
         head = data.read(0, 12)
         if head[:4] == b"RIFF" and head[8:] == b"WAVE":
             seconds = _wav_seconds(data)
+        elif kind in ("pcm16", "pcm"):
+            seconds = data.size / PCM_BYTES_PER_SECOND
         elif head[:4] == b"fLaC":
             seconds = _flac_seconds(data)
         elif head[:3] == b"ID3" or kind in ("mp3", "mpeg"):
@@ -141,3 +146,79 @@ def heard_tokens(part: dict) -> int:
                 kind = head[len("data:") :].partition(";")[0].rpartition("/")[2]
                 seconds = audio_seconds(url, kind, len(head) + 1)
     return max(1, math.ceil(seconds * HEARD_PER_SECOND))
+
+
+def join_base64(pieces: list[str]) -> str:
+    """One base64 text for the bytes of several. A server may encode every
+    piece on its own, and padding in the middle would end the sound there."""
+    text = "".join(pieces)
+    if "=" not in text.rstrip("="):
+        return text
+    try:
+        parts = [base64.b64decode(p) for p in re.findall("[^=]+=*", text)]
+    except binascii.Error:
+        return text
+    return base64.b64encode(b"".join(parts)).decode()
+
+
+class SpokenAnswer:
+    """The ``audio`` of a streamed answer so far: its sound and transcript come
+    in pieces, its id and expiry date whole."""
+
+    def __init__(self) -> None:
+        self.fields: dict[str, Any] = {}
+        self.data: list[str] = []
+        self.transcript: list[str] = []
+
+    def add(self, delta: dict[str, Any]) -> None:
+        for k, v in delta.items():
+            if k == "data" and isinstance(v, str):
+                self.data.append(v)
+            elif k == "transcript" and isinstance(v, str):
+                self.transcript.append(v)
+            elif v is not None:
+                self.fields[k] = v
+
+    def whole(self) -> dict[str, Any]:
+        return {**self.fields, "data": join_base64(self.data), "transcript": "".join(self.transcript)}
+
+    def tokens(self) -> int:
+        """Estimated output tokens of the sound, without its transcript.
+        Streamed sound is ``pcm16`` unless it says otherwise."""
+        seconds = audio_seconds(join_base64(self.data), "pcm16")
+        return math.ceil(seconds * SPOKEN_PER_SECOND)
+
+
+def spoken_deltas(audio: dict[str, Any], words: list[str]) -> list[dict[str, Any]]:
+    """``audio`` as a server streams it: the transcript in ``words``, then the
+    sound, then the rest. Every piece names the answer it belongs to."""
+    data = audio.get("data") or ""
+    pieces = [{"transcript": w} for w in words]
+    pieces += [{"data": data[i : i + REPLAY_CHARS]} for i in range(0, len(data), REPLAY_CHARS)]
+    rest = {k: v for k, v in audio.items() if k not in ("id", "data", "transcript")}
+    if rest or not pieces:
+        pieces.append(rest)
+    name = {"id": audio["id"]} if audio.get("id") else {}
+    return [{**name, **piece} for piece in pieces]
+
+
+def message_text(message: dict[str, Any]) -> str:
+    """What an answer says, written or spoken."""
+    audio = message.get("audio")
+    spoken = audio.get("transcript") if isinstance(audio, dict) else None
+    return message.get("content") or spoken or ""
+
+
+def cache_lifetime(response: dict[str, Any]) -> float | None:
+    """How many seconds a reply may be cached because of the sound in it, None
+    if there is no limit. The model server forgets a spoken answer at its
+    ``expires_at``, and refuses a conversation that refers to it from then on.
+    Half the time that is left goes to the cache, so that whoever gets the
+    answer last still has the other half to reply."""
+    limits = []
+    for choice in response.get("choices") or []:
+        audio = (choice.get("message") or {}).get("audio")
+        expires = audio.get("expires_at") if isinstance(audio, dict) else None
+        if isinstance(expires, (int, float)) and expires > 0:
+            limits.append(max(0.0, (expires - time.time()) / 2))
+    return min(limits, default=None)

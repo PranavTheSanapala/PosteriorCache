@@ -75,6 +75,7 @@ from .anthropic import (
     messages_to_chat,
     thinking_display,
 )
+from .audio import cache_lifetime
 from .backends import Backend, ChatResponse, answer_count, list_models, prompt_tokens
 from .batches import BatchError, BatchStore
 from .cache_control import CacheDirectives, parse_cache_control
@@ -468,9 +469,11 @@ def create_app(
     def store(key, body, response, category, owner, namespace, cc: CacheDirectives) -> None:
         if cc.no_store:
             return
-        cache.put(key, response, category, owner=owner, ttl=cc.ttl)
+        ttls = [t for t in (cc.ttl, cache_lifetime(response)) if t is not None]
+        ttl = min(ttls, default=None)
+        cache.put(key, response, category, owner=owner, ttl=ttl)
         # semantic entries never expire
-        if semantic is not None and cc.ttl is None and not is_completion(body):
+        if semantic is not None and ttl is None and not is_completion(body):
             semantic.put(body, response, namespace)
 
     def reply_headers(outcome: str, age: float | None) -> dict[str, str]:
@@ -581,7 +584,7 @@ def create_app(
     def streamed_usage(body: dict, acc: StreamAccumulator) -> dict[str, Any]:
         """What a streamed call used: the server's own count, else an estimate."""
         return acc.usage or partial_usage(
-            prompt_tokens(body), acc.generated_text(), acc.logprob_count or None
+            prompt_tokens(body), acc.generated_text(), acc.logprob_count or None, acc.spoken_tokens()
         )
 
     def stream_reply(chunks, outcome: str, body: dict, from_backend: bool = False,
