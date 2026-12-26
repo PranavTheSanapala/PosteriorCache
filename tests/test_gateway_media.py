@@ -76,7 +76,6 @@ def test_unreadable_images_have_no_size(data):
     ({"type": "image_url", "image_url": {"url": "https://x/y.png"}}, 37 * 37),
     ({"type": "image_url", "image_url": {"url": "data:image/png;base64,%%%"}}, 37 * 37),
     ({"type": "image_url", "image_url": None}, 37 * 37),
-    ({"type": "input_audio", "input_audio": {"data": "AAAA"}}, 0),
     ({"type": "text", "text": "hi"}, 0),
     ("junk", 0),
 ])

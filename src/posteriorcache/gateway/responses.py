@@ -91,6 +91,8 @@ def _content(content: Any) -> Any:
             if part.get("detail"):
                 image["detail"] = part["detail"]
             parts.append({"type": "image_url", "image_url": image})
+        elif kind == "input_audio" and isinstance(part.get("input_audio"), dict):
+            parts.append({"type": "input_audio", "input_audio": part["input_audio"]})
         elif kind == "input_file":
             parts += _file(part)
         else:

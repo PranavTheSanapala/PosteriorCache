@@ -1,4 +1,4 @@
-"""Images and PDFs in chat requests: what they cost in tokens, and telling
+"""Images, sound and PDFs in chat requests: what they cost in tokens, and telling
 them apart.
 
 Token counts are estimates, like the text ones. Current vision models charge
@@ -11,7 +11,8 @@ address is not fetched: it counts as one of ``UNKNOWN_SIZE``.
 A PDF is charged per page, for its text and for a picture of it. A page of
 text takes 1,500 to 3,000 tokens and its picture up to 1,568 on Claude; we
 count the middle and the maximum. One whose pages cannot be counted (sent by
-id, encrypted) counts as a single page.
+id, encrypted) counts as a single page. Sound is charged by the second, see
+audio.py.
 """
 
 from __future__ import annotations
@@ -23,6 +24,7 @@ import json
 import struct
 from typing import Any
 
+from .audio import heard_tokens
 from .pdf import page_count
 
 PATCH = 28
@@ -119,11 +121,13 @@ def _file_tokens(file: Any) -> int:
 
 
 def part_tokens(part: Any) -> int:
-    """Estimated input tokens of a content part that is an image or a file, 0
-    for any other (text is counted elsewhere, audio is not estimated)."""
+    """Estimated input tokens of a content part that is an image, a sound or a
+    file, 0 for any other (text is counted elsewhere)."""
     kind = part.get("type") if isinstance(part, dict) else None
     if kind == "file":
         return _file_tokens(part.get("file"))
+    if kind in ("input_audio", "audio_url"):
+        return heard_tokens(part)
     if kind != "image_url":
         return 0
     image = part.get("image_url")
@@ -138,7 +142,7 @@ def part_tokens(part: Any) -> int:
 
 
 def media_tokens(messages: Any) -> int:
-    """Estimated input tokens of the images and files in a conversation."""
+    """Estimated input tokens of the images, sounds and files in a conversation."""
     return sum(
         part_tokens(part)
         for m in messages

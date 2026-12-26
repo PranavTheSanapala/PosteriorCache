@@ -62,13 +62,15 @@ def _prompt_text(body: ChatRequest, show_media: Callable[[Any], str]) -> str:
         content = m.get("content", "")
         if isinstance(content, list):  # OpenAI content parts
             content = " ".join(p.get("text", "") if is_text(p) else show_media(p) for p in content)
+        if m.get("audio"):  # an earlier spoken answer, referred to by its id
+            content = f"{content or ''}{show_media(m['audio'])}"
         parts.append(f"{m.get('role', '')}: {content}")
     return "\n".join(parts)
 
 
 def prompt_tokens(body: ChatRequest) -> int:
     """Approximate input tokens of a chat request: the conversation with its
-    images and files, plus any tool definitions (sent to the model as part of the
+    images, sounds and files, plus any tool definitions (sent to the model as part of the
     prompt) and, with tools, the reasoning of earlier turns (ignored by
     servers otherwise)."""
     if is_completion(body) and isinstance(raw_prompt(body), list):
