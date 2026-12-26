@@ -265,3 +265,9 @@ Ideas brief from Kalyan, Dec 14, 2026; sources above checked the same day.
 - Claude ([vision](https://platform.claude.com/docs/en/build-with-claude/vision)) charges one token per started 28x28 patch, up to 4,784 on current models and 1,568 on older ones. OpenAI ([images and vision](https://developers.openai.com/api/docs/guides/images-vision)) charges 32x32 patches times a multiplier, or 512-pixel tiles on GPT-4o-era models. Qwen3-VL ([repository](https://github.com/QwenLM/Qwen3-VL)) uses 32x32 patches.
 - vLLM's Messages endpoint ([source](https://github.com/vllm-project/vllm/blob/main/vllm/entrypoints/anthropic/serving.py)) moves images out of tool results into a user message.
 - Our use: estimate 28x28 patches from the file header, capped at 4,784, and do the same with tool images, but after all of a turn's tool messages and labelled with the call they came from.
+
+## Documents through a chat API (2026-12-25)
+- Claude ([PDF support](https://platform.claude.com/docs/en/build-with-claude/pdf-support)) reads a page as its text (typically 1,500 to 3,000 tokens) plus a picture of it (at most 1,568).
+- OpenAI ([file inputs](https://developers.openai.com/api/docs/guides/file-inputs)) also uses text and page pictures. Its chat endpoint takes PDFs only, as `file_data` or `file_id`, never a URL; it advises sending other files' contents as text.
+- vLLM's Messages endpoint ([source](https://github.com/vllm-project/vllm/blob/main/vllm/entrypoints/anthropic/serving.py)) translates image blocks but has no case for documents.
+- Our use: text documents become tagged text, which any server can read. PDFs go on as `file` parts and are estimated at 3,818 tokens a page.

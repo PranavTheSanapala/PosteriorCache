@@ -7,6 +7,16 @@ minor versions.
 
 ## Unreleased
 
+- New: documents. `/v1/messages` takes `document` and `search_result` blocks and
+  `/v1/responses` takes `input_file` with `file_data`, also from tools; all were
+  refused with a 400. Text goes into the prompt, PDFs are sent on for the model
+  server to read. See [docs/anthropic-api.md](docs/anthropic-api.md#documents).
+- Fixed: the semantic cache could answer a question about a long document with
+  the answer to another question about it, as the shared text made the two look
+  alike. Documents in `<document>` tags must now match exactly, and only the
+  question is compared.
+- Fixed: PDFs counted as no tokens in `count_tokens`, quotes, cache-aware routing
+  and the bill for an abandoned stream. They now count by their pages.
 - Fixed: tools that return images (screenshots, charts) were refused with a 400
   on `/v1/messages` and `/v1/responses`. The images now reach the model in the
   user message after the tool results.
