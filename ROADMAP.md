@@ -129,6 +129,6 @@ See [docs/research-notes.md](docs/research-notes.md) for the ideas behind these.
 - [x] Benchmark kit for real hardware: `posteriorcache-compare` measures a running model server with and without the gateway, keeping the server's own prefix cache from favouring either ([guide](docs/gpu-benchmark.md))
 - [x] Images: tools may return them on the translated APIs, token estimates count them, cache-aware routing tells them apart, and the semantic cache reuses answers to reworded questions about the same image ([docs](docs/anthropic-api.md))
 - [x] Documents: `document` and `search_result` blocks on `/v1/messages`, `input_file` on `/v1/responses`, PDFs in token estimates, and a semantic cache that never mixes up questions about a long document ([docs](docs/anthropic-api.md#documents))
-- [ ] Optional PDF text extraction in the gateway, for model servers that cannot read PDFs
+- [x] Optional PDF text extraction in the gateway (`--read-pdfs`), for model servers that cannot read PDFs: each file is read once, in a process with a time and memory limit ([docs](docs/anthropic-api.md#pdfs-for-servers-that-cannot-read-them))
 - [ ] Run the kit on a real GPU and publish the report (needs GPU access)
 - [ ] v1.0.0: tag and GitHub release once the release candidate has settled

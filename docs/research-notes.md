@@ -271,3 +271,8 @@ Ideas brief from Kalyan, Dec 14, 2026; sources above checked the same day.
 - OpenAI ([file inputs](https://developers.openai.com/api/docs/guides/file-inputs)) also uses text and page pictures. Its chat endpoint takes PDFs only, as `file_data` or `file_id`, never a URL; it advises sending other files' contents as text.
 - vLLM's Messages endpoint ([source](https://github.com/vllm-project/vllm/blob/main/vllm/entrypoints/anthropic/serving.py)) translates image blocks but has no case for documents.
 - Our use: text documents become tagged text, which any server can read. PDFs go on as `file` parts and are estimated at 3,818 tokens a page.
+
+## Reading PDFs that strangers send (2026-12-26)
+- Text extraction is an attack surface in any library: pypdf's [CVE-2026-49461](https://access.redhat.com/security/cve/CVE-2026-49461) lets a self-referencing form eat all memory while its text is extracted.
+- One informal test ([7 Python extractors](https://dev.to/onlyoneaman/i-tested-7-python-pdf-extractors-so-you-dont-have-to-2025-edition-akm), a single one-page file) has pypdfium2 at about 0.003 s a page and pypdf at 0.024 s, with cleaner spacing from pypdfium2.
+- Our use: pypdfium2, in a new process per file with a time and memory limit. Starting it costs most of the 80 ms a short PDF takes, so the text is kept: a conversation sends the whole file again with every question.

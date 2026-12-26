@@ -26,7 +26,7 @@ the default temperature is 1.
 | `instructions` | leading `system` message |
 | `input` string or items, `developer` role | `messages`, `system` role |
 | `input_text` / `input_image` (URL or data URL) | text / `image_url` |
-| `input_file` with `file_data` | a `file` part for a PDF, [tagged text](anthropic-api.md#documents) for any UTF-8 file |
+| `input_file` with `file_data` | a `file` part for a PDF ([or its text](anthropic-api.md#pdfs-for-servers-that-cannot-read-them)), [tagged text](anthropic-api.md#documents) for any UTF-8 file |
 | images and PDFs in a `function_call_output` | the user message after the `tool` messages, labelled with the call id |
 | `function_call`, `function_call_output` items | `tool_calls`, `tool` messages |
 | `reasoning` items | `reasoning_content` / `reasoning` ([below](#reasoning)) |

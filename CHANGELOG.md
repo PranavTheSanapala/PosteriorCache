@@ -7,6 +7,10 @@ minor versions.
 
 ## Unreleased
 
+- New: `--read-pdfs` sends a PDF's text to the model server instead of the file,
+  on every chat API, for servers that cannot read PDFs. Each PDF is read once, in
+  a process with a time and memory limit. Needs the new `pdf` extra. See
+  [docs/anthropic-api.md](docs/anthropic-api.md#pdfs-for-servers-that-cannot-read-them).
 - New: documents. `/v1/messages` takes `document` and `search_result` blocks and
   `/v1/responses` takes `input_file` with `file_data`, also from tools; all were
   refused with a 400. Text goes into the prompt, PDFs are sent on for the model

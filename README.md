@@ -135,6 +135,9 @@ For reasoning models, `--reasoning-control openai|vllm|deepseek` lets Anthropic
 SDK clients set how much the model reasons
 ([docs](docs/anthropic-api.md#how-much-the-model-reasons)).
 
+For model servers that cannot read PDFs, `--read-pdfs` sends their text instead
+([docs](docs/anthropic-api.md#pdfs-for-servers-that-cannot-read-them)).
+
 ### Streaming
 
 `stream: true` requests are served as server-sent events. Cache hits replay as

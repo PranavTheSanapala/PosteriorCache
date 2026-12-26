@@ -7,6 +7,7 @@ it to Anthropic's shape, so both SDKs raise their usual exceptions.
 | What happened | Status | `code` |
 | --- | --- | --- |
 | Body is not JSON | 400 | `invalid_json` |
+| A PDF that `--read-pdfs` cannot read | 400 | `unreadable_pdf` |
 | Body is not an object, `messages` unreadable, bad deadline header | 400 | `invalid_request` |
 | Model server refused the request (4xx) | the server's own | the server's own, with its message |
 | Model server failed (5xx) | the server's own | the server's own, with its message |
