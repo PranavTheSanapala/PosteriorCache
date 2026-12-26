@@ -10,6 +10,8 @@ minor versions.
 - Fixed: tools that return images (screenshots, charts) were refused with a 400
   on `/v1/messages` and `/v1/responses`. The images now reach the model in the
   user message after the tool results.
+- New: the semantic cache also answers reworded questions about the same image,
+  and questions sent as text parts instead of a string. It used to skip both.
 - Fixed: images counted as no tokens at all in `count_tokens`, in quotes and in
   the bill for a stream the client abandons. They are now estimated from their
   size. A finished reply is still billed by the model server's own count.

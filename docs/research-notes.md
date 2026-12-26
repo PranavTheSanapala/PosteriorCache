@@ -260,3 +260,8 @@ Ideas brief from Kalyan, Dec 14, 2026; sources above checked the same day.
 - vLLM ([bench serve](https://docs.vllm.ai/en/latest/cli/bench/serve/)) sends its warmup requests with their own `cache_salt`, so that they do not prime the prefix cache for the measured run.
 - NVIDIA AIPerf ([cache-bust targets](https://docs.nvidia.com/aiperf/v0.14.0/reference/cache-bust-targets.md)) puts a marker in the system message instead, which works on any server, and warns that cross-session reuse skews latency.
 - Our use: `posteriorcache-compare` tags the start of every prompt per run. Without it, whichever path runs second inherits the first one's prefill.
+
+## What an image costs (2026-12-25)
+- Claude ([vision](https://platform.claude.com/docs/en/build-with-claude/vision)) charges one token per started 28x28 patch, up to 4,784 on current models and 1,568 on older ones. OpenAI ([images and vision](https://developers.openai.com/api/docs/guides/images-vision)) charges 32x32 patches times a multiplier, or 512-pixel tiles on GPT-4o-era models. Qwen3-VL ([repository](https://github.com/QwenLM/Qwen3-VL)) uses 32x32 patches.
+- vLLM's Messages endpoint ([source](https://github.com/vllm-project/vllm/blob/main/vllm/entrypoints/anthropic/serving.py)) moves images out of tool results into a user message.
+- Our use: estimate 28x28 patches from the file header, capped at 4,784, and do the same with tool images, but after all of a turn's tool messages and labelled with the call they came from.
