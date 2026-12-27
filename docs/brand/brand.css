@@ -30,7 +30,7 @@ a { color: inherit; }
 html { scroll-padding-top: 88px; }
 body { margin: 0; font-family: var(--font-sans); background: var(--paper); color: var(--ink); font-size: 16px; line-height: 1.55; -webkit-font-smoothing: antialiased; }
 h1, h2, h3 { margin: 0; font-weight: 420; text-wrap: balance; }
-h1 { font-size: clamp(44px, 8vw, 112px); line-height: .98; letter-spacing: -.045em; }
+h1 { font-size: clamp(42px, 6.6vw, 92px); line-height: .98; letter-spacing: -.045em; }
 h2 { font-size: clamp(32px, 4.2vw, 56px); line-height: 1.04; letter-spacing: -.036em; }
 h3 { font-size: 21px; line-height: 1.25; letter-spacing: -.014em; }
 p { text-wrap: pretty; }
@@ -40,7 +40,7 @@ a { text-underline-offset: 3px; text-decoration-thickness: 1px; }
 ::selection { background: var(--work); color: #fff; }
 
 .wrap { width: 100%; max-width: 1312px; margin-inline: auto; padding-inline: clamp(16px, 3vw, 40px); }
-.section { padding-block: clamp(64px, 9vw, 136px); }
+.section { padding-block: clamp(60px, 7.5vw, 112px); }
 .on-black {
   --paper: #151513; --ink: #f6f5f2; --soft: #aeaaa1; --line: rgb(255 255 255 / .15); --pale: #5a5750; --wait: #45423c; --work: #8d9dff;
   background: #151513; color: var(--ink);
@@ -108,7 +108,7 @@ details > summary::-webkit-details-marker { display: none; }
 /* One read of the weights. */
 @keyframes read { from { clip-path: inset(0 100% 0 0); } to { clip-path: inset(0); } }
 .read { animation: read 1.4s linear infinite; }
-@keyframes playhead { from { left: 0; } to { left: 100%; } }
+@keyframes playhead { to { transform: translateX(100%); } }
 .playhead { animation: playhead linear infinite; }
 
 /* The product window settles into place as it scrolls in. It is usable throughout. */
@@ -127,7 +127,7 @@ details > summary::-webkit-details-marker { display: none; }
 
 /* Pieces Waitstate builds with utility classes, written out for plain pages. */
 .stone { background: var(--stone); } .plaster { background: var(--plaster); position: relative; overflow: hidden; } .mist { background: var(--mist); }
-.light { position: absolute; inset: 0; width: 100%; height: 100%; }
+.light { position: absolute; inset: 0 0 auto; width: 100%; height: 100%; max-height: 1000px; mask-image: linear-gradient(#000 70%, transparent); }
 .soft { color: var(--soft); }
 .btn { text-decoration: none; }
 .nav { position: sticky; top: 0; z-index: 40; }
@@ -147,3 +147,6 @@ details > summary::-webkit-details-marker { display: none; }
 .steps li > div { display: grid; grid-template-rows: 0fr; transition: grid-template-rows .5s var(--ease); } .steps li > div > p { overflow: hidden; margin: 0; max-width: 46ch; color: var(--soft); }
 .steps li:has([aria-expanded='true']) > div { grid-template-rows: 1fr; } .steps li:has([aria-expanded='true']) > div > p { padding-bottom: 20px; }
 .steps .fill { position: absolute; left: 0; bottom: -1px; width: 100%; height: 1px; background: var(--ink); }
+/* Content comes into focus as it rises past the foot of the window. <div class="foot"></div> before the footer, which needs position: relative and z-index: 30. */
+.foot { position: fixed; inset: auto 0 0; height: 72px; z-index: 20; pointer-events: none; backdrop-filter: blur(7px); mask-image: linear-gradient(transparent, #000); }
+@media (max-width: 767px) { .foot { display: none; } }

@@ -11,6 +11,18 @@ const escape = s => s.replace(/[&<>"]/g, c => `&#${c.charCodeAt(0)};`);
 document.querySelectorAll(".light").forEach(createLight);
 reveal();
 
+// The nav is black at the very top, then takes the colour of the section under it.
+const nav = document.querySelector(".nav");
+const sections = [...document.querySelectorAll("main > section, footer")];
+function tint() {
+  const under = sections.findLast(s => s.getBoundingClientRect().top <= nav.offsetHeight);
+  const top = scrollY < 8 || !under || under.matches("footer");
+  nav.classList.toggle("on-black", top);
+  nav.style.backgroundColor = top ? "" : getComputedStyle(under).backgroundColor.replace("rgba(0, 0, 0, 0)", "#fff");
+}
+addEventListener("scroll", tint, { passive: true });
+tint();
+
 /** Calls tick every ms while the element is on screen and the button says so. */
 function player(button, element, ms, tick) {
   let playing = !still, visible = false;

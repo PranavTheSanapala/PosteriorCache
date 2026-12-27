@@ -40,7 +40,7 @@
         <ol class="rows" id="rows"></ol></div>
         <aside class="look" id="look" aria-label="Selected request"></aside>
       </div>
-      <div class="foot"><p class="small soft">A recording of <span class="mono">softmaxx-demo</span>: 200 support questions through the real gateway. The model behind it is a stand-in with simulated speed.</p><button class="btn" id="play-log">Pause</button></div>
+      <div class="strip"><p class="small soft">A recording of <span class="mono">softmaxx-demo</span>: 200 support questions through the real gateway. The model behind it is a stand-in with simulated speed.</p><button class="btn" id="play-log">Pause</button></div>
     </div>
     <div id="mem" hidden>
       <div class="pair">
@@ -50,7 +50,7 @@
       <div class="dials"><p id="verdict"></p>
         <label for="oneoff"><span id="oneoffv"></span><input type="range" id="oneoff" min="0" max="80" step="10" value="40"></label>
         <label for="size"><span id="sizev"></span><input type="range" id="size" min="3" max="8" value="6"></label></div>
-      <div class="foot"><p class="small soft">Blue is a popular question. Grey is a one-off nobody will ask again. Taller means just reused. A simulation in your browser, running the same keep-or-skip rule as the Python code.</p><button class="btn" id="play-mem">Pause</button></div>
+      <div class="strip"><p class="small soft">Blue is a popular question. Grey is a one-off nobody will ask again. Taller means just reused. A simulation in your browser, running the same keep-or-skip rule as the Python code.</p><button class="btn" id="play-mem">Pause</button></div>
     </div>
   </div>
 </div></section>
@@ -84,13 +84,9 @@
   <table class="table res"><thead><tr><th>What changed</th><th>Before and after</th><th>How it was tested</th><th>Source</th></tr></thead><tbody id="res"></tbody></table>
 </div></section>
 
-<section class="section"><div class="wrap">
-  <div class="head"><h2 class="reveal">What didn't work is written up too</h2><p class="lede soft">Three ideas that sounded right and lost when tested.</p></div>
-  <div class="trio">
-    <a class="card mist" href="https://github.com/PranavTheSanapala/softmaxx/blob/main/docs/results/session-policy-sweep.md"><p class="num">−23 points</p><h3>Keeping the most-used items</h3><p class="soft">Reuse fell on multi-turn chats, because finished conversations still look popular.</p><span class="link">Read the test</span></a>
-    <a class="card mist" href="https://github.com/PranavTheSanapala/softmaxx/blob/main/docs/results/cost-routing.md"><p class="num">Off by default</p><h3>Charging for slowing others down</h3><p class="soft">Two routing rules built on this moved work to the expensive server and saved nothing.</p><span class="link">Read the test</span></a>
-    <a class="card mist" href="https://github.com/PranavTheSanapala/softmaxx#replaying-a-real-production-trace"><p class="num">2,517 to 2,516 s</p><h3>Cutting GPU time on real chats</h3><p class="soft">Better memory shortened waits but barely moved GPU time. Writing long answers dominates the work.</p><span class="link">Read the test</span></a>
-  </div>
+<section class="section"><div class="wrap split">
+  <div><h2 class="reveal">What didn't work is written up too</h2><p class="lede soft" style="margin-top:20px">Three ideas that sounded right and lost when tested.</p></div>
+  <ul class="lost"><li><p class="num">−23 points</p><div><h3>Keeping the most-used items</h3><p class="soft">Reuse fell on multi-turn chats, because finished conversations still look popular.</p><a class="link" href="https://github.com/PranavTheSanapala/softmaxx/blob/main/docs/results/session-policy-sweep.md" aria-label="Read the test: Keeping the most-used items">Read the test</a></div></li><li><p class="num">Off by default</p><div><h3>Charging for slowing others down</h3><p class="soft">Two routing rules built on this moved work to the expensive server and saved nothing.</p><a class="link" href="https://github.com/PranavTheSanapala/softmaxx/blob/main/docs/results/cost-routing.md" aria-label="Read the test: Charging for slowing others down">Read the test</a></div></li><li><p class="num">2,517 to 2,516 s</p><div><h3>Cutting GPU time on real chats</h3><p class="soft">Better memory shortened waits but barely moved GPU time. Writing long answers dominates the work.</p><a class="link" href="https://github.com/PranavTheSanapala/softmaxx#replaying-a-real-production-trace" aria-label="Read the test: Cutting GPU time on real chats">Read the test</a></div></li></ul>
 </div></section>
 
 <section class="section plaster" style="overflow:visible"><div class="wrap">
@@ -109,6 +105,7 @@
 </div></section>
 </main>
 
+<div class="foot"></div>
 <footer class="on-black"><div class="wrap" style="padding-block:clamp(56px,7vw,104px) 0">
   <div class="links">
     <div><h3 style="margin-bottom:16px">Try it without a GPU</h3><pre class="code" style="background:#201f1c;min-height:0"><code>git clone https://github.com/PranavTheSanapala/softmaxx
