@@ -535,8 +535,11 @@ class ReplicaRouter:
     async def rerank(self, body: dict[str, Any]) -> dict[str, Any]:
         return await self._pooled("rerank", body)
 
+    async def score(self, body: dict[str, Any]) -> dict[str, Any]:
+        return await self._pooled("score", body)
+
     async def _pooled(self, method: str, body: dict[str, Any]) -> dict[str, Any]:
-        """Embedding and rerank calls go to the least-loaded healthy replica,
+        """Embedding, rerank and score calls go to the least-loaded healthy replica,
         failing over like chat calls; they skip prefix affinity and SLO cost
         tracking."""
         tried: set[int] = set()

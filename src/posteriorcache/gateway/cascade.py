@@ -330,6 +330,8 @@ class CascadeBackend:
             self.embed = self._embed  # only advertised when a tier serves embeddings
         if hasattr(large, "rerank") or hasattr(small, "rerank"):
             self.rerank = self._rerank
+        if hasattr(large, "score") or hasattr(small, "score"):
+            self.score = self._score
         self.cost_ratio = cost_ratio
         self.policy = policy
         self.accept = accept or (lambda r: default_accept(r, min_logprob))
@@ -359,6 +361,8 @@ class CascadeBackend:
             "embed_large": 0,
             "rerank_small": 0,
             "rerank_large": 0,
+            "score_small": 0,
+            "score_large": 0,
         }
         self.small_tokens = 0
         self.large_tokens = 0
@@ -650,8 +654,11 @@ class CascadeBackend:
     async def _rerank(self, body: dict) -> dict:
         return await self._pooled("rerank", body)
 
+    async def _score(self, body: dict) -> dict:
+        return await self._pooled("score", body)
+
     async def _pooled(self, method: str, body: dict) -> dict:
-        """Embeddings and reranking are not cascaded: a request naming the
+        """Embeddings, reranking and scoring are not cascaded: a request naming the
         small model goes to the small tier, anything else to the large tier
         (whichever serves the method if only one does). The cascade alias is
         not such a model, so it is replaced by the chosen tier's pinned one."""

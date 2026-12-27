@@ -318,7 +318,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--rerank-cache",
         choices=RERANK_MODES,
         default="documents",
-        help="/v1/rerank: keep a score per query and document (default), or per query and "
+        help="/v1/rerank and /v1/score: keep a score per query and document (default), or per query and "
         "whole candidate list (lists; for rerankers that read the candidates together, "
         "such as jina-reranker-v3), or nothing (off)",
     )
@@ -326,7 +326,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--rerank-cache-size",
         type=int,
         default=200_000,
-        help="/v1/rerank: scores (with lists: lists of scores) kept (default 200000)",
+        help="/v1/rerank and /v1/score: scores (with lists: lists of scores) kept (default 200000)",
     )
     p.add_argument(
         "--batch-state-dir",

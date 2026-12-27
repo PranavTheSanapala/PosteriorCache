@@ -329,7 +329,8 @@ def create_app(
     is cached on its own (:mod:`.embeddings`), so only inputs nobody has
     embedded yet go upstream. Pass ``embeddings`` to size the cache.
     ``/v1/rerank`` works the same way when the backend has ``rerank()``, with
-    a score per query and document (:mod:`.rerank`).
+    a score per query and document (:mod:`.rerank`), and ``/v1/score`` reads
+    the same scores when it has ``score()``.
 
     ``honest_usage`` rewrites the ``usage`` of answers served without a backend
     call (hit, semantic, coalesced): the prompt is reported as cached tokens and
@@ -1409,6 +1410,15 @@ def create_app(
         serve = partial(rerank.rerank, show_documents=not request.url.path.endswith("/v2/rerank"))
         return await per_item_reply(request, serve, backend.rerank)  # type: ignore[attr-defined]
 
+    @app.post("/score", response_model=None)
+    @app.post("/v1/score", response_model=None)
+    async def create_score(request: Request) -> JSONResponse:
+        """vLLM's score API: a score per pair of texts, from the cache that
+        reranking fills."""
+        if rerank is None or not hasattr(backend, "score"):
+            return not_served("scoring")
+        return await per_item_reply(request, rerank.score, backend.score)
+
     @app.post("/v1/lint")
     async def lint(request: Request) -> dict[str, Any]:
         """Check a chat request's layout for prefix-cache busters."""
@@ -1814,7 +1824,11 @@ def render_prometheus(
     if rerank is not None:
         rs = rerank.stats()
         lines += [
-            "# HELP posteriorcache_rerank_documents_total Documents to rank by how they were scored.",
+            "# HELP posteriorcache_rerank_requests_total Requests for scores by API.",
+            "# TYPE posteriorcache_rerank_requests_total counter",
+            f'posteriorcache_rerank_requests_total{{api="rerank"}} {rs["requests"] - rs["score_requests"]}',
+            f'posteriorcache_rerank_requests_total{{api="score"}} {rs["score_requests"]}',
+            "# HELP posteriorcache_rerank_documents_total Documents to rank or score by how it was done.",
             "# TYPE posteriorcache_rerank_documents_total counter",
         ]
         for k in ("hits", "coalesced", "duplicates", "upstream_inputs"):

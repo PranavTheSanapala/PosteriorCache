@@ -3,12 +3,18 @@
 import asyncio
 import json
 
+import httpx
 import pytest
+from fastapi.testclient import TestClient
 from settling import settle
 
-from posteriorcache.gateway.backends import MockBackend
+from posteriorcache.gateway.app import create_app
+from posteriorcache.gateway.backends import MockBackend, OpenAICompatibleBackend
+from posteriorcache.gateway.cascade import CascadeBackend
 from posteriorcache.gateway.errors import BadRequest
+from posteriorcache.gateway.ledger import SpendLedger
 from posteriorcache.gateway.rerank import RerankService
+from posteriorcache.gateway.router import ReplicaRouter
 
 DOCS = ["paris is the capital of france", "berlin has many lakes", "the capital of france is paris"]
 ASK = {"model": "r", "queries": "capital of france", "documents": DOCS}
@@ -160,3 +166,98 @@ def test_bad_requests_go_nowhere(change):
     with pytest.raises(BadRequest):
         run(service(backend).score({**ASK, **change}))
     assert backend.seen == []
+
+
+# --- the gateway -----------------------------------------------------------
+
+
+def test_gateway_serves_scores_from_what_rerank_cached():
+    backend = Recorder()
+    client = TestClient(create_app(backend))
+    client.post("/v1/rerank", json=RANK)
+    r = client.post("/v1/score", json=ASK)
+    assert r.status_code == 200 and r.headers["x-posteriorcache"] == "hit"
+    assert r.json()["object"] == "list" and scores(r.json()) == scores(direct(ASK))
+    r = client.post("/score", json={**ASK, "documents": [*DOCS, "new"]})
+    assert r.headers["x-posteriorcache"] == "partial"
+    assert r.headers["x-posteriorcache-inputs-cached"] == "3/4"
+    r = client.post("/score", json=ASK, headers={"Cache-Control": "no-store"})
+    assert r.headers["x-posteriorcache"] == "bypass" and len(backend.seen) == 2
+    stats = client.get("/stats").json()["rerank"]
+    assert (stats["requests"], stats["score_requests"]) == (4, 3)
+    metrics = client.get("/metrics").text
+    assert 'posteriorcache_rerank_requests_total{api="rerank"} 1' in metrics
+    assert 'posteriorcache_rerank_requests_total{api="score"} 3' in metrics
+
+
+@pytest.mark.parametrize("change", BAD, ids=json.dumps)
+def test_gateway_refuses_bad_requests(change):
+    r = TestClient(create_app(Recorder())).post("/v1/score", json={**ASK, **change})
+    assert r.status_code == 400 and r.json()["error"]["code"] == "invalid_input"
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        {}, {"data": [{"index": 0}]}, {"data": [{"index": 0, "score": 1}]},
+        {"data": [{"index": i, "score": float("nan")} for i in range(3)]},
+        {"results": [{"index": i, "relevance_score": 1} for i in range(3)]},
+    ],
+    ids=["empty", "no-score", "too-few", "nan", "a-ranking"],
+)
+def test_unusable_replies_are_a_502_and_not_cached(reply):
+    app = create_app(Recorder(reply))
+    assert TestClient(app).post("/v1/score", json=ASK).status_code == 502
+    assert len(app.state.rerank.cache) == 0
+
+
+def test_backend_without_scores_is_a_404():
+    class RerankOnly:
+        async def complete(self, body):
+            return {}
+
+        async def rerank(self, body):
+            return {}
+
+    r = TestClient(create_app(RerankOnly())).post("/v1/score", json=ASK)
+    assert r.status_code == 404 and "scoring" in r.json()["error"]["message"]
+
+
+def test_a_pair_is_billed_once_across_both_apis():
+    ledger = SpendLedger(prices={"r": (1.0, 0.0)})
+    client = TestClient(create_app(MockBackend(time_scale=0), ledger=ledger))
+    used = client.post("/v1/score", json=ASK).json()["usage"]["total_tokens"]
+    client.post("/v1/rerank", json=RANK)
+    client.post("/v1/score", json=ASK)
+    assert sum(row.billed_input_tokens for row in ledger.rows.values()) == used
+
+
+def test_openai_backend_posts_beside_the_chat_endpoint_and_errors_come_through():
+    def server(request):
+        assert str(request.url) == "http://up/v1/score"
+        if json.loads(request.content)["model"] != "r":
+            return httpx.Response(404, json={"error": {"message": "no such model"}})
+        return httpx.Response(200, json=answer)
+
+    answer = direct(ASK)
+    backend = OpenAICompatibleBackend("http://up/v1")
+    backend.client = httpx.AsyncClient(transport=httpx.MockTransport(server), base_url="http://up/v1/")
+    client = TestClient(create_app(backend))
+    assert scores(client.post("/v1/score", json=ASK).json()) == scores(answer)
+    r = client.post("/v1/score", json={**ASK, "model": "x"})
+    assert r.status_code == 404 and r.json()["error"]["message"] == "no such model"
+
+
+def test_router_fails_over_and_cascade_picks_a_tier():
+    class Down(MockBackend):
+        async def score(self, body):
+            raise httpx.ConnectError("down")
+
+    router = ReplicaRouter([Down(), Recorder()], policy="least_loaded")
+    assert scores(run(router.score(ASK))) == scores(direct(ASK)) and router.retries == 1
+    small, large = Recorder(), Recorder()
+    cascade = CascadeBackend(small, large, small_model="s", large_model="l", alias="auto")
+    for model in ("s", "auto", "r"):
+        run(cascade.score({**ASK, "model": model}))
+    assert [b["model"] for b in small.seen] == ["s"]
+    assert [b["model"] for b in large.seen] == ["l", "r"]
