@@ -133,5 +133,6 @@ See [docs/research-notes.md](docs/research-notes.md) for the ideas behind these.
 - [x] Sound: recordings count by the second in quotes and routing, and spoken answers are streamed, billed and cached only while the client can still reply to them ([docs](docs/audio.md))
 - [x] Video: clips count by length and frame size in quotes and routing, and turns that only name earlier media go to the replica that has them ([docs](docs/video.md))
 - [x] `/v1/rerank` with a score cache per query and document: with popular queries over a changing knowledge base, 6x less modelled compute than no cache and 2.2x less than caching whole requests ([results](docs/results/rerank-cache.md))
+- [x] `/v1/score` on the same cache, so a pair scored for one API is free for the other, and Batch API lines for embeddings, reranking and scoring ([docs](docs/results/rerank-cache.md#scores-without-a-ranking-v1score))
 - [ ] Run the kit on a real GPU and publish the report (needs GPU access)
 - [ ] v1.0.0: tag and GitHub release once the release candidate has settled

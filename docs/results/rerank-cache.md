@@ -68,5 +68,35 @@ curl -s localhost:8080/v1/rerank -H 'content-type: application/json' -d '{
 - A reply that lacks a score for some document is refused with a 502 and not
   cached.
 
-Checked with Cohere's Python SDK (7.4.0, both clients) against the gateway's mock
+## Scores without a ranking (`/v1/score`)
+
+vLLM's score API runs the same models and returns a score per pair, unsorted. Use
+it to filter by a threshold, to find near-duplicates, or to grade answers in an
+evaluation. The gateway serves it at `/score` and `/v1/score`:
+
+```bash
+curl -s localhost:8080/v1/score -H 'content-type: application/json' -d '{
+  "model": "BAAI/bge-reranker-v2-m3",
+  "queries": ["capital of france", "lakes in germany"],
+  "documents": ["Paris is the capital of France.", "Berlin has many lakes."]}'
+```
+
+- `queries` is one text for all `documents`, or a list with one for each. vLLM's
+  other names work too: `queries`/`items`, `text_1`/`text_2`, `data_1`/`data_2`.
+- **It shares the cache with `/v1/rerank`.** A pair scored through one is free
+  through the other, if the model and options are the same. Their documents and
+  scores are counted together in `/stats` and `/metrics`;
+  `posteriorcache_rerank_requests_total{api}` tells the two APIs apart.
+- Only pairs nobody has scored go upstream, in one call to `<upstream>/score`. If
+  they all have the same query, it is sent once.
+- With `--rerank-cache lists`, one query over many documents is cached as a list,
+  and a list of pairs as pairs, because that is how vLLM's jina-reranker-v3 reads
+  them.
+- SGLang's `/v1/score` is a different API: it asks a chat model for the odds of
+  given tokens (`label_token_ids`). Such requests are refused with a 400.
+
+`/v1/score` was checked over HTTP against the mock backend, not with a real
+reranker. The request and reply formats come from vLLM's source.
+
+`/v1/rerank` was checked with Cohere's Python SDK (7.4.0, both clients) against the gateway's mock
 backend, not with a real reranker.

@@ -292,3 +292,9 @@ Ideas brief from Kalyan, Dec 14, 2026; sources above checked the same day.
 - Cohere ([v2 reference](https://docs.cohere.com/v2/reference/rerank)) returns an index and a score only, and advises at most 1,000 documents a request.
 - jina-reranker-v3 ([arXiv:2509.25085](https://arxiv.org/abs/2509.25085)) reads the query and all candidates in one context window, so its scores are not independent.
 - Our use: one cached score per query and document by default, and per candidate list with `--rerank-cache lists`.
+
+## Scoring pairs of texts (2026-12-26)
+- vLLM's `/score` ([protocol](https://github.com/vllm-project/vllm/blob/main/vllm/entrypoints/pooling/scoring/protocol.py)) takes one query for N documents or N pairs, under four sets of field names, and runs the same code as `/rerank`, so their scores can share a cache.
+- For jina-reranker-v3 vLLM ([io_processor](https://github.com/vllm-project/vllm/blob/main/vllm/entrypoints/pooling/scoring/io_processor.py)) puts one query's documents in one prompt, but gives each pair of a list its own. Sending pairs that share a query as one query would change their scores.
+- SGLang's `/v1/score` ([decision models](https://lmsysorg.mintlify.app/docs/supported-models/decision_models.md)) and vLLM's [`/generative_scoring`](https://docs.vllm.ai/en/latest/serving/online_serving/generative_scoring/) score `label_token_ids` with a chat model instead.
+- vLLM's [batch runner](https://github.com/vllm-project/vllm/blob/main/examples/features/openai_batch/README.md) takes embeddings, score and rerank lines, not just chat.

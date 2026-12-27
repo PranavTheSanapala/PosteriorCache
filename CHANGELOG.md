@@ -7,6 +7,9 @@ minor versions.
 
 ## Unreleased
 
+- New: `/v1/score` (also `/score`), vLLM's API for scoring pairs of texts, from the
+  same cache as `/v1/rerank`. See
+  [docs/results/rerank-cache.md](docs/results/rerank-cache.md#scores-without-a-ranking-v1score).
 - New: the Batch API takes lines for `/v1/embeddings`, `/v1/rerank` and `/v1/score`.
 - New: `/v1/rerank` (also `/rerank` and Cohere's `/v2/rerank`), with a cache of
   scores per query and document: only documents not yet scored for a query go
