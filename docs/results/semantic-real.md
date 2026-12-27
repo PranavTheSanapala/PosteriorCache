@@ -1,9 +1,11 @@
 # The semantic cache on real questions
 
-**In short: with the built-in text comparison it saves 1 to 9% of the calls, and by the
-human labels 4 to 7 of every 100 answers it serves belong to another question. The
-version that learns a safe threshold serves nothing. Leave it off unless a slightly
-wrong answer is harmless.** Exact repeats are a different cache and are not affected.
+**In short: compare questions by meaning, not by spelling. With a small embedding model
+(`--semantic-embeddings`) the cache saves 36% of the calls at the error rate where the
+built-in text comparison saves 4.5%: by the human labels, 4 to 5 of every 100 served
+answers belong to another question. The version that learns a safe threshold serves
+nothing either way. No setting is free of wrong answers, so leave the cache off where
+one does harm.** Exact repeats are a different cache and are not affected.
 
 Our earlier numbers ([learned threshold](verified-semantic-cache.md),
 [judges](semantic-judges.md)) came from questions and answers we had made up. Made-up
@@ -22,7 +24,45 @@ answers cannot be wrong in ways we did not think of.
   answers. As a check, the first 250 questions also went through a running gateway in
   front of the model at 0.70: it answered 15 from the cache, the same 15 as the replay.
 
-## Fixed threshold (`--semantic-threshold`)
+## By meaning (`--semantic-embeddings`)
+
+Vectors from Qwen3-Embedding-0.6B on the same vLLM and CPU cores, no instruction prefix.
+
+| threshold | calls saved | served answers that were wrong |
+| --- | --- | --- |
+| 0.98 | 1.9% | 0.0% |
+| 0.97 | 4.7% | 2.1% |
+| 0.96 | 8.2% | 2.8% |
+| 0.95 (default) | 12.3% | 2.8% |
+| 0.94 | 16.7% | 2.9% |
+| 0.92 | 26.3% | 3.7% |
+| 0.90 | 36.2% | 4.4% |
+| 0.88 | 45.4% | 5.8% |
+| 0.85 | 57.6% | 8.7% |
+| 0.80 | 73.9% | 16.0% |
+
+- **The scale belongs to the model.** 0.90 here says nothing about 0.90 with another
+  embedding model. Measure on your own questions before going below the default.
+- **The labels could flatter this one**, since two different questions can share an intent.
+  So Claude, not a person, read 150 served pairs of one order at 0.90, 50 from each of
+  three similarity ranges. Three were clear mistakes, two of which the labels had missed:
+  "Use credit card to transfer money" got the answer to "Help me transfer money **to** my
+  credit card". Most pairs the labels do call wrong are the same question under two
+  labels ("How do I find the exchange rate?" and "Where do I find the exchange rate?").
+- **What it still gets wrong** are details: "My cash withdrawal was **partly** declined"
+  gets the answer for a declined one, an exchange rate at an ATM that for a purchase.
+- Numbers are the detail we can check, so the gateway never matches questions whose digits
+  differ ("order 1041", "order 1042"). Numbers written as words are not caught.
+- **In the running gateway**, with both real models behind it, the first 250 questions at
+  0.90 gave 21 answers from the cache. A second run, with the real embedding model and a
+  stand-in for the chat model, served exactly the 21 questions the replay does.
+- **Cost:** a question that is not an exact repeat waits for its vector, 83 ms on average
+  here, on CPU cores shared with the chat model. A match took 65 ms (median) instead of
+  3.4 s. Finding the nearest of 5,000 vectors takes 0.9 ms. When the embedding server was
+  killed, requests went on as ordinary misses.
+- These questions are short and about one bank. Long prompts were not measured.
+
+## By spelling (`--semantic-threshold` alone)
 
 | threshold | calls saved | served answers that were wrong |
 | --- | --- | --- |
@@ -69,8 +109,24 @@ similarity on they agree. That comparison, the judge, is what fails:
   mean the same, Qwen3-1.7B said yes to 250 of 258 rewordings, and also to 33 of 42
   different questions. A larger model may do better; we have not measured one.
 
-What could change this is comparing by meaning, with an embedding model. That is the next
-step in the [roadmap](../../ROADMAP.md).
+Comparing the questions by meaning removes that limit, but not the judge's:
+
+| judge, questions compared by meaning | says "same" when the intent is the same | says "same" when it is not | calls saved at a 2%, 5%, 10% budget |
+| --- | --- | --- | --- |
+| jaccard | 3% | 1% | none |
+| embedding | 8% | 2% | none |
+| idf | 12% | 5% | none |
+| anchored (default) | 34% | 15% | none |
+| human labels | 100% | 0% | 0%, 6.5% (4.1% wrong), 40.8% (6.2% wrong) |
+
+- With labels that are right, learning works and stays within its budget. The gateway has
+  no source of such labels today.
+- Comparing the two *answers* by meaning is no way out. At a similarity of 0.85 the
+  embedding model calls 51% of the answers to one intent the same, and 43% of the answers
+  to two intents: one-sentence answers of a small model look alike whatever was asked.
+
+So use a fixed threshold. What becomes of the learned one is in the
+[roadmap](../../ROADMAP.md).
 
 ## Run it again
 
@@ -81,5 +137,11 @@ docker run -d --network host --shm-size 4g -e VLLM_CPU_KVCACHE_SPACE=3 \
 python benchmarks/semantic_real.py record --answers answers.jsonl   # about 15 minutes
 python benchmarks/semantic_real.py replay --answers answers.jsonl   # under 2 minutes
 python benchmarks/semantic_real.py replay --answers answers.jsonl --show 0.8  # the wrong pairs
+# by meaning: serve Qwen/Qwen3-Embedding-0.6B the same way, with --runner pooling --port 8001
+python benchmarks/semantic_real.py embed --base-url http://localhost:8001/v1 \
+  --model Qwen/Qwen3-Embedding-0.6B --vectors vectors.npz           # under a minute
+python benchmarks/semantic_real.py replay --answers answers.jsonl --vectors vectors.npz
+python benchmarks/semantic_real.py replay --answers answers.jsonl --vectors vectors.npz \
+  --show 0.9 --sample 150                                           # served pairs, to read
 python benchmarks/semantic_real.py judge                            # ask the model
 ```
