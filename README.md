@@ -26,6 +26,7 @@ likely each one is to be reused, learned online per traffic category.
 
 | Idea | Result |
 |---|---|
+| **Real model**: gateway in front of vLLM (Qwen3-0.6B on a CPU), 60% repeated questions | 1.45x requests per second, median time to first token 40% lower; no clear cost with no repeats ([results](docs/results/real-model.md)) |
 | Bayesian cache admission on a **real production trace** (Alibaba Qwen Bailian) | prefix-cache hits 20.3% to 25.0% at the same memory |
 | Bayesian admission with one-off traffic (simulated) | cache hits nearly double, p99 latency -21% |
 | Longest-prefix-match scheduling under overload | +54% throughput, 8x lower p99 TTFT |
@@ -177,7 +178,8 @@ Multi-tenant: `--tenant-rps 50 --tenant-tpm 200000` gives each tenant (bearer
 key or `X-Softmaxx-Tenant`) a request bucket and a per-minute token
 budget; `--api-keys sk-a=alice,sk-b=bob` makes keys mandatory. Only backend
 tokens are charged, so cached answers are free. Over-limit requests get a 429
-with `Retry-After`, and per-tenant usage is on `/stats` and `/metrics`
+with `Retry-After`, and per-tenant usage is on `/stats` and `/metrics`, which then need
+`--metrics-token` or the key of a `--ledger-admins` tenant
 ([results](docs/results/gateway-tenants.md)).
 `--cache-scope tenant` keeps each tenant's cached answers private (no
 cross-tenant hits or timing probes); `--cache-fair-share` evicts from the

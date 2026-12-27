@@ -12,6 +12,44 @@ tested commits. Check items off as they land.
 | 3 | Dec 28 to Jan 3 | The product: inference gateway service |
 | 4 | Jan 4 to Jan 11 | Real-world grounding, benchmarks, docs, v1.0 release |
 
+## Now: from feature-complete to a product (from Dec 27, 2026)
+
+The gateway has more features than evidence. An audit on Dec 27 ran it in front of
+a real model for the first time and found bugs within a minute that 1,400 tests
+against stand-in servers had missed. So the order is: prove it, make it easy to
+judge and adopt, then harden it. New features wait unless one of these needs them.
+Take the first open item. Split it if it is larger than one session.
+
+**Prove it on real models**
+- [x] Run in front of real vLLM: disabled reasoning gave empty answers, and token counts were off by up to 4x. Both fixed
+- [x] Real-model tests in CI (`tests/real_server`, vLLM and Qwen3-0.6B on a CPU)
+- [x] First published numbers from a real model ([results](docs/results/real-model.md))
+- [ ] Semantic cache on real answers: rewordings of support questions against a real model, reporting wrong answers served as well as calls saved. Mock answers cannot be wrong, so today's error figures are simulated
+- [ ] Cache-aware routing over two real vLLM replicas, reading `cached_tokens` from the servers instead of our own estimate
+- [ ] Model cascade with two real models (Qwen3 0.6B and 1.7B), on questions with checkable answers
+- [ ] The same real-model suite against a second server (SGLang or llama.cpp)
+- [ ] `softmaxx-compare` on a real GPU (needs a GPU; see [the guide](docs/gpu-benchmark.md))
+
+**Let someone judge it in five minutes**
+- [ ] `softmaxx-estimate requests.jsonl`: replay a team's own request log offline and report what the gateway would have saved, with the assumptions listed. No model needed, nothing leaves the machine. This answers the first question every user has
+- [ ] A live dashboard at `/dashboard`: hit rate, dollars saved, latency by outcome, queue, replicas, tenants. One static page reading `/stats`, in the shared brand, behind the same access rule
+- [ ] README cut to one screen before the first link: what it is, the real-model numbers, install, one command. The long tables move to docs
+- [ ] Mark every number in the README as measured on a real model, on a production trace, or simulated
+
+**Let someone adopt it**
+- [ ] Defaults that suit most users, and `--profile chat|rag|batch` presets: there are over 80 flags today
+- [ ] Release workflow that builds the wheel and a container image on a tag (publishing to PyPI and a registry needs the owner's go-ahead)
+- [ ] v1.0.0: tag and GitHub release, once the first section is done
+- [ ] Guides for the LangChain, LlamaIndex and Vercel AI SDK clients, each run against the gateway in a test
+
+**Harden it**
+- [x] `/stats` and `/metrics` closed on a gateway with API keys; request size limit
+- [ ] Split `gateway/app.py`: 2,200 lines, most of them inside one function, is the first thing a reviewer will object to
+- [ ] Soak test: an hour of mixed traffic against a misbehaving server, watching memory, open connections and stuck requests
+- [ ] Gateway cost per streamed token: 78 microseconds of CPU today, about 12,000 tokens a second per process. Drop the `BaseHTTPMiddleware` layer and measure again
+- [ ] Per-tenant limits on uploads and open batches
+- [ ] Shared cache for several gateway processes (Redis), so scaling out does not split the hit rate
+
 ## Phase 1: Simulator foundations
 - [x] Project scaffold: packaging, CI, roadmap
 - [x] Synthetic workload generator (Poisson arrivals, shared system prompts)
@@ -138,5 +176,3 @@ See [docs/research-notes.md](docs/research-notes.md) for the ideas behind these.
 - [x] `/v1/score` on the same cache, so a pair scored for one API is free for the other, and Batch API lines for embeddings, reranking and scoring ([docs](docs/results/rerank-cache.md#scores-without-a-ranking-v1score))
 - [x] Batch jobs for every chat API: `/v1/responses` lines in the Batch API, and Anthropic Message Batches (`/v1/messages/batches`) on the same store, priority class and restart journal ([docs](docs/anthropic-api.md#message-batches))
 - [x] Batch files and results clean up after themselves (`--batch-file-days`, `expires_after`), stay on disk instead of in memory, and can be listed ([docs](docs/results/batch-api.md#how-long-files-are-kept))
-- [ ] Run the kit on a real GPU and publish the report (needs GPU access)
-- [ ] v1.0.0: tag and GitHub release once the release candidate has settled
