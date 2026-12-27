@@ -80,13 +80,15 @@ front of vLLM, SGLang or any OpenAI-style API. Point your client's base URL at
 it and it:
 
 - answers repeated deterministic requests (temperature 0) from cache,
-- can answer typos and light rewordings ("how do i reset my pasword") from a
-  semantic cache with `--semantic-threshold`. Off by default, and
-  [on real questions](docs/results/semantic-real.md) it saves little and sometimes
-  serves the answer to another question. `--semantic-max-error 0.02` learns the
-  threshold from backend answers; that works
-  [in simulation](docs/results/verified-semantic-cache.md), but on real answers it
-  never became sure enough to serve any,
+- can answer reworded questions ("I lost my card", "My card got lost") from a
+  semantic cache that compares them by meaning, with any `/v1/embeddings` server:
+  `--semantic-embeddings http://localhost:8001/v1 --semantic-embedding-model NAME`.
+  Off by default. On [3,080 real customer questions](docs/results/semantic-real.md)
+  it saved 12% of the calls at the default threshold with 2.8% of the served answers
+  belonging to another question, and 36% with 4.4% at 0.90. `--semantic-threshold`
+  alone compares spelling and saves far less. `--semantic-max-error` learns the
+  threshold [in simulation](docs/results/verified-semantic-cache.md), but on real
+  answers it never became sure enough to serve any,
 - coalesces identical requests that arrive while one is already in flight,
 - uses the Bayesian admission policy (optional) so one-off traffic does not
   flush hot entries; tag traffic with an `X-Softmaxx-Category` header,

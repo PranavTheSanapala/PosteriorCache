@@ -25,11 +25,13 @@ Take the first open item. Split it if it is larger than one session.
 - [x] Real-model tests in CI (`tests/real_server`, vLLM and Qwen3-0.6B on a CPU)
 - [x] First published numbers from a real model ([results](docs/results/real-model.md))
 - [x] Semantic cache on real answers: 3,080 questions customers really asked, answered by Qwen3-1.7B ([results](docs/results/semantic-real.md)). At 0.85 it saves 4.5% of calls and 4.5% of what it serves is wrong; the learned threshold serves nothing
-- [ ] Semantic cache by meaning: embed questions with a real embedding model (`/v1/embeddings` of a server the user names) and repeat that measurement. If it does not clearly beat the text comparison, take the learned threshold out
+- [x] Semantic cache by meaning (`--semantic-embeddings`): at the same error rate as the text comparison it saves 36% of calls instead of 4.5% ([results](docs/results/semantic-real.md))
 - [ ] Cache-aware routing over two real vLLM replicas, reading `cached_tokens` from the servers instead of our own estimate
 - [ ] Model cascade with two real models (Qwen3 0.6B and 1.7B), on questions with checkable answers
 - [ ] The same real-model suite against a second server (SGLang or llama.cpp)
 - [ ] `softmaxx-compare` on a real GPU (needs a GPU; see [the guide](docs/gpu-benchmark.md))
+
+- [ ] The learned semantic threshold works with labels that are right and with none of our judges. Try a larger model as judge; if that fails too, take `--semantic-max-error` and its flags out
 
 **Let someone judge it in five minutes**
 - [ ] `softmaxx-estimate requests.jsonl`: replay a team's own request log offline and report what the gateway would have saved, with the assumptions listed. No model needed, nothing leaves the machine. This answers the first question every user has
