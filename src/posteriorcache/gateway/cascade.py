@@ -107,14 +107,14 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from .audio import message_text
 from .backends import (
     Backend,
     ChatRequest,
     ChatResponse,
     answer_count,
-    approx_tokens,
     list_models,
-    prompt_text,
+    prompt_tokens,
 )
 from .errors import log_failure
 from .formats import cannot_be_json, format_problem, wanted_format
@@ -158,7 +158,7 @@ def _choice_ok(choice: dict[str, Any], min_logprob: float) -> bool:
     calls_tools = bool(message.get("tool_calls"))
     if choice.get("finish_reason") not in (None, "stop", *(["tool_calls"] if calls_tools else [])):
         return False
-    if not calls_tools and not (message.get("content") or "").strip():
+    if not calls_tools and not message_text(message).strip():
         return False
     lp = _choice_logprob(choice)
     return lp is None or lp >= min_logprob
@@ -328,6 +328,10 @@ class CascadeBackend:
         self.alias = alias
         if hasattr(large, "embed") or hasattr(small, "embed"):
             self.embed = self._embed  # only advertised when a tier serves embeddings
+        if hasattr(large, "rerank") or hasattr(small, "rerank"):
+            self.rerank = self._rerank
+        if hasattr(large, "score") or hasattr(small, "score"):
+            self.score = self._score
         self.cost_ratio = cost_ratio
         self.policy = policy
         self.accept = accept or (lambda r: default_accept(r, min_logprob))
@@ -355,6 +359,10 @@ class CascadeBackend:
             "stream_aborted": 0,
             "embed_small": 0,
             "embed_large": 0,
+            "rerank_small": 0,
+            "rerank_large": 0,
+            "score_small": 0,
+            "score_large": 0,
         }
         self.small_tokens = 0
         self.large_tokens = 0
@@ -641,17 +649,26 @@ class CascadeBackend:
         return list(dict.fromkeys(ids))
 
     async def _embed(self, body: dict) -> dict:
-        """Embeddings are not cascaded: a request naming the small model goes
-        to the small tier, anything else to the large tier (whichever serves
-        embeddings if only one does). The cascade alias is not an embedding
-        model, so it is replaced by the chosen tier's pinned model."""
+        return await self._pooled("embed", body)
+
+    async def _rerank(self, body: dict) -> dict:
+        return await self._pooled("rerank", body)
+
+    async def _score(self, body: dict) -> dict:
+        return await self._pooled("score", body)
+
+    async def _pooled(self, method: str, body: dict) -> dict:
+        """Embeddings, reranking and scoring are not cascaded: a request naming the
+        small model goes to the small tier, anything else to the large tier
+        (whichever serves the method if only one does). The cascade alias is
+        not such a model, so it is replaced by the chosen tier's pinned one."""
         named_small = self.small_model is not None and body.get("model") == self.small_model
-        to_small = (named_small or not hasattr(self.large, "embed")) and hasattr(self.small, "embed")
+        to_small = (named_small or not hasattr(self.large, method)) and hasattr(self.small, method)
         backend, pinned = (self.small, self.small_model) if to_small else (self.large, self.large_model)
-        self.counts["embed_small" if to_small else "embed_large"] += 1
+        self.counts[f"{method}_{'small' if to_small else 'large'}"] += 1
         if self.alias is not None and body.get("model") == self.alias:
             body = self._with_model(body, pinned)
-        return await backend.embed(body)  # type: ignore[attr-defined]
+        return await getattr(backend, method)(body)
 
     def _with_model(self, body: ChatRequest, model: str | None, logprobs: bool = False) -> dict:
         out = dict(body)
@@ -701,7 +718,7 @@ class CascadeBackend:
         try:
             reply = await self.small.complete(self._with_model(body, self.small_model, logprobs=True))
         except asyncio.CancelledError:
-            self.small_tokens += approx_tokens(prompt_text(body))  # all that is known of its cost
+            self.small_tokens += prompt_tokens(body)  # all that is known of its cost
             raise
         except Exception as exc:
             if self.policy == "small":
@@ -746,7 +763,7 @@ class CascadeBackend:
             try:
                 reply = await self.large.complete(self._with_model(body, self.large_model))
             except asyncio.CancelledError:
-                self.large_tokens += approx_tokens(prompt_text(body))  # as for the small one
+                self.large_tokens += prompt_tokens(body)  # as for the small one
                 raise
             self.large_tokens += self._tokens(reply)
             took = asyncio.get_running_loop().time() - started
@@ -870,7 +887,7 @@ class CascadeBackend:
                 yield chunk
         finally:
             tokens = int(usage.get("total_tokens") or 0) or (
-                approx_tokens(prompt_text(body)) + generated
+                prompt_tokens(body) + generated
             )
             if backend is self.large:
                 self.large_tokens += tokens
@@ -963,7 +980,7 @@ class CascadeBackend:
                 await aclose()
             # Also when the client or the large model cut this short.
             seen = (acc.usage or {}).get("total_tokens") or (
-                approx_tokens(prompt_text(body)) + sum(
+                prompt_tokens(body) + sum(
                     max(len(a.logprobs), len(a.parts)) for a in acc.answers.values()
                 )
             )

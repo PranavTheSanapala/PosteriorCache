@@ -260,3 +260,50 @@ Ideas brief from Kalyan, Dec 14, 2026; sources above checked the same day.
 - vLLM ([bench serve](https://docs.vllm.ai/en/latest/cli/bench/serve/)) sends its warmup requests with their own `cache_salt`, so that they do not prime the prefix cache for the measured run.
 - NVIDIA AIPerf ([cache-bust targets](https://docs.nvidia.com/aiperf/v0.14.0/reference/cache-bust-targets.md)) puts a marker in the system message instead, which works on any server, and warns that cross-session reuse skews latency.
 - Our use: `posteriorcache-compare` tags the start of every prompt per run. Without it, whichever path runs second inherits the first one's prefill.
+
+## What an image costs (2026-12-25)
+- Claude ([vision](https://platform.claude.com/docs/en/build-with-claude/vision)) charges one token per started 28x28 patch, up to 4,784 on current models and 1,568 on older ones. OpenAI ([images and vision](https://developers.openai.com/api/docs/guides/images-vision)) charges 32x32 patches times a multiplier, or 512-pixel tiles on GPT-4o-era models. Qwen3-VL ([repository](https://github.com/QwenLM/Qwen3-VL)) uses 32x32 patches.
+- vLLM's Messages endpoint ([source](https://github.com/vllm-project/vllm/blob/main/vllm/entrypoints/anthropic/serving.py)) moves images out of tool results into a user message.
+- Our use: estimate 28x28 patches from the file header, capped at 4,784, and do the same with tool images, but after all of a turn's tool messages and labelled with the call they came from.
+
+## Documents through a chat API (2026-12-25)
+- Claude ([PDF support](https://platform.claude.com/docs/en/build-with-claude/pdf-support)) reads a page as its text (typically 1,500 to 3,000 tokens) plus a picture of it (at most 1,568).
+- OpenAI ([file inputs](https://developers.openai.com/api/docs/guides/file-inputs)) also uses text and page pictures. Its chat endpoint takes PDFs only, as `file_data` or `file_id`, never a URL; it advises sending other files' contents as text.
+- vLLM's Messages endpoint ([source](https://github.com/vllm-project/vllm/blob/main/vllm/entrypoints/anthropic/serving.py)) translates image blocks but has no case for documents.
+- Our use: text documents become tagged text, which any server can read. PDFs go on as `file` parts and are estimated at 3,818 tokens a page.
+
+## Reading PDFs that strangers send (2026-12-26)
+- Text extraction is an attack surface in any library: pypdf's [CVE-2026-49461](https://access.redhat.com/security/cve/CVE-2026-49461) lets a self-referencing form eat all memory while its text is extracted.
+- One informal test ([7 Python extractors](https://dev.to/onlyoneaman/i-tested-7-python-pdf-extractors-so-you-dont-have-to-2025-edition-akm), a single one-page file) has pypdfium2 at about 0.003 s a page and pypdf at 0.024 s, with cleaner spacing from pypdfium2.
+- Our use: pypdfium2, in a new process per file with a time and memory limit. Starting it costs most of the 80 ms a short PDF takes, so the text is kept: a conversation sends the whole file again with every question.
+
+## What sound costs (2026-12-26)
+- OpenAI ([realtime costs](https://developers.openai.com/docs/guides/realtime-costs)) counts 1 token per 100 ms a user speaks and 1 per 50 ms the model speaks. We assume the same for its chat audio models.
+- Qwen3-Omni ([arXiv:2509.17765](https://arxiv.org/abs/2509.17765)) hears at 12.5 tokens a second, one per 80 ms.
+- Our use: 12.5 a second in and 20 out, from the length in the file's header. OpenAI's API gives every spoken answer an `expires_at`, after which later turns cannot refer to it, so that date limits how long the answer may be cached.
+
+## What a video costs (2026-12-26)
+- Qwen3-VL ([video processor](https://github.com/huggingface/transformers/blob/main/src/transformers/models/qwen3_vl/video_processing_qwen3_vl.py)) samples 2 frames a second, 4 to 768 in all, and merges frames in pairs and pixels in 32x32 patches. Its authors ([repository](https://github.com/QwenLM/Qwen3-VL)) advise at most 24,576 patches over all frames, so 12,288 tokens.
+- vLLM ([media loader](https://github.com/vllm-project/vllm/blob/main/vllm/multimodal/media/video.py)) also takes a video as a comma-separated list of JPEG frames and reads the first 32 by default. It can keep media under a client's `uuid` ([multimodal inputs](https://github.com/vllm-project/vllm/blob/main/docs/features/multimodal_inputs.md)), and fails a request that names media it does not have.
+- Our use: the same count, from the length and size in the file's index. The `uuid` identifies media in cache-aware routing.
+
+## Caching rerank scores (2026-12-26)
+- vLLM ([protocol](https://github.com/vllm-project/vllm/blob/main/vllm/entrypoints/pooling/scoring/protocol.py), [routes](https://github.com/vllm-project/vllm/blob/main/vllm/entrypoints/pooling/scoring/api_router.py)) serves `/rerank`, `/v1/rerank` and `/v2/rerank`. `top_n` 0 means all, and documents are returned by default.
+- Cohere ([v2 reference](https://docs.cohere.com/v2/reference/rerank)) returns an index and a score only, and advises at most 1,000 documents a request.
+- jina-reranker-v3 ([arXiv:2509.25085](https://arxiv.org/abs/2509.25085)) reads the query and all candidates in one context window, so its scores are not independent.
+- Our use: one cached score per query and document by default, and per candidate list with `--rerank-cache lists`.
+
+## Scoring pairs of texts (2026-12-26)
+- vLLM's `/score` ([protocol](https://github.com/vllm-project/vllm/blob/main/vllm/entrypoints/pooling/scoring/protocol.py)) takes one query for N documents or N pairs, under four sets of field names, and runs the same code as `/rerank`, so their scores can share a cache.
+- For jina-reranker-v3 vLLM ([io_processor](https://github.com/vllm-project/vllm/blob/main/vllm/entrypoints/pooling/scoring/io_processor.py)) puts one query's documents in one prompt, but gives each pair of a list its own. Sending pairs that share a query as one query would change their scores.
+- SGLang's `/v1/score` ([decision models](https://lmsysorg.mintlify.app/docs/supported-models/decision_models.md)) and vLLM's [`/generative_scoring`](https://docs.vllm.ai/en/latest/serving/online_serving/generative_scoring/) score `label_token_ids` with a chat model instead.
+- vLLM's [batch runner](https://github.com/vllm-project/vllm/blob/main/examples/features/openai_batch/README.md) takes embeddings, score and rerank lines, not just chat.
+
+## Batches on the Messages API (2026-12-26)
+- Anthropic ([batch processing](https://platform.claude.com/docs/en/build-with-claude/batch-processing)) takes up to 100,000 requests or 256 MB in one call, checks each request's `params` only while it runs, and reports canceled and expired requests as results. `stream` and `max_tokens: 0` are refused, and counts stay at `processing` until the whole batch ends.
+- Our use: the same rules on the Batch API's store, so one queue, cache and journal serve both. Results go after 29 days, as there.
+
+## How long batch files are kept (2026-12-27)
+- OpenAI ([create file](https://developers.openai.com/api/reference/resources/files/methods/create), and its Python SDK) deletes files with purpose `batch` after 30 days unless `expires_after` says otherwise (1 hour to 30 days after `created_at`); [batches](https://developers.openai.com/api/reference/resources/batches/methods/create) take `output_expires_after` for their results.
+- Anthropic ([batch processing](https://platform.claude.com/docs/en/build-with-claude/batch-processing)) keeps results for 29 days after the batch was created. The batch can still be viewed after that. In the SDK, `archived_at` is when results became unavailable.
+- Our use: the same defaults, with `--batch-file-days` as the operator's upper limit, since here the disk is theirs.

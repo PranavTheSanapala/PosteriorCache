@@ -530,8 +530,18 @@ class ReplicaRouter:
             return
 
     async def embed(self, body: dict[str, Any]) -> dict[str, Any]:
-        """Embeddings go to the least-loaded healthy replica, failing over like
-        chat calls; they skip prefix affinity and SLO cost tracking."""
+        return await self._pooled("embed", body)
+
+    async def rerank(self, body: dict[str, Any]) -> dict[str, Any]:
+        return await self._pooled("rerank", body)
+
+    async def score(self, body: dict[str, Any]) -> dict[str, Any]:
+        return await self._pooled("score", body)
+
+    async def _pooled(self, method: str, body: dict[str, Any]) -> dict[str, Any]:
+        """Embedding, rerank and score calls go to the least-loaded healthy replica,
+        failing over like chat calls; they skip prefix affinity and SLO cost
+        tracking."""
         tried: set[int] = set()
         while True:
             i = self._least_loaded(self._candidates(tried))
@@ -540,7 +550,7 @@ class ReplicaRouter:
             r.tick(self.clock())
             r.in_flight += 1
             try:
-                resp = await self.backends[i].embed(body)
+                resp = await getattr(self.backends[i], method)(body)
             except Exception as exc:
                 if not is_replica_fault(exc):
                     raise

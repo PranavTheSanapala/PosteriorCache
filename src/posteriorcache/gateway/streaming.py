@@ -20,6 +20,7 @@ import json
 from collections.abc import AsyncIterator, Callable, Iterator
 from typing import Any
 
+from .audio import SpokenAnswer, spoken_deltas
 from .backends import ChatResponse
 
 Chunk = dict[str, Any]
@@ -152,6 +153,10 @@ def _choice_chunks(response: ChatResponse, choice: dict, position: int) -> Itera
             lo, hi = len(tokens) * i // len(pieces), len(tokens) * (i + 1) // len(pieces)
             out["choices"][0]["logprobs"] = {"content": tokens[lo:hi]}
         yield out
+    if isinstance(extras.get("audio"), dict):
+        audio = extras.pop("audio")
+        for delta in spoken_deltas(audio, split_text(audio.get("transcript") or "")):
+            yield chunk({"audio": delta})
     for i, call in enumerate(message.get("tool_calls") or []):
         yield chunk({"tool_calls": [{"index": i, **call}]})
     if message.get("refusal"):
@@ -172,6 +177,7 @@ class StreamedAnswer:
         self.role = "assistant"
         self.parts: list[str] = []
         self.refusal: list[str] = []
+        self.audio: SpokenAnswer | None = None
         self.tool_calls: dict[int, dict] = {}  # by streamed index
         self.finish_reason: str | None = None
         self.logprobs: list[dict] = []
@@ -191,7 +197,11 @@ class StreamedAnswer:
             self.refusal.append(delta["refusal"])
         for piece in delta.get("tool_calls") or []:
             self._add_tool_call(piece)
-        _merge(self.message_extras, _extras(delta, _MESSAGE_FIELDS))
+        extras = _extras(delta, _MESSAGE_FIELDS)
+        if isinstance(extras.get("audio"), dict):
+            self.audio = self.audio or SpokenAnswer()
+            self.audio.add(extras.pop("audio"))
+        _merge(self.message_extras, extras)
         _merge(self.extras, _extras(choice, _CHOICE_FIELDS))
         self.logprobs.extend((choice.get("logprobs") or {}).get("content") or [])
         self.finish_reason = choice.get("finish_reason") or self.finish_reason
@@ -216,19 +226,24 @@ class StreamedAnswer:
         if self.tool_calls:
             out["content"] = self.text or None
             out["tool_calls"] = [self.tool_calls[i] for i in sorted(self.tool_calls)]
+        if self.audio is not None:
+            out["content"] = self.text or None
+            out["audio"] = self.audio.whole()
         if self.refusal:
             out["refusal"] = "".join(self.refusal)
         out.update(self.message_extras)
         return out
 
     def generated_text(self) -> str:
-        """The reasoning, the answer and the arguments of its calls. Servers
+        """The reasoning, the answer (or the transcript of a spoken one) and
+        the arguments of its calls. Servers
         that send the reasoning under two names are counted once."""
         reasoning = [v for k, v in self.message_extras.items() if is_reasoning(k) and isinstance(v, str)]
         calls = [c["function"] for c in self.tool_calls.values()]
         calls.append(self.message_extras.get("function_call") or {})
         return "".join([
             max(reasoning, key=len, default=""), *self.parts, *self.refusal,
+            *(self.audio.transcript if self.audio is not None else ()),
             *(c.get("name", "") + c.get("arguments", "") for c in calls),
         ])
 
@@ -273,6 +288,10 @@ class StreamAccumulator:
     def generated_text(self) -> str:
         """Everything the model wrote so far, for estimating its tokens."""
         return "".join(a.generated_text() for a in self.answers.values())
+
+    def spoken_tokens(self) -> int:
+        """Estimated tokens of the sound so far, next to its transcript's."""
+        return sum(a.audio.tokens() for a in self.answers.values() if a.audio is not None)
 
     @property
     def logprob_count(self) -> int:

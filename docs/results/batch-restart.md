@@ -5,8 +5,10 @@ the batch away and the client has to submit it again from line one.
 `--batch-state-dir DIR` makes files and batches durable:
 
 - every file and batch object is written to `DIR` (atomic replace, mode 0600,
-  since the forwarded `Authorization` header is kept so resumed lines bill the
-  same tenant);
+  since the forwarded `Authorization` header is kept until the batch ends, so that
+  resumed lines bill the same tenant);
+- file contents are read from `DIR` when needed, not held in memory;
+- files are deleted [when their time is up](batch-api.md#how-long-files-are-kept);
 - each finished line is appended to a per-batch journal;
 - on startup the gateway resumes every unfinished batch and re-sends only the
   lines with no journaled result (a torn last journal line is just re-sent);

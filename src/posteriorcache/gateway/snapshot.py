@@ -33,6 +33,7 @@ from typing import Any
 
 from .cascade import CascadeBackend
 from .embeddings import EmbeddingCache
+from .rerank import RerankCache
 from .response_cache import ResponseCache
 from .responses import ResponseStore
 from .semantic import SemanticCache
@@ -64,6 +65,10 @@ class CacheSnapshotter:
         self.embeddings_path: str | os.PathLike[str] | None = None
         self.embeddings_restored = 0
         self.last_saved_embeddings = 0
+        self.rerank: RerankCache | None = None
+        self.rerank_path: str | os.PathLike[str] | None = None
+        self.rerank_restored = 0
+        self.last_saved_rerank = 0
         self.semantic: SemanticCache | None = None
         self.semantic_path: str | os.PathLike[str] | None = None
         self.semantic_weight = 1.0
@@ -88,6 +93,11 @@ class CacheSnapshotter:
         """Persist ``cache`` too, at ``path`` (default ``<path>.embeddings``)."""
         self.embeddings = cache
         self.embeddings_path = path if path is not None else f"{os.fspath(self.path)}.embeddings"
+
+    def attach_rerank(self, cache: RerankCache, path: str | os.PathLike[str] | None = None) -> None:
+        """Persist rerank scores too, at ``path`` (default ``<path>.rerank``)."""
+        self.rerank = cache
+        self.rerank_path = path if path is not None else f"{os.fspath(self.path)}.rerank"
 
     def attach_semantic(
         self,
@@ -140,6 +150,13 @@ class CacheSnapshotter:
                 log.warning("ignoring unreadable embedding snapshot %s: %s", self.embeddings_path, exc)
                 self.failures += 1
                 self.embeddings_restored = 0
+        if self.rerank is not None:
+            try:
+                self.rerank_restored = self.rerank.load(self.rerank_path)
+            except (ValueError, KeyError, TypeError, OSError) as exc:
+                log.warning("ignoring unreadable rerank snapshot %s: %s", self.rerank_path, exc)
+                self.failures += 1
+                self.rerank_restored = 0
         if self.semantic is not None:
             try:
                 self.semantic_restored = self.semantic.load(self.semantic_path, self.semantic_weight)
@@ -168,6 +185,8 @@ class CacheSnapshotter:
         yield "last_saved_entries", self.cache, self.path
         if self.embeddings is not None:
             yield "last_saved_embeddings", self.embeddings, self.embeddings_path
+        if self.rerank is not None:
+            yield "last_saved_rerank", self.rerank, self.rerank_path
         if self.semantic is not None:
             yield "last_saved_semantic", self.semantic, self.semantic_path
         if self.responses is not None:
@@ -242,6 +261,15 @@ class CacheSnapshotter:
                     "last_saved_embeddings": self.last_saved_embeddings,
                 }
                 if self.embeddings is not None and self.embeddings_path is not None
+                else {}
+            ),
+            **(
+                {
+                    "rerank_path": os.fspath(self.rerank_path),
+                    "rerank_restored": self.rerank_restored,
+                    "last_saved_rerank": self.last_saved_rerank,
+                }
+                if self.rerank is not None and self.rerank_path is not None
                 else {}
             ),
             **(

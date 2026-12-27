@@ -5,13 +5,14 @@
 
 The test suite runs from the source tree with every dev dependency present, so
 it cannot see a file missing from the wheel or a dependency missing from an
-extra. This makes two fresh virtualenvs, one bare and one with ``[gateway]``,
+extra. This makes two fresh virtualenvs, one bare and one with ``[gateway,pdf]``,
 and drives the installed commands: the simulator, then a real gateway process
-with the demo and load generator against it, then a clean shutdown.
+with the demo, load generator and a PDF against it, then a clean shutdown.
 """
 
 from __future__ import annotations
 
+import base64
 import json
 import signal
 import socket
@@ -23,6 +24,9 @@ import urllib.request
 import venv
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tests"))
+from pdf_files import make_pdf
 
 COMMANDS = ("bench", "calibrate", "gateway", "loadgen", "compare", "demo")
 
@@ -68,7 +72,7 @@ def check_gateway(bin_dir: Path, version: str) -> None:
         port = s.getsockname()[1]
     url = f"http://127.0.0.1:{port}"
     server = subprocess.Popen(
-        [bin_dir / "posteriorcache-gateway", "--upstream", "mock", "--port", str(port)],
+        [bin_dir / "posteriorcache-gateway", "--upstream", "mock", "--read-pdfs", "--port", str(port)],
         cwd=bin_dir, stdout=subprocess.DEVNULL,  # the access log; errors go to stderr
     )
     try:
@@ -79,8 +83,12 @@ def check_gateway(bin_dir: Path, version: str) -> None:
         run(bin_dir, "compare", "--base-url", url, "--requests", "8", "--rounds", "1",
             "--repeats", "0.5", "--max-tokens", "8", "--out", str(results))
         expect("| 50% | gateway | 50% |", (results / "report.md").read_text())
+        send_pdf(url)
         with urllib.request.urlopen(f"{url}/stats") as reply:
-            running = json.load(reply)["version"]
+            stats = json.load(reply)
+        running = stats["version"]
+        if stats["pdfs"]["read"] != 1:
+            sys.exit(f"the PDF was not read: {stats['pdfs']}")
         if running != version:
             sys.exit(f"gateway reports {running}, wheel is {version}")
         server.send_signal(signal.SIGTERM)
@@ -90,7 +98,18 @@ def check_gateway(bin_dir: Path, version: str) -> None:
     finally:
         if server.poll() is None:
             server.kill()
-    print("gateway install: served the demo and load generator, shut down cleanly")
+    print("gateway install: served the demo, load generator and a PDF, shut down cleanly")
+
+
+def send_pdf(url: str) -> None:
+    data = "data:application/pdf;base64," + base64.b64encode(make_pdf("Pay in 30 days.")).decode()
+    part = {"type": "file", "file": {"filename": "terms.pdf", "file_data": data}}
+    body = {"model": "m", "max_tokens": 8, "messages": [{"role": "user", "content": [part]}]}
+    request = urllib.request.Request(
+        f"{url}/v1/chat/completions", json.dumps(body).encode(), {"Content-Type": "application/json"}
+    )
+    with urllib.request.urlopen(request, timeout=30):
+        pass
 
 
 def wait_ready(url: str, server: subprocess.Popen, timeout: float = 30.0) -> None:
@@ -111,7 +130,7 @@ def main() -> None:
     version = wheel.name.split("-")[1]
     with tempfile.TemporaryDirectory() as tmp, ThreadPoolExecutor() as pool:
         bare = pool.submit(make_env, Path(tmp), "bare", str(wheel))
-        full = pool.submit(make_env, Path(tmp), "gateway", f"{wheel}[gateway]")
+        full = pool.submit(make_env, Path(tmp), "gateway", f"{wheel}[gateway,pdf]")
         check_bare(bare.result(), version)
         check_gateway(full.result(), version)
 

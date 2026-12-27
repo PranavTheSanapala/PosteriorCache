@@ -49,19 +49,22 @@ import asyncio
 import json
 import math
 import time
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Mapping, Sequence
 from contextlib import asynccontextmanager
+from functools import partial
 from typing import Annotated, Any
 
 import anyio
 import httpx
 from fastapi import FastAPI, File, Form, Request, UploadFile
 from fastapi.responses import (
+    FileResponse,
     JSONResponse,
     PlainTextResponse,
     Response,
     StreamingResponse,
 )
+from starlette.datastructures import Headers
 
 from .. import __version__
 from .anthropic import (
@@ -75,8 +78,10 @@ from .anthropic import (
     messages_to_chat,
     thinking_display,
 )
+from .audio import cache_lifetime
 from .backends import Backend, ChatResponse, answer_count, list_models, prompt_tokens
-from .batches import BatchError, BatchStore
+from .batch_common import BatchError
+from .batches import MAX_FILE_PAGE, RETENTION_S, BatchStore, StoredFile
 from .cache_control import CacheDirectives, parse_cache_control
 from .cascade import CascadeBackend, current_category
 from .completions import (
@@ -101,7 +106,11 @@ from .errors import (
 from .ledger import SpendCapExceeded, SpendLedger
 from .ledger_journal import LedgerJournal
 from .lint import lint_request
+from .message_batches import MAX_BYTES as MAX_BATCH_BYTES
+from .message_batches import MESSAGES_ENDPOINT, message_batch, message_batch_page, unsupported
+from .pdf_text import PdfReader, UnreadablePdf, read_pdfs
 from .reasoning import DIALECTS
+from .rerank import RerankService
 from .response_cache import ResponseCache, is_cacheable, request_key
 from .responses import (
     BadResponsesRequest,
@@ -123,7 +132,7 @@ from .streaming import (
     response_to_chunks,
     sse,
 )
-from .tenants import RateLimited, TenantLimiter, UnknownKey
+from .tenants import TENANT_HEADER, RateLimited, TenantLimiter, UnknownKey
 from .usage import (
     BILLED_HEADER,
     SAVED_HEADER,
@@ -233,6 +242,15 @@ class GatewayMetrics:
         return self.saved_tokens * self.dollars_per_mtok / 1e6
 
 
+def error_reply(request: Request, status: int, error: dict[str, Any]) -> JSONResponse:
+    """An error in the shape the called API uses. The other translated APIs
+    re-shape the chat route's errors themselves."""
+    body: dict[str, Any] = {"error": error}
+    if request.url.path.startswith(f"{MESSAGES_ENDPOINT}/batches"):
+        body = chat_error_to_message(status, body)
+    return JSONResponse(body, status_code=status)
+
+
 async def json_object(request: Request) -> dict[str, Any]:
     """The request body, or :class:`BadRequest` if it is not a JSON object."""
     try:
@@ -282,7 +300,9 @@ def create_app(
     batch_api: bool = True,
     batch_concurrency: int = 16,
     batch_state_dir: str | None = None,
+    batch_retention_s: float | None = RETENTION_S,
     embeddings: EmbeddingService | None = None,
+    rerank: RerankService | None = None,
     honest_usage: bool = True,
     ledger: SpendLedger | None = None,
     ledger_admins: Sequence[str] = (),
@@ -291,6 +311,7 @@ def create_app(
     orphan_min_reuse: float = 0.5,
     responses: ResponseStore | None = None,
     reasoning_control: str = "off",
+    pdfs: PdfReader | None = None,
 ) -> FastAPI:
     """Build the gateway. ``dollars_per_mtok`` prices backend tokens so the
     gateway can report the dollars its caches saved. ``scheduler`` bounds
@@ -318,10 +339,14 @@ def create_app(
     ``batch``-priority request, at most ``batch_concurrency`` at a time.
     ``batch_state_dir`` makes files and batches durable: unfinished batches are
     resumed when the app starts, re-sending only lines without a result.
+    Uploads and results are deleted after ``batch_retention_s`` (None = never).
 
     ``/v1/embeddings`` is served when the backend has ``embed()``: each input
     is cached on its own (:mod:`.embeddings`), so only inputs nobody has
     embedded yet go upstream. Pass ``embeddings`` to size the cache.
+    ``/v1/rerank`` works the same way when the backend has ``rerank()``, with
+    a score per query and document (:mod:`.rerank`), and ``/v1/score`` reads
+    the same scores when it has ``score()``.
 
     ``honest_usage`` rewrites the ``usage`` of answers served without a backend
     call (hit, semantic, coalesced): the prompt is reported as cached tokens and
@@ -352,7 +377,11 @@ def create_app(
 
     ``reasoning_control`` names the words the model servers understand for how
     much to reason (:data:`.reasoning.DIALECTS`), so ``/v1/messages`` clients'
-    ``thinking`` and effort reach them; ``"off"`` drops those settings."""
+    ``thinking`` and effort reach them; ``"off"`` drops those settings.
+
+    ``pdfs`` reads the PDFs in requests, on every chat API, and sends their
+    text upstream instead (:mod:`.pdf_text`), for model servers that cannot
+    read PDFs; without it they are sent on as they are."""
     if reasoning_control not in DIALECTS:
         raise ValueError(f"reasoning_control must be one of {', '.join(DIALECTS)}")
     if orphan_policy not in ("finish", "cancel", "posterior"):
@@ -374,7 +403,7 @@ def create_app(
         if snapshot is not None:
             await snapshot.start()
         if batches is not None:
-            await batches.resume()
+            await batches.start()
         try:
             yield
         finally:
@@ -400,6 +429,18 @@ def create_app(
     if batch_api:
 
         async def send_line(url: str, body: dict, headers: dict[str, str]):
+            if url == MESSAGES_ENDPOINT and (reason := unsupported(body)):
+                return 400, error_body(400, reason), {}
+            if body.get("stream"):  # its events would not fit in a result line
+                error = {
+                    "message": "stream is not supported in a batch",
+                    "type": "invalid_request_error", "param": "stream", "code": "invalid_request",
+                }
+                return 400, {"error": error}, {}
+            if url == "/v1/responses":
+                # A long batch would push live conversations out of the store,
+                # so its answers are only kept there on request.
+                body = {"store": False, **body}
             async with httpx.AsyncClient(
                 transport=httpx.ASGITransport(app=app), base_url="http://gateway"
             ) as client:
@@ -410,15 +451,24 @@ def create_app(
                 payload = {"error": {"message": r.text, "type": "server_error"}}
             return r.status_code, payload, dict(r.headers)
 
-        batches = BatchStore(send_line, concurrency=batch_concurrency, state_dir=batch_state_dir)
+        batches = BatchStore(
+            send_line, concurrency=batch_concurrency, state_dir=batch_state_dir,
+            retention_s=batch_retention_s,
+        )
     app.state.batches = batches
     if embeddings is None and hasattr(backend, "embed"):
         embeddings = EmbeddingService(backend.embed)
     app.state.embeddings = embeddings
+    if rerank is None and hasattr(backend, "rerank"):
+        rerank = RerankService(backend.rerank)
+    app.state.rerank = rerank
     responses = responses if responses is not None else ResponseStore()
     app.state.responses = responses
+    app.state.pdfs = pdfs
     if snapshot is not None and embeddings is not None and snapshot.embeddings is None:
         snapshot.attach_embeddings(embeddings.cache)
+    if snapshot is not None and rerank is not None and rerank.mode != "off" and snapshot.rerank is None:
+        snapshot.attach_rerank(rerank.cache)
     if snapshot is not None and semantic is not None and snapshot.semantic is None:
         snapshot.attach_semantic(semantic)
     if snapshot is not None and responses.max_entries > 0 and snapshot.responses is None:
@@ -437,6 +487,16 @@ def create_app(
             return f"{owner}:{key}", owner
         return key, ""
 
+    async def with_pdf_text(body: dict, request: Request) -> dict:
+        """``body`` as the backend will get it, or :class:`BadRequest` if a
+        PDF in it cannot be read."""
+        if pdfs is None:
+            return body
+        try:
+            return await read_pdfs(body, pdfs, owner_of(request) if cache_scope == "tenant" else "")
+        except UnreadablePdf as exc:
+            raise BadRequest(str(exc), "unreadable_pdf") from None
+
     def directives(request: Request) -> CacheDirectives:
         cc = parse_cache_control(request.headers)
         metrics.observe_directives(cc)
@@ -451,9 +511,11 @@ def create_app(
     def store(key, body, response, category, owner, namespace, cc: CacheDirectives) -> None:
         if cc.no_store:
             return
-        cache.put(key, response, category, owner=owner, ttl=cc.ttl)
+        ttls = [t for t in (cc.ttl, cache_lifetime(response)) if t is not None]
+        ttl = min(ttls, default=None)
+        cache.put(key, response, category, owner=owner, ttl=ttl)
         # semantic entries never expire
-        if semantic is not None and cc.ttl is None and not is_completion(body):
+        if semantic is not None and ttl is None and not is_completion(body):
             semantic.put(body, response, namespace)
 
     def reply_headers(outcome: str, age: float | None) -> dict[str, str]:
@@ -564,7 +626,7 @@ def create_app(
     def streamed_usage(body: dict, acc: StreamAccumulator) -> dict[str, Any]:
         """What a streamed call used: the server's own count, else an estimate."""
         return acc.usage or partial_usage(
-            prompt_tokens(body), acc.generated_text(), acc.logprob_count or None
+            prompt_tokens(body), acc.generated_text(), acc.logprob_count or None, acc.spoken_tokens()
         )
 
     def stream_reply(chunks, outcome: str, body: dict, from_backend: bool = False,
@@ -792,7 +854,7 @@ def create_app(
     @app.exception_handler(BadRequest)
     async def bad_request(request: Request, exc: BadRequest) -> JSONResponse:
         error = {"message": str(exc), "type": "invalid_request_error", "code": exc.code}
-        return JSONResponse({"error": error}, status_code=400)
+        return error_reply(request, 400, error)
 
     @app.exception_handler(SpendCapExceeded)
     async def over_cap(request: Request, exc: SpendCapExceeded) -> JSONResponse:
@@ -815,7 +877,7 @@ def create_app(
     @app.exception_handler(UnknownKey)
     async def unauthorized(request: Request, exc: UnknownKey) -> JSONResponse:
         error = {"message": str(exc), "type": "invalid_request_error", "code": "invalid_api_key"}
-        return JSONResponse({"error": error}, status_code=401)
+        return error_reply(request, 401, error)
 
     def upstream_failed(exc: Exception) -> JSONResponse:
         """Every replica we tried failed: answer like an OpenAI server would
@@ -901,6 +963,7 @@ def create_app(
         budget = budget_for(request)
         # On time.monotonic, the replica router's default clock (cost_slo routing).
         current_deadline.set(None if budget is None else time.monotonic() + budget)
+        body = await with_pdf_text(body, request)  # its time counts towards the deadline
         metrics.requests += 1
         lint_count = len(lint_request(body))
         metrics.lint_findings += lint_count
@@ -1220,6 +1283,10 @@ def create_app(
             except UnknownKey as exc:
                 status = 401
                 return JSONResponse(error_body(status, str(exc)), status_code=status)
+        try:
+            chat_body = await with_pdf_text(chat_body, inner)
+        except BadRequest as exc:
+            return JSONResponse(error_body(400, str(exc)), status_code=400)
         cc = parse_cache_control(request.headers)
         age = None
         if not (cc.lookup and is_cacheable(chat_body)):
@@ -1253,6 +1320,7 @@ def create_app(
             return bad_quote(f"invalid JSON: {exc}")
         if not isinstance(body, dict) or not isinstance(body.get("messages"), list):
             return bad_quote("body must be a chat request with messages")
+        body = await with_pdf_text(body, request)
         cc = parse_cache_control(request.headers)
         age = None
         if not (cc.lookup and is_cacheable(body)):
@@ -1298,14 +1366,12 @@ def create_app(
         error = {"message": str(exc), "type": "invalid_request_error", "code": "invalid_input"}
         return JSONResponse({"error": error}, status_code=400)
 
-    @app.post("/v1/embeddings", response_model=None)
-    async def create_embeddings(request: Request) -> JSONResponse:
-        """OpenAI ``embeddings.create`` with a per-input cache: the reply says
+    async def per_item_reply(request: Request, serve, call) -> JSONResponse:
+        """Answer a request whose items are cached one by one. ``serve(body,
+        namespace, use_cache, upstream=, admit=, join=)`` is the service and
+        ``call`` the backend method that computes missing items. The reply says
         ``X-PosteriorCache: hit|coalesced|partial|miss|bypass`` and
         ``X-PosteriorCache-Inputs-Cached: <served without upstream>/<inputs>``."""
-        if embeddings is None:
-            error = {"message": "the backend does not serve embeddings", "type": "invalid_request_error"}
-            return JSONResponse({"error": error}, status_code=404)
         request.state.arrival = scheduler.clock() if scheduler is not None else 0.0
         priority = request.headers.get(PRIORITY_HEADER, "interactive").strip().lower()
         if priority not in PRIORITIES:
@@ -1324,12 +1390,13 @@ def create_app(
             return enqueue(request)
 
         async def upstream(up_body: dict, ticket: Ticket | None) -> dict:
-            return await run_shared(lambda: _timed_embed(up_body), ticket)
+            return await run_shared(lambda: _timed_call(call, up_body), ticket)
 
         namespace = owner_of(request) if cache_scope == "tenant" else ""
         try:
-            resp, out = await embeddings.embed(
-                body, namespace, use_cache, upstream, admit, lambda ticket: join(ticket, request)
+            resp, out = await serve(
+                body, namespace, use_cache,
+                upstream=upstream, admit=admit, join=lambda ticket: join(ticket, request),
             )
         except UPSTREAM_ERRORS as exc:
             return upstream_failed(exc)
@@ -1343,13 +1410,45 @@ def create_app(
         headers["X-PosteriorCache-Inputs-Cached"] = f"{out.inputs - out.upstream}/{out.inputs}"
         return JSONResponse(resp, headers=headers)
 
-    async def _timed_embed(body: dict) -> dict:
+    async def _timed_call(call, body: dict) -> dict:
         start = time.perf_counter()
         try:
-            return await backend.embed(body)  # type: ignore[attr-defined]
+            return await call(body)
         finally:
             metrics.backend_calls += 1
             metrics.backend_seconds += time.perf_counter() - start
+
+    def not_served(what: str) -> JSONResponse:
+        error = {"message": f"the backend does not serve {what}", "type": "invalid_request_error"}
+        return JSONResponse({"error": error}, status_code=404)
+
+    @app.post("/v1/embeddings", response_model=None)
+    async def create_embeddings(request: Request) -> JSONResponse:
+        """OpenAI ``embeddings.create`` with a per-input cache."""
+        if embeddings is None:
+            return not_served("embeddings")
+        return await per_item_reply(request, embeddings.embed, backend.embed)  # type: ignore[attr-defined]
+
+    @app.post("/rerank", response_model=None)
+    @app.post("/v1/rerank", response_model=None)
+    @app.post("/v2/rerank", response_model=None)
+    async def create_rerank(request: Request) -> JSONResponse:
+        """Rerank as vLLM, Jina and Cohere serve it, with a cache of scores
+        per query and document. ``/v2`` is Cohere's, whose replies leave the
+        documents out unless asked."""
+        if rerank is None:
+            return not_served("reranking")
+        serve = partial(rerank.rerank, show_documents=not request.url.path.endswith("/v2/rerank"))
+        return await per_item_reply(request, serve, backend.rerank)  # type: ignore[attr-defined]
+
+    @app.post("/score", response_model=None)
+    @app.post("/v1/score", response_model=None)
+    async def create_score(request: Request) -> JSONResponse:
+        """vLLM's score API: a score per pair of texts, from the cache that
+        reranking fills."""
+        if rerank is None or not hasattr(backend, "score"):
+            return not_served("scoring")
+        return await per_item_reply(request, rerank.score, backend.score)
 
     @app.post("/v1/lint")
     async def lint(request: Request) -> dict[str, Any]:
@@ -1369,10 +1468,12 @@ def create_app(
             snapshot=snapshot,
             batches=batches,
             embeddings=embeddings,
+            rerank=rerank,
             semantic=semantic,
             ledger=ledger,
             journal=journal,
             drain=drain,
+            pdfs=pdfs,
         )
 
     if ledger is not None:
@@ -1412,6 +1513,7 @@ def create_app(
 
     if batches is not None:
         register_batch_routes(app, batches, tenants)
+        register_message_batch_routes(app, batches, tenants)
 
     @app.get("/healthz")
     async def healthz() -> dict[str, str]:
@@ -1447,8 +1549,12 @@ def create_app(
             out["batches"] = batches.stats()
         if embeddings is not None:
             out["embeddings"] = embeddings.stats()
+        if rerank is not None:
+            out["rerank"] = {"mode": rerank.mode, **rerank.stats()}
         if semantic is not None:
             out["semantic"] = semantic.stats()
+        if pdfs is not None:
+            out["pdfs"] = pdfs.stats()
         if ledger is not None:
             out["ledger"] = {
                 t: {**ledger.totals(t), "budget": ledger.budget(t)}
@@ -1472,10 +1578,12 @@ def render_prometheus(
     cascade: Any = None,
     batches: BatchStore | None = None,
     embeddings: EmbeddingService | None = None,
+    rerank: RerankService | None = None,
     semantic: SemanticCache | None = None,
     ledger: SpendLedger | None = None,
     journal: LedgerJournal | None = None,
     drain: DrainState | None = None,
+    pdfs: PdfReader | None = None,
 ) -> str:
     """Metrics in the Prometheus text exposition format."""
     lines = [
@@ -1696,6 +1804,9 @@ def render_prometheus(
             "# HELP posteriorcache_snapshot_restored_embeddings Embedding vectors restored at startup.",
             "# TYPE posteriorcache_snapshot_restored_embeddings gauge",
             f"posteriorcache_snapshot_restored_embeddings {snapshot.embeddings_restored}",
+            "# HELP posteriorcache_snapshot_restored_rerank Rerank scores restored at startup.",
+            "# TYPE posteriorcache_snapshot_restored_rerank gauge",
+            f"posteriorcache_snapshot_restored_rerank {snapshot.rerank_restored}",
             "# HELP posteriorcache_snapshot_restored_semantic Semantic cache entries and verifier bins restored at startup.",
             "# TYPE posteriorcache_snapshot_restored_semantic gauge",
             f'posteriorcache_snapshot_restored_semantic{{kind="entries"}} {snapshot.semantic_restored}',
@@ -1715,6 +1826,17 @@ def render_prometheus(
             "# TYPE posteriorcache_batches gauge",
         ]
         lines += [f'posteriorcache_batches{{status="{k}"}} {v}' for k, v in sorted(bs["batches"].items())]
+        lines += [
+            "# HELP posteriorcache_batch_files Files the Batch API keeps: uploads, requests and results.",
+            "# TYPE posteriorcache_batch_files gauge",
+            f"posteriorcache_batch_files {bs['files']}",
+            "# HELP posteriorcache_batch_file_bytes Size of those files.",
+            "# TYPE posteriorcache_batch_file_bytes gauge",
+            f"posteriorcache_batch_file_bytes {bs['file_bytes']}",
+            "# HELP posteriorcache_batch_files_expired_total Files deleted at the end of their time.",
+            "# TYPE posteriorcache_batch_files_expired_total counter",
+            f"posteriorcache_batch_files_expired_total {bs['expired_files']}",
+        ]
         lines += [
             "# HELP posteriorcache_batch_lines_total Batch lines sent, by upstream status.",
             "# TYPE posteriorcache_batch_lines_total counter",
@@ -1741,6 +1863,26 @@ def render_prometheus(
             "# HELP posteriorcache_embedding_cache_entries Cached embedding vectors.",
             "# TYPE posteriorcache_embedding_cache_entries gauge",
             f"posteriorcache_embedding_cache_entries {es['entries']}",
+        ]
+    if rerank is not None:
+        rs = rerank.stats()
+        lines += [
+            "# HELP posteriorcache_rerank_requests_total Requests for scores by API.",
+            "# TYPE posteriorcache_rerank_requests_total counter",
+            f'posteriorcache_rerank_requests_total{{api="rerank"}} {rs["requests"] - rs["score_requests"]}',
+            f'posteriorcache_rerank_requests_total{{api="score"}} {rs["score_requests"]}',
+            "# HELP posteriorcache_rerank_documents_total Documents to rank or score by how it was done.",
+            "# TYPE posteriorcache_rerank_documents_total counter",
+        ]
+        for k in ("hits", "coalesced", "duplicates", "upstream_inputs"):
+            lines.append(f'posteriorcache_rerank_documents_total{{outcome="{k.removesuffix("_inputs")}"}} {rs[k]}')
+        lines += [
+            "# HELP posteriorcache_rerank_upstream_calls_total Upstream rerank calls.",
+            "# TYPE posteriorcache_rerank_upstream_calls_total counter",
+            f"posteriorcache_rerank_upstream_calls_total {rs['upstream_calls']}",
+            "# HELP posteriorcache_rerank_cache_entries Cached rerank scores.",
+            "# TYPE posteriorcache_rerank_cache_entries gauge",
+            f"posteriorcache_rerank_cache_entries {rs['entries']}",
         ]
     if semantic is not None and semantic.verifier is not None:
         vs = semantic.verifier.stats()
@@ -1841,6 +1983,17 @@ def render_prometheus(
             "# TYPE posteriorcache_http_in_flight gauge",
             f"posteriorcache_http_in_flight {drain.in_flight}",
         ]
+    if pdfs is not None:
+        lines += [
+            "# HELP posteriorcache_pdfs_total PDFs in requests: read, reused from an earlier request, or unreadable.",
+            "# TYPE posteriorcache_pdfs_total counter",
+            f'posteriorcache_pdfs_total{{result="read"}} {pdfs.read}',
+            f'posteriorcache_pdfs_total{{result="reused"}} {pdfs.reused}',
+            f'posteriorcache_pdfs_total{{result="failed"}} {pdfs.failed}',
+            "# HELP posteriorcache_pdf_read_seconds_total Time spent reading PDFs.",
+            "# TYPE posteriorcache_pdf_read_seconds_total counter",
+            f"posteriorcache_pdf_read_seconds_total {pdfs.seconds:.6f}",
+        ]
     lines += _histogram(
         "posteriorcache_ttft_seconds",
         "Time to first streamed chunk by cache outcome.",
@@ -1896,10 +2049,22 @@ def register_usage_route(
         return JSONResponse(out)
 
 
+def batch_line_headers(headers: Mapping[str, str]) -> dict[str, str]:
+    """What every line of a batch keeps of the request that created it."""
+    kept = ("authorization", TENANT_HEADER, CATEGORY_HEADER)
+    return {h: headers[h] for h in kept if h in headers} | {PRIORITY_HEADER: "batch"}
+
+
+def download(f: StoredFile, media_type: str) -> Response:
+    """A stored file's content, sent in pieces when it is on disk."""
+    if f.path is not None:
+        return FileResponse(f.path, media_type=media_type)
+    return Response(f.content, media_type=media_type)
+
+
 def register_batch_routes(app: FastAPI, store: BatchStore, tenants: TenantLimiter | None) -> None:
     """OpenAI Files + Batch API routes. With tenants, every file and batch
     belongs to the API key that created it and is invisible to others."""
-    forwarded = ("authorization", CATEGORY_HEADER)
 
     def owner(request: Request) -> str | None:
         return tenants.identify(request.headers) if tenants is not None else None
@@ -1907,14 +2072,26 @@ def register_batch_routes(app: FastAPI, store: BatchStore, tenants: TenantLimite
     @app.exception_handler(BatchError)
     async def batch_error(request: Request, exc: BatchError) -> JSONResponse:
         error = {"message": str(exc), "type": "invalid_request_error", "code": exc.code}
-        return JSONResponse({"error": error}, status_code=exc.status)
+        return error_reply(request, exc.status, error)
 
     @app.post("/v1/files")
     async def upload_file(
-        request: Request, file: Annotated[UploadFile, File()], purpose: Annotated[str, Form()]
+        request: Request, file: Annotated[UploadFile, File()], purpose: Annotated[str, Form()],
+        anchor: Annotated[str | None, Form(alias="expires_after[anchor]")] = None,
+        seconds: Annotated[int | None, Form(alias="expires_after[seconds]")] = None,
     ) -> dict[str, Any]:
         content = await file.read()
-        return store.add_file(content, purpose, file.filename or "upload.jsonl", owner(request))
+        asked = anchor is not None or seconds is not None
+        expires_after = {"anchor": anchor, "seconds": seconds} if asked else None
+        name = file.filename or "upload.jsonl"
+        return store.add_file(content, purpose, name, owner(request), expires_after)
+
+    @app.get("/v1/files")
+    async def list_files(
+        request: Request, purpose: str | None = None, limit: int = MAX_FILE_PAGE,
+        after: str | None = None, order: str = "desc",
+    ) -> dict[str, Any]:
+        return store.list_files(owner(request), purpose, limit, after, order)
 
     @app.get("/v1/files/{file_id}")
     async def retrieve_file(request: Request, file_id: str) -> dict[str, Any]:
@@ -1922,8 +2099,7 @@ def register_batch_routes(app: FastAPI, store: BatchStore, tenants: TenantLimite
 
     @app.get("/v1/files/{file_id}/content")
     async def file_content(request: Request, file_id: str) -> Response:
-        f = store.get_file(file_id, owner(request))
-        return Response(f.content, media_type="application/jsonl")
+        return download(store.get_file(file_id, owner(request)), "application/jsonl")
 
     @app.delete("/v1/files/{file_id}")
     async def delete_file(request: Request, file_id: str) -> dict[str, Any]:
@@ -1932,13 +2108,13 @@ def register_batch_routes(app: FastAPI, store: BatchStore, tenants: TenantLimite
     @app.post("/v1/batches")
     async def create_batch(request: Request) -> dict[str, Any]:
         spec = await json_object(request)
-        headers = {h: request.headers[h] for h in forwarded if h in request.headers}
-        headers[PRIORITY_HEADER] = "batch"
-        return store.create_batch(spec, owner(request), headers)
+        return store.create_batch(spec, owner(request), batch_line_headers(request.headers))
 
     @app.get("/v1/batches")
-    async def list_batches(request: Request, limit: int = 20) -> dict[str, Any]:
-        return store.list_batches(owner(request), limit)
+    async def list_batches(
+        request: Request, limit: int = 20, after: str | None = None
+    ) -> dict[str, Any]:
+        return store.list_batches(owner(request), limit, after)
 
     @app.get("/v1/batches/{batch_id}")
     async def retrieve_batch(request: Request, batch_id: str) -> dict[str, Any]:
@@ -1947,3 +2123,55 @@ def register_batch_routes(app: FastAPI, store: BatchStore, tenants: TenantLimite
     @app.post("/v1/batches/{batch_id}/cancel")
     async def cancel_batch(request: Request, batch_id: str) -> dict[str, Any]:
         return store.cancel(batch_id, owner(request))
+
+
+def register_message_batch_routes(
+    app: FastAPI, store: BatchStore, tenants: TenantLimiter | None
+) -> None:
+    """Anthropic Message Batches routes, on the same store as the Batch API."""
+
+    def with_bearer(request: Request) -> Mapping[str, str]:
+        """The headers with ``x-api-key`` as the bearer token tenants use."""
+        key = request.headers.get("x-api-key")
+        if key and "authorization" not in request.headers:
+            return Headers({**request.headers, "authorization": f"Bearer {key}"})
+        return request.headers
+
+    def owner(request: Request) -> str | None:
+        return tenants.identify(with_bearer(request)) if tenants is not None else None
+
+    @app.post(f"{MESSAGES_ENDPOINT}/batches")
+    async def create_message_batch(request: Request) -> dict[str, Any]:
+        caller = owner(request)
+        if len(await request.body()) > MAX_BATCH_BYTES:
+            raise BatchError(413, "a batch may be at most 256 MB")
+        spec = await json_object(request)
+        batch = store.create_message_batch(spec, caller, batch_line_headers(with_bearer(request)))
+        return message_batch(batch, str(request.base_url))
+
+    @app.get(f"{MESSAGES_ENDPOINT}/batches")
+    async def list_message_batches(
+        request: Request, limit: int = 20,
+        before_id: str | None = None, after_id: str | None = None,
+    ) -> dict[str, Any]:
+        mine = store.batches_of(owner(request), messages=True)
+        return message_batch_page(mine, str(request.base_url), limit, before_id, after_id)
+
+    @app.get(f"{MESSAGES_ENDPOINT}/batches/{{batch_id}}")
+    async def retrieve_message_batch(request: Request, batch_id: str) -> dict[str, Any]:
+        batch = store.get_batch(batch_id, owner(request), messages=True)
+        return message_batch(batch, str(request.base_url))
+
+    @app.get(f"{MESSAGES_ENDPOINT}/batches/{{batch_id}}/results")
+    async def message_batch_results(request: Request, batch_id: str) -> Response:
+        return download(store.message_results(batch_id, owner(request)), "application/x-jsonl")
+
+    @app.post(f"{MESSAGES_ENDPOINT}/batches/{{batch_id}}/cancel")
+    async def cancel_message_batch(request: Request, batch_id: str) -> dict[str, Any]:
+        batch = store.cancel(batch_id, owner(request), messages=True)
+        return message_batch(batch, str(request.base_url))
+
+    @app.delete(f"{MESSAGES_ENDPOINT}/batches/{{batch_id}}")
+    async def delete_message_batch(request: Request, batch_id: str) -> dict[str, Any]:
+        store.delete_message_batch(batch_id, owner(request))
+        return {"id": batch_id, "message_batch_id": batch_id, "type": "message_batch_deleted"}

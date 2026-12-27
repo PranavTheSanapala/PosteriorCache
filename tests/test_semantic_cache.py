@@ -47,3 +47,71 @@ def test_lru_bound():
         cache.put(body(q), {"q": q})
     assert len(cache) == 2
     assert cache.get(body("alpha question")) is None
+
+
+def about(*parts):
+    """A user message made of content parts; plain strings are text."""
+    content = [{"type": "text", "text": p} if isinstance(p, str) else p for p in parts]
+    return {"model": "m", "messages": [{"role": "user", "content": content}]}
+
+
+def picture(name, **options):
+    return {"type": "image_url", "image_url": {"url": f"https://x/{name}.png", **options}}
+
+
+ASKED, REWORDED = "What does this chart show for March?", "what does this chart show for march"
+
+
+def test_reworded_question_hits_only_about_the_same_image():
+    cache = SemanticCache(threshold=0.9)
+    cache.put(about(picture("a"), ASKED), {"id": "a"})
+    assert cache.get(about(picture("a"), REWORDED))[0] == {"id": "a"}
+    for other in (
+        about(picture("b"), REWORDED),
+        about(picture("a", detail="low"), REWORDED),
+        about(picture("a"), picture("b"), REWORDED),
+        about(REWORDED, picture("a")),
+        about(REWORDED),
+    ):
+        assert cache.get(other) is None
+
+
+def test_text_parts_match_plain_strings():
+    plain = {"model": "m", "messages": [{"role": "user", "content": f"{ASKED}\nBe brief."}]}
+    assert split_request(about(ASKED, "Be brief.")) == split_request(plain)
+
+
+def test_options_on_a_text_part_keep_requests_apart():
+    marked = {"type": "text", "text": ASKED, "cache_control": {"type": "ephemeral"}}
+    assert split_request(about(marked))[0] != split_request(about(ASKED))[0]
+
+
+def test_an_image_without_a_question_is_not_handled():
+    assert split_request(about(picture("a"))) is None
+
+
+def test_documents_must_match_exactly_and_only_the_question_is_compared():
+    def split(content):
+        return split_request({"model": "m", "messages": [{"role": "user", "content": content}]})
+
+    terms = "<document>\nPay in 30 days. </document> is a tag.\n</document>"
+    key, question = split(f"{terms}\nWhen do I pay?")
+    assert question == "When do I pay?"
+    assert split(f"{terms}\nWhen must I pay?")[0] == key
+    assert split([{"type": "text", "text": terms}, {"type": "text", "text": "When do I pay?"}]) == (key, question)
+    assert split(f"{terms.replace('30', '60')}\nWhen do I pay?")[0] != key
+    assert split("When do I pay?")[0] != key
+    assert split(terms) is None
+
+
+def test_different_questions_about_a_long_document_are_not_mixed_up():
+    cache = SemanticCache(threshold=0.9)
+    words = " ".join(f"clause{i}" for i in range(500))
+
+    def ask(question):
+        content = f"<document>\n{words}\n</document>\n{question}"
+        return {"model": "m", "messages": [{"role": "user", "content": content}]}
+
+    cache.put(ask("Who signed it?"), {"id": "signed"})
+    assert cache.get(ask("When does it end?")) is None
+    assert cache.get(ask("Who signed it?"))[0] == {"id": "signed"}

@@ -29,6 +29,8 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from typing import Any
 
+from .documents import BadDocument, file_parts
+from .media import split_tool_output
 from .reasoning import ReasoningReader, history_for_upstream, reasoning_controls, reasoning_of
 from .snapshot_file import Snapshot, write_snapshot
 
@@ -58,6 +60,19 @@ def error_body(message: str, param: str | None = None, code: str | None = None) 
     return {"error": {"message": message, "type": "invalid_request_error", "param": param, "code": code}}
 
 
+def _file(part: dict) -> list[dict]:
+    data, name = part.get("file_data"), part.get("filename")
+    if not isinstance(data, str) or not data:
+        raise BadResponsesRequest(
+            "input_file needs file_data; file_url and file_id are not supported by this gateway", "input")
+    if name is not None and not isinstance(name, str):
+        raise BadResponsesRequest("input_file filename must be a string", "input")
+    try:
+        return file_parts(data, name)
+    except BadDocument as e:
+        raise BadResponsesRequest(f"input_file file_data {e}", "input") from None
+
+
 def _content(content: Any) -> Any:
     """Message content as the chat API takes it: a string when all text."""
     if isinstance(content, str):
@@ -76,6 +91,10 @@ def _content(content: Any) -> Any:
             if part.get("detail"):
                 image["detail"] = part["detail"]
             parts.append({"type": "image_url", "image_url": image})
+        elif kind == "input_audio" and isinstance(part.get("input_audio"), dict):
+            parts.append({"type": "input_audio", "input_audio": part["input_audio"]})
+        elif kind == "input_file":
+            parts += _file(part)
         else:
             raise BadResponsesRequest(f"unsupported content part {kind!r}", "input")
     if all(p["type"] == "text" for p in parts):
@@ -103,6 +122,7 @@ def items_to_messages(items: Any) -> list[dict]:
         raise BadResponsesRequest("input must be a string or a list of items", "input")
     messages: list[dict] = []
     reasoning = ""  # of the assistant turn that comes next
+    shown: list[dict] = []  # images and files from tools, held until all their outputs are in
 
     def reasoned(message: dict) -> None:
         nonlocal reasoning
@@ -114,13 +134,23 @@ def items_to_messages(items: Any) -> list[dict]:
         if not isinstance(item, dict):
             raise BadResponsesRequest("input items must be objects", "input")
         kind = item.get("type") or "message"
+        after_media = bool(shown) and kind != "function_call_output"
+        if after_media:
+            messages.append({"role": "user", "content": shown})
+            shown = []
         if kind == "message":
             role = item.get("role")
             if role not in ("user", "assistant", "system", "developer"):
                 raise BadResponsesRequest(f"unsupported role {role!r}", "input")
             # open-weight chat templates know "system", few know "developer"
-            messages.append({"role": "system" if role == "developer" else role,
-                             "content": _content(item.get("content"))})
+            content = _content(item.get("content"))
+            if role == "user" and after_media:
+                # one user turn: many chat templates refuse two in a row
+                own = [{"type": "text", "text": content}] if isinstance(content, str) else content
+                messages[-1]["content"] += own
+            else:
+                messages.append({"role": "system" if role == "developer" else role,
+                                 "content": content})
             if role == "assistant":
                 reasoned(messages[-1])
             reasoning = ""  # a turn cut off while reasoning has no answer to join
@@ -138,13 +168,16 @@ def items_to_messages(items: Any) -> list[dict]:
             if not item.get("call_id"):
                 raise BadResponsesRequest("function_call_output needs call_id", "input")
             output = _content(item.get("output", ""))
-            if not isinstance(output, str):
-                raise BadResponsesRequest("function_call_output may only hold text", "input")
+            if not isinstance(output, str):  # tool messages hold only text
+                output, media = split_tool_output(item["call_id"], output)
+                shown += media
             messages.append({"role": "tool", "tool_call_id": item["call_id"], "content": output})
         elif kind == "reasoning":
             reasoning += _reasoning_text(item)
         else:
             raise BadResponsesRequest(f"unsupported input item {kind!r}", "input")
+    if shown:
+        messages.append({"role": "user", "content": shown})
     return messages
 
 

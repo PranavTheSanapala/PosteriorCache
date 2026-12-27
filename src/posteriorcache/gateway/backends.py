@@ -18,6 +18,7 @@ from .completions import (
     reply_to_chat,
     upstream_body,
 )
+from .media import is_text, media_tokens, stand_in
 from .reasoning import reasoning_of
 
 ChatRequest = dict[str, Any]
@@ -47,6 +48,12 @@ def approx_tokens(text: str) -> int:
 
 
 def prompt_text(body: ChatRequest) -> str:
+    """The prompt as one string, for comparing prompts by their prefix. An
+    image, sound, video or file is represented by a ``stand_in``."""
+    return _prompt_text(body, stand_in)
+
+
+def _prompt_text(body: ChatRequest, show_media: Callable[[Any], str]) -> str:
     if is_completion(body):  # a raw prompt, as text or token ids
         prompt = raw_prompt(body)
         return prompt if isinstance(prompt, str) else " ".join(map(str, prompt))
@@ -54,18 +61,23 @@ def prompt_text(body: ChatRequest) -> str:
     for m in body.get("messages", []):
         content = m.get("content", "")
         if isinstance(content, list):  # OpenAI content parts
-            content = " ".join(p.get("text", "") for p in content if isinstance(p, dict))
+            content = " ".join(p.get("text", "") if is_text(p) else show_media(p) for p in content)
+        if m.get("audio"):  # an earlier spoken answer, referred to by its id
+            content = f"{content or ''}{show_media(m['audio'])}"
         parts.append(f"{m.get('role', '')}: {content}")
     return "\n".join(parts)
 
 
 def prompt_tokens(body: ChatRequest) -> int:
-    """Approximate input tokens of a chat request: the conversation plus any
-    tool definitions (sent to the model as part of the prompt) and, with
-    tools, the reasoning of earlier turns (ignored by servers otherwise)."""
+    """Approximate input tokens of a chat request: the conversation with its
+    images, sounds, videos and files, plus any tool definitions (sent to the
+    model as part of the prompt) and, with tools, the reasoning of earlier turns (ignored by
+    servers otherwise)."""
     if is_completion(body) and isinstance(raw_prompt(body), list):
         return len(raw_prompt(body))
-    n = approx_tokens(prompt_text(body))
+    n = approx_tokens(_prompt_text(body, lambda part: ""))
+    if not is_completion(body):
+        n += media_tokens(body.get("messages", []))
     tools = body.get("tools")
     if tools:
         n += sum(len(reasoning_of(m)) for m in body.get("messages", [])) // 4
@@ -141,6 +153,10 @@ class MockBackend:
         self.embedding_dim = embedding_dim
         self.embed_calls = 0
         self.embed_inputs = 0
+        self.rerank_calls = 0
+        self.rerank_documents = 0
+        self.score_calls = 0
+        self.score_pairs = 0
 
     def _prefix_hit_chars(self, prompt: str) -> int:
         """Look up and then insert ``prompt``'s blocks; return cached chars."""
@@ -225,6 +241,60 @@ class MockBackend:
             "model": body.get("model", self.model_id),
             "usage": {"prompt_tokens": total, "total_tokens": total},
         }
+
+    async def rerank(self, body: dict[str, Any]) -> dict[str, Any]:
+        """vLLM's ``/v1/rerank``, with the scores of :meth:`_score_pairs`."""
+        docs = body["documents"]
+        self.rerank_calls += 1
+        self.rerank_documents += len(docs)
+        scores, total = await self._score_pairs([body["query"]] * len(docs), docs)
+        results = [{"index": i, "relevance_score": score} for i, score in enumerate(scores)]
+        results.sort(key=lambda r: -r["relevance_score"])
+        return {
+            "id": "rerank-mock",
+            "model": body.get("model", self.model_id),
+            "results": results[: body.get("top_n") or len(results)],
+            "usage": {"prompt_tokens": total, "total_tokens": total},
+        }
+
+    async def score(self, body: dict[str, Any]) -> dict[str, Any]:
+        """vLLM's ``/v1/score``: the same scores as :meth:`rerank`, unsorted."""
+        from .rerank import check_score
+
+        _, queries, docs = check_score(body)
+        self.score_calls += 1
+        self.score_pairs += len(docs)
+        if len(queries) != len(docs):
+            queries = queries * len(docs)
+        scores, total = await self._score_pairs(queries, docs)
+        return {
+            "id": "score-mock",
+            "object": "list",
+            "created": int(time.time()),
+            "model": body.get("model", self.model_id),
+            "data": [{"index": i, "object": "score", "score": s} for i, s in enumerate(scores)],
+            "usage": {"prompt_tokens": total, "total_tokens": total},
+        }
+
+    async def _score_pairs(self, queries: list[Any], docs: list[Any]) -> tuple[list[float], int]:
+        """Scores a document by the share of the query's words it has, plus a
+        little that depends on the pair, after one batched prefill over all
+        pairs. Also returns the tokens read."""
+        from .rerank import text_tokens
+
+        def text(content: Any) -> str:
+            return content if isinstance(content, str) else json.dumps(content, sort_keys=True)
+
+        pairs = list(zip(queries, docs, strict=True))
+        total = sum(text_tokens(query) + text_tokens(doc) for query, doc in pairs)
+        await self._sleep(self.cost.prefill_time(total))
+        scores = []
+        for query, doc in pairs:
+            words = set(text(query).lower().split())
+            shared = len(words & set(text(doc).lower().split())) / max(1, len(words))
+            noise = hashlib.sha256(f"{text(query)}\n{text(doc)}".encode()).digest()[0] / 255
+            scores.append(0.9 * shared + 0.1 * noise)
+        return scores, total
 
     def _response(self, body: ChatRequest, prompt: str, n_prompt: int, n_out: int) -> ChatResponse:
         digest = hashlib.sha256(prompt.encode()).hexdigest()[:12]
@@ -331,6 +401,16 @@ class OpenAICompatibleBackend:
 
     async def embed(self, body: dict[str, Any]) -> dict[str, Any]:
         resp = await self.client.post("/embeddings", json=body)
+        resp.raise_for_status()
+        return resp.json()
+
+    async def rerank(self, body: dict[str, Any]) -> dict[str, Any]:
+        resp = await self.client.post("/rerank", json=body)
+        resp.raise_for_status()
+        return resp.json()
+
+    async def score(self, body: dict[str, Any]) -> dict[str, Any]:
+        resp = await self.client.post("/score", json=body)
         resp.raise_for_status()
         return resp.json()
 

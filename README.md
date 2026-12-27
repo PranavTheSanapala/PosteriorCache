@@ -34,6 +34,7 @@ likely each one is to be reused, learned online per traffic category.
 | Offline batch priority with 4 reserved slots vs. a shared FIFO queue | backend busy 22% to 84% with chat 99.9% in SLO (FIFO: 0%) ([results](docs/results/batch-priority.md)) |
 | 600-line eval job via `/v1/batches` vs. a client-side loop, with live chat | chat 100% in SLO vs. 26-47%; repeated prompts free (600 lines, 400 calls) ([results](docs/results/batch-api.md)) |
 | RAG re-index (5% of chunks edited per pass) + repeated queries via `/v1/embeddings` | per-input cache: 5.4x less backend compute (18.5x on the first re-index after a restart, via the snapshot); whole-request cache: 0.6% ([results](docs/results/embedding-cache.md)) |
+| RAG reranking (50 candidates per query, popular queries, 5% of chunks edited now and then) via `/v1/rerank` | a score per query and document: 17% of the modelled compute, vs 37% for a whole-request cache; 86% when 4 of 5 queries are new ([results](docs/results/rerank-cache.md)) |
 | 2,000-line batch through 3 gateway restarts, durable (`--batch-state-dir`) vs. in memory | 2,032 vs. 5,040 upstream calls, output 2.2x sooner ([results](docs/results/batch-restart.md)) |
 | Streaming (SSE) through the gateway with the response cache, Zipf FAQ mix | 2.6x req/s, p50 TTFT 7x lower, 63% fewer GPU calls ([results](docs/results/gateway-streaming.md)) |
 | Bursts of identical streamed misses, one upstream stream fanned out | 16x fewer backend calls, p50 TTFT 5.9x lower, 3.1x req/s ([results](docs/results/gateway-fanout.md)) |
@@ -135,6 +136,9 @@ For reasoning models, `--reasoning-control openai|vllm|deepseek` lets Anthropic
 SDK clients set how much the model reasons
 ([docs](docs/anthropic-api.md#how-much-the-model-reasons)).
 
+For model servers that cannot read PDFs, `--read-pdfs` sends their text instead
+([docs](docs/anthropic-api.md#pdfs-for-servers-that-cannot-read-them)).
+
 ### Streaming
 
 `stream: true` requests are served as server-sent events. Cache hits replay as
@@ -218,7 +222,8 @@ or the large one gets faster
 
 **Anthropic clients too**: `POST /v1/messages` serves the Anthropic Messages API
 (tools, images, streaming events) by translating to chat completions, so both
-SDKs share one cache, one scheduler and one set of tenant keys
+SDKs share one cache, one scheduler and one set of tenant keys. Message Batches
+run in the idle capacity that live chat leaves
 ([docs/anthropic-api.md](docs/anthropic-api.md)).
 
 **OpenAI Responses API**: `POST /v1/responses` works on any chat-completions
@@ -229,6 +234,14 @@ upstream, with streaming events, function tools and stored conversations
 **Raw prompts**: `POST /v1/completions` serves code autocomplete, base models and
 evaluation tools with the same cache and scheduler. Each prompt of a list is cached
 on its own ([docs/completions-api.md](docs/completions-api.md)).
+
+**Sound**: recordings count by the second in quotes and routing, and spoken
+answers are cached only while the client can still reply to them
+([docs/audio.md](docs/audio.md)).
+
+**Video**: clips count by length and frame size in quotes and routing, and a
+conversation about a clip stays on the replica that has watched it
+([docs/video.md](docs/video.md)).
 
 **Honest usage**: replies served from cache report their prompt as
 `cached_tokens` plus billed vs saved tokens (and dollars), so client-side cost

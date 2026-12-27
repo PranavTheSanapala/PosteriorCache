@@ -182,6 +182,9 @@ def test_gateway_resumes_batches_across_app_restarts(tmp_path):
     assert second.calls < 12
     assert 'posteriorcache_batch_resumed_lines_total{action="kept"}' in metrics
     assert 'posteriorcache_batches{status="completed"} 1' in metrics
+    size = sum(f.stat().st_size for f in (tmp_path / "files").glob("*.bin"))
+    assert "posteriorcache_batch_files 2\n" in metrics
+    assert f"posteriorcache_batch_file_bytes {size}\n" in metrics
 
 
 def test_cli_batch_state_dir_flag(tmp_path):
@@ -190,3 +193,21 @@ def test_cli_batch_state_dir_flag(tmp_path):
     app = build_app(parse_args(["--batch-state-dir", str(tmp_path / "state")]))
     assert app.state.batches.state_dir == tmp_path / "state"
     assert (tmp_path / "state" / "batches").is_dir()
+
+
+def test_file_contents_stay_on_disk(tmp_path):
+    async def scenario(store):
+        f = store.add_file(jsonl(3), "batch", "in.jsonl", "alice")
+        b = store.create_batch({"input_file_id": f["id"], "endpoint": URL}, "alice", {})
+        await store.tasks[b["id"]]
+        return f, store.get_batch(b["id"], "alice")
+
+    store = BatchStore(Upstream(), state_dir=tmp_path)
+    f, batch = asyncio.run(scenario(store))
+    for again in (store, BatchStore(Upstream(), state_dir=tmp_path)):
+        assert [x.data for x in again.files.values()] == [None, None]
+        assert again.get_file(f["id"], "alice").content == jsonl(3)
+        assert again.get_file(f["id"], "alice").as_dict()["bytes"] == len(jsonl(3))
+        assert len(read_output(again, batch)) == 3
+    asyncio.run(scenario(in_memory := BatchStore(Upstream())))
+    assert all(x.path is None and x.content for x in in_memory.files.values())

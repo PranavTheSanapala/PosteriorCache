@@ -31,6 +31,7 @@ import re
 from collections.abc import Callable
 from dataclasses import dataclass
 
+from .audio import message_text
 from .backends import ChatResponse
 
 _WORD = re.compile(r"\w+")
@@ -40,8 +41,8 @@ Judge = Callable[[ChatResponse, ChatResponse], bool]
 
 def response_text(response: ChatResponse) -> str:
     try:
-        return response["choices"][0]["message"]["content"] or ""
-    except (KeyError, IndexError, TypeError):
+        return message_text(response["choices"][0]["message"])
+    except (KeyError, IndexError, TypeError, AttributeError):
         return ""
 
 

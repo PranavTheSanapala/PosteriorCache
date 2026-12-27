@@ -10,7 +10,7 @@ client is a hit for an Anthropic client asking the same thing.
 
 Three translations live here:
 
-* ``messages_to_chat``: request body (system, text/image blocks, tool use and
+* ``messages_to_chat``: request body (system, text/image/document blocks, tool use and
   tool results, thinking, tools, tool_choice, output format, stop_sequences,
   sampling knobs),
 * ``chat_to_message``: complete response (thinking, text and tool_use blocks,
@@ -34,6 +34,8 @@ import binascii
 import json
 from typing import Any
 
+from .documents import document_parts, pdf_parts, text_part, text_parts
+from .media import split_tool_output
 from .reasoning import ReasoningReader, history_for_upstream, reasoning_controls, reasoning_of
 
 ANTHROPIC_VERSION = "2023-06-01"
@@ -98,27 +100,92 @@ def _image_part(block: dict) -> dict:
     return {"type": "image_url", "image_url": {"url": url}}
 
 
+def _optional_text(block: dict, name: str) -> str | None:
+    value = block.get(name)
+    if value is not None and not isinstance(value, str):
+        raise BadMessagesRequest(f"{block.get('type')} {name} must be a string")
+    return value
+
+
+def _document_parts(block: dict) -> list[dict]:
+    """A document block. ``citations`` is left out: chat models cannot point
+    back into a document."""
+    title, context = _optional_text(block, "title"), _optional_text(block, "context")
+    source = block.get("source")
+    source = source if isinstance(source, dict) else {}
+    kind, data = source.get("type"), source.get("data")
+    if kind in ("base64", "text") and (not isinstance(data, str) or not data):
+        raise BadMessagesRequest("document source.data must be a non-empty string")
+    if kind == "base64":
+        if source.get("media_type", "application/pdf") != "application/pdf":
+            raise BadMessagesRequest("a base64 document must be application/pdf")
+        return pdf_parts(data, title, context)
+    if kind == "text":
+        return document_parts([text_part(data)], title, context)
+    if kind == "content":
+        content = source.get("content")
+        if isinstance(content, str):
+            return document_parts([text_part(content)], title, context)
+        parts = _parts(content, "document source.content", ("text", "image"))
+        return document_parts(parts, title, context)
+    if kind in ("url", "file"):  # the chat API has no way to say it
+        raise BadMessagesRequest(f"document source {kind!r} is not supported here; send the PDF as base64")
+    raise BadMessagesRequest("document source must be base64, text or content")
+
+
+def _search_result_parts(block: dict) -> list[dict]:
+    fields = {name: _optional_text(block, name) for name in ("source", "title")}
+    return text_parts("search_result", fields,
+                      _parts(block.get("content"), "search_result content", ("text",)))
+
+
+BLOCKS = {
+    "text": lambda block: [text_part(block.get("text", ""))],
+    "image": lambda block: [_image_part(block)],
+    "document": _document_parts,
+    "search_result": _search_result_parts,
+}
+
+
+def _parts(blocks: Any, where: str, allowed: tuple[str, ...] = tuple(BLOCKS)) -> list[dict]:
+    """Content blocks as chat content parts."""
+    if not isinstance(blocks, list):
+        raise BadMessagesRequest(f"{where} must be a list of blocks")
+    parts: list[dict] = []
+    for block in blocks:
+        kind = block.get("type") if isinstance(block, dict) else None
+        if kind not in allowed:
+            raise BadMessagesRequest(f"{where} may only hold {', '.join(allowed)} blocks")
+        parts += BLOCKS[kind](block)
+    return parts
+
+
 def _user_messages(content: Any) -> list[dict]:
     """A user turn becomes tool messages (one per tool_result) followed by
-    the user's own text/images, in the order the chat API expects."""
+    the images and files the tools returned and the user's own content, in
+    the order the chat API expects."""
     if isinstance(content, str):
         return [{"role": "user", "content": content}]
     tools: list[dict] = []
+    shown: list[dict] = []
     parts: list[dict] = []
     for block in content:
         kind = block.get("type")
         if kind == "tool_result":
-            text = _text_of(block.get("content", ""), "tool_result content")
+            result = block.get("content", "")
+            if not isinstance(result, str):
+                result = _parts(result, "tool_result content")
+                result, media = split_tool_output(block.get("tool_use_id"), result)
+                shown += media
             if block.get("is_error"):
-                text = f"[tool error] {text}"
-            tools.append({"role": "tool", "tool_call_id": block.get("tool_use_id"), "content": text})
-        elif kind == "text":
-            parts.append({"type": "text", "text": block.get("text", "")})
-        elif kind == "image":
-            parts.append(_image_part(block))
+                result = f"[tool error] {result}"
+            tools.append({"role": "tool", "tool_call_id": block.get("tool_use_id"), "content": result})
+        elif kind in BLOCKS:
+            parts += BLOCKS[kind](block)
         else:
             raise BadMessagesRequest(f"unsupported user content block {kind!r}")
     out = list(tools)
+    parts = shown + parts
     if parts:
         plain = all(p["type"] == "text" for p in parts)
         content_out: Any = "\n".join(p["text"] for p in parts) if plain else parts

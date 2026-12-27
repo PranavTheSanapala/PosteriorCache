@@ -7,6 +7,7 @@ import os
 
 from ..costmodel import CostModel
 from ..entrypoints import add_version_flag
+from . import pdf_text
 from .app import create_app
 from .backends import MockBackend, OpenAICompatibleBackend
 from .cascade import CASCADE_POLICIES, CascadeBackend
@@ -15,6 +16,7 @@ from .embeddings import EmbeddingCache, EmbeddingService
 from .hedging import HedgePolicy
 from .ledger import SpendLedger
 from .reasoning import DIALECTS
+from .rerank import RERANK_MODES, RerankCache, RerankService
 from .response_cache import ResponseCache
 from .responses import ResponseStore
 from .router import POLICIES, ReplicaRouter
@@ -78,6 +80,19 @@ def build_parser() -> argparse.ArgumentParser:
         "`output_config.effort` on /v1/messages take effect: openai (reasoning_effort), vllm "
         "(also a thinking token budget) or deepseek; off sends neither, for servers that "
         "refuse fields they do not know (default)",
+    )
+    p.add_argument(
+        "--read-pdfs",
+        action="store_true",
+        help="send the text of PDFs to the upstream instead of the files, for model servers that "
+        "cannot read PDFs; pictures and scans in them are lost (needs pypdfium2)",
+    )
+    p.add_argument(
+        "--pdf-timeout",
+        type=positive_seconds,
+        default=20.0,
+        metavar="SECONDS",
+        help="with --read-pdfs, refuse a PDF that takes longer than this to read (default: 20)",
     )
     p.add_argument(
         "--route",
@@ -300,9 +315,31 @@ def build_parser() -> argparse.ArgumentParser:
         help="/v1/embeddings: vectors kept in the per-input LRU cache (default 100000)",
     )
     p.add_argument(
+        "--rerank-cache",
+        choices=RERANK_MODES,
+        default="documents",
+        help="/v1/rerank and /v1/score: keep a score per query and document (default), or per query and "
+        "whole candidate list (lists; for rerankers that read the candidates together, "
+        "such as jina-reranker-v3), or nothing (off)",
+    )
+    p.add_argument(
+        "--rerank-cache-size",
+        type=int,
+        default=200_000,
+        help="/v1/rerank and /v1/score: scores (with lists: lists of scores) kept (default 200000)",
+    )
+    p.add_argument(
         "--batch-state-dir",
         help="directory that makes Batch API files and batches durable; unfinished "
         "batches resume after a restart (default: in memory)",
+    )
+    p.add_argument(
+        "--batch-file-days",
+        type=float,
+        default=30,
+        metavar="DAYS",
+        help="delete uploaded batch files and batch results after this many days "
+        "(default 30; 0 = keep them until a client deletes them)",
     )
     p.add_argument(
         "--served-models",
@@ -562,6 +599,8 @@ def _floats(value, n: int, flag: str) -> list[float] | None:
 
 
 def build_app(args: argparse.Namespace):
+    if args.read_pdfs and not pdf_text.available():
+        raise SystemExit("--read-pdfs needs pypdfium2. Install it with: pip install pypdfium2")
     if args.upstream == "mock":
         n = max(1, args.mock_replicas)
         scales = _floats(args.mock_replica_scales, n, "--mock-replica-scales") or [1.0] * n
@@ -708,15 +747,22 @@ def build_app(args: argparse.Namespace):
         batch_api=args.batch_concurrency > 0,
         batch_concurrency=max(1, args.batch_concurrency),
         batch_state_dir=args.batch_state_dir,
+        batch_retention_s=args.batch_file_days * 86_400 or None,
         embeddings=(
             EmbeddingService(backend.embed, EmbeddingCache(args.embedding_cache_size))
             if hasattr(backend, "embed")
+            else None
+        ),
+        rerank=(
+            RerankService(backend.rerank, RerankCache(args.rerank_cache_size), args.rerank_cache)
+            if hasattr(backend, "rerank")
             else None
         ),
         snapshot=snapshot,
         honest_usage=not args.raw_usage,
         orphan_policy=args.orphan_policy,
         reasoning_control=args.reasoning_control,
+        pdfs=pdf_text.PdfReader(args.pdf_timeout) if args.read_pdfs else None,
         orphan_min_reuse=args.orphan_min_reuse,
         responses=ResponseStore(args.response_store_size, args.response_store_days * 86_400),
         ledger=ledger,

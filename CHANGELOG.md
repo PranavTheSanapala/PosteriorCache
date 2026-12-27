@@ -7,6 +7,74 @@ minor versions.
 
 ## Unreleased
 
+- Changed: uploaded batch files and batch results are deleted after 30 days
+  (`--batch-file-days`, 0 keeps them), and message batch results 29 days after the
+  batch was made. They used to stay until a client deleted them. After an upgrade,
+  files that are already there get a full 30 days. See
+  [docs/results/batch-api.md](docs/results/batch-api.md#how-long-files-are-kept).
+- New: `expires_after` on `/v1/files`, `output_expires_after` on `/v1/batches`, and
+  `GET /v1/files` to list files.
+- Fixed: with `--batch-state-dir`, the contents of all batch files were also held in
+  memory, and the API key a batch was created with stayed on disk after it ended.
+- New: Anthropic Message Batches (`/v1/messages/batches`), on the same store,
+  priority class and restart journal as the Batch API. See
+  [docs/anthropic-api.md](docs/anthropic-api.md#message-batches).
+- New: the Batch API takes `/v1/responses` lines. Their answers are only kept for
+  `previous_response_id` when the line sets `store: true`.
+- Fixed: Batch API. `GET /v1/batches` ignored `after`, so an SDK paging through
+  more than one page never stopped; lines ran as the anonymous tenant when the
+  tenant is named by `X-PosteriorCache-Tenant`; a prompt with an unescaped U+2028
+  failed the whole file; a line with `stream: true` counted as completed with no
+  usable answer (now a 400 for that line); a batch still running after 24 hours
+  never expired.
+- New: `/v1/score` (also `/score`), vLLM's API for scoring pairs of texts, from the
+  same cache as `/v1/rerank`. See
+  [docs/results/rerank-cache.md](docs/results/rerank-cache.md#scores-without-a-ranking-v1score).
+- New: the Batch API takes lines for `/v1/embeddings`, `/v1/rerank` and `/v1/score`.
+- New: `/v1/rerank` (also `/rerank` and Cohere's `/v2/rerank`), with a cache of
+  scores per query and document: only documents not yet scored for a query go
+  upstream. `--rerank-cache lists` is for rerankers that read all candidates
+  together. See [docs/results/rerank-cache.md](docs/results/rerank-cache.md).
+- Fixed: videos counted as no tokens in quotes, routing and estimated bills. They
+  now count by their length and frame size. See [docs/video.md](docs/video.md).
+- Fixed: with `--route cache_aware`, a turn that only names its media (vLLM's
+  `uuid`) could go to a replica that never got them, which refuses it.
+- New: `/v1/responses` takes `input_audio` parts. See [docs/audio.md](docs/audio.md).
+- Fixed: a cached spoken answer could be served after the model server had
+  forgotten its id, so the client's next turn was refused. Spoken answers now
+  leave the cache halfway to their `expires_at`.
+- Fixed: recordings counted as no tokens in quotes, routing and estimated bills,
+  and neither did the sound and transcript of a spoken answer whose stream
+  reported no usage or was abandoned. They now count by the second.
+- Fixed: a streamed spoken answer was cut short in the cache if the model server
+  encoded each piece of sound on its own.
+- Fixed: the model cascade rejected every spoken answer of the small model, and
+  the semantic cache's judge took all spoken answers for the same one.
+- New: `--read-pdfs` sends a PDF's text to the model server instead of the file,
+  on every chat API, for servers that cannot read PDFs. Each PDF is read once, in
+  a process with a time and memory limit. Needs the new `pdf` extra. See
+  [docs/anthropic-api.md](docs/anthropic-api.md#pdfs-for-servers-that-cannot-read-them).
+- New: documents. `/v1/messages` takes `document` and `search_result` blocks and
+  `/v1/responses` takes `input_file` with `file_data`, also from tools; all were
+  refused with a 400. Text goes into the prompt, PDFs are sent on for the model
+  server to read. See [docs/anthropic-api.md](docs/anthropic-api.md#documents).
+- Fixed: the semantic cache could answer a question about a long document with
+  the answer to another question about it, as the shared text made the two look
+  alike. Documents in `<document>` tags must now match exactly, and only the
+  question is compared.
+- Fixed: PDFs counted as no tokens in `count_tokens`, quotes, cache-aware routing
+  and the bill for an abandoned stream. They now count by their pages.
+- Fixed: tools that return images (screenshots, charts) were refused with a 400
+  on `/v1/messages` and `/v1/responses`. The images now reach the model in the
+  user message after the tool results.
+- New: the semantic cache also answers reworded questions about the same image,
+  and questions sent as text parts instead of a string. It used to skip both.
+- Fixed: images counted as no tokens at all in `count_tokens`, in quotes and in
+  the bill for a stream the client abandons. They are now estimated from their
+  size. A finished reply is still billed by the model server's own count.
+- Fixed: `--route cache_aware` did not see images, so conversations about
+  different images looked alike and one about a large image looked short. It now
+  sends follow-up questions to the replica that has already read the image.
 - New: `posteriorcache-compare` measures a running model server with and without
   the gateway and writes a report. See
   [docs/gpu-benchmark.md](docs/gpu-benchmark.md).

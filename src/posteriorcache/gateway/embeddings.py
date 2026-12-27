@@ -19,25 +19,18 @@ clients share entries.
 
 from __future__ import annotations
 
-import asyncio
 import base64
 import hashlib
 import json
-import os
 import struct
-from collections import OrderedDict
-from collections.abc import Awaitable, Callable, Iterator
-from dataclasses import dataclass
+from collections.abc import Callable
 from typing import Any
 
 from .backends import approx_tokens
+from .per_item import BackendFn, ItemCache, ItemOutcome, ItemService, QueuedBackendFn
 from .scheduler import Claim, Ticket
-from .snapshot_file import Snapshot, write_snapshot
 
 EmbedInput = str | list[int]
-EMBEDDING_SNAPSHOT_VERSION = 1
-EmbedFn = Callable[[dict[str, Any]], Awaitable[dict[str, Any]]]
-QueuedEmbedFn = Callable[[dict[str, Any], Ticket | None], Awaitable[dict[str, Any]]]
 
 
 class BadEmbeddingRequest(ValueError):
@@ -87,149 +80,39 @@ def decode_base64(data: str) -> list[float]:
     return list(struct.unpack(f"<{len(raw) // 4}f", raw))
 
 
-class EmbeddingCache:
-    """LRU map from input key to ``(vector, tokens)``, bounded by entries."""
+class EmbeddingCache(ItemCache[list[float]]):
+    """LRU map from input key to ``(vector, tokens)``. Snapshots store vectors
+    as base64 float32, about a third of the size of JSON floats."""
 
-    def __init__(self, capacity: int = 100_000):
-        if capacity <= 0:
-            raise ValueError("capacity must be positive")
-        self.capacity = capacity
-        self._entries: OrderedDict[str, tuple[list[float], int]] = OrderedDict()
-        self.hits = 0
-        self.misses = 0
-        self.evictions = 0
+    KIND = "embeddings"
 
-    def __len__(self) -> int:
-        return len(self._entries)
+    def dump_value(self, value: list[float]) -> dict[str, Any]:
+        return {"vec": encode_base64(value)}
 
-    def get(self, key: str) -> tuple[list[float], int] | None:
-        entry = self._entries.get(key)
-        if entry is None:
-            self.misses += 1
-            return None
-        self._entries.move_to_end(key)
-        self.hits += 1
-        return entry
-
-    def put(self, key: str, vector: list[float], tokens: int) -> None:
-        self._entries[key] = (vector, tokens)
-        self._entries.move_to_end(key)
-        while len(self._entries) > self.capacity:
-            self._entries.popitem(last=False)
-            self.evictions += 1
-
-    def snapshot(self) -> Snapshot:
-        """Every entry as of now (LRU first), ready to be written as JSON
-        lines. Vectors are stored as base64 float32, about a third of the
-        size of JSON floats."""
-        entries = list(self._entries.items())
-
-        def lines() -> Iterator[str]:
-            yield json.dumps({"version": EMBEDDING_SNAPSHOT_VERSION, "kind": "embeddings"})
-            for key, (vector, tokens) in entries:
-                line = {"key": key, "tokens": tokens, "vec": encode_base64(vector)}
-                yield json.dumps(line, separators=(",", ":"))
-
-        return Snapshot(len(entries), lines())
-
-    def save(self, path: str | os.PathLike[str]) -> int:
-        """Write :meth:`snapshot` to ``path``, atomically. Returns the number
-        of entries written."""
-        return write_snapshot(path, self.snapshot())
-
-    def load(self, path: str | os.PathLike[str]) -> int:
-        """Restore entries written by :meth:`save`, keeping LRU order; entries
-        already in the cache win. A missing file loads nothing. Returns the
-        number of entries restored (after trimming to capacity)."""
-        try:
-            f = open(path, encoding="utf-8")
-        except FileNotFoundError:
-            return 0
-        restored = 0
-        with f:
-            header = json.loads(f.readline() or "{}")
-            if header.get("version") != EMBEDDING_SNAPSHOT_VERSION or header.get("kind") != "embeddings":
-                raise ValueError(f"not an embedding snapshot (version {header.get('version')!r})")
-            fresh = OrderedDict(self._entries)
-            self._entries.clear()
-            for line in f:
-                if not line.strip():
-                    continue
-                entry = json.loads(line)
-                if entry["key"] in fresh:
-                    continue
-                self._entries[entry["key"]] = (decode_base64(entry["vec"]), int(entry["tokens"]))
-                restored += 1
-            self._entries.update(fresh)  # live entries are the most recent
-        while len(self._entries) > self.capacity:
-            self._entries.popitem(last=False)
-            restored -= 1
-        return max(0, restored)
+    def load_value(self, entry: dict[str, Any]) -> list[float]:
+        return decode_base64(entry["vec"])
 
 
-@dataclass
-class EmbedOutcome:
-    """How one request's inputs were served."""
-
-    inputs: int = 0
-    hits: int = 0  # answered from the cache
-    coalesced: int = 0  # awaited another request's upstream call
-    duplicates: int = 0  # repeated earlier in the same request
-    upstream: int = 0  # sent upstream by this request
-    upstream_tokens: int = 0
-
-    @property
-    def label(self) -> str:
-        """``X-PosteriorCache`` value: hit, coalesced, miss or partial."""
-        if self.upstream == 0:
-            return "coalesced" if self.coalesced else "hit"
-        return "miss" if self.upstream + self.duplicates == self.inputs else "partial"
-
-
-@dataclass
-class _Pending:
-    """An input some request's upstream call is computing."""
-
-    vector: asyncio.Future[tuple[list[float], int]]
-    ticket: Ticket | None  # the call's place in the scheduler queue
-    out: EmbedOutcome  # of the request that started the call
-
-    @property
-    def joinable(self) -> bool:
-        """False in the instant between the call being shed and its removal."""
-        return self.ticket is None or self.ticket.state != "shed"
-
-
-class EmbeddingService:
+class EmbeddingService(ItemService[list[float]]):
     """Serves embedding requests from an :class:`EmbeddingCache`, sending only
     the inputs nobody has (or is) embedding to ``embed`` (the backend)."""
 
-    def __init__(self, embed: EmbedFn, cache: EmbeddingCache | None = None):
+    def __init__(self, embed: BackendFn, cache: EmbeddingCache | None = None):
+        super().__init__(cache if cache is not None else EmbeddingCache())
         self._embed = embed
-        self.cache = cache if cache is not None else EmbeddingCache()
-        self._inflight: dict[str, _Pending] = {}
-        self.requests = 0
-        self.upstream_calls = 0
-        self.totals = EmbedOutcome()
 
     async def embed(
         self,
         body: dict[str, Any],
         namespace: str = "",
         use_cache: bool = True,
-        upstream: QueuedEmbedFn | None = None,
+        upstream: QueuedBackendFn | None = None,
         admit: Callable[[], Claim | None] | None = None,
         join: Callable[[Ticket], Claim] | None = None,
-    ) -> tuple[dict[str, Any], EmbedOutcome]:
+    ) -> tuple[dict[str, Any], ItemOutcome]:
         """Serve one request. ``namespace`` partitions the cache (per tenant);
-        ``use_cache=False`` sends every input upstream and stores nothing;
-        ``upstream`` replaces the backend call for this request.
-
-        The gateway queues calls for a scheduler slot: ``admit`` checks the
-        budget and queues this request's own call (only when some input is
-        missing; what it raises reaches this request alone), its ticket is
-        passed to ``upstream``, and ``join`` adds this request to the ticket
-        of another call that is already computing one of the inputs."""
+        ``upstream`` replaces the backend call for this request; for the rest
+        see :meth:`ItemService.resolve`."""
         items = normalize_inputs(body.get("input"))
         model = str(body.get("model", ""))
         dims = body.get("dimensions")
@@ -237,59 +120,14 @@ class EmbeddingService:
         if fmt not in ("float", "base64"):
             raise BadEmbeddingRequest("encoding_format must be 'float' or 'base64'")
         self.requests += 1
-        out = EmbedOutcome(inputs=len(items))
         keys = [input_key(model, dims, item, namespace) for item in items]
-        found: dict[str, tuple[list[float], int]] = {}
-        waits: dict[str, _Pending] = {}
-        missing: dict[str, EmbedInput] = {}
-        for key, item in zip(keys, items, strict=True):
-            if key in found or key in waits or key in missing:
-                out.duplicates += 1
-                continue
-            entry = self.cache.get(key) if use_cache else None
-            if entry is not None:
-                found[key] = entry
-                out.hits += 1
-            elif use_cache and key in self._inflight and self._inflight[key].joinable:
-                waits[key] = self._inflight[key]
-                out.coalesced += 1
-            else:
-                missing[key] = item
-        # one claim per queued call of another request, however many inputs it shares
-        joined: dict[int, tuple[Claim, _Pending]] = {}
-        for pending in waits.values():
-            if join is not None and pending.ticket is not None and id(pending.ticket) not in joined:
-                joined[id(pending.ticket)] = (join(pending.ticket), pending)
-        claims = [claim for claim, _ in joined.values()]
-        if missing:
-            own = admit() if admit is not None else None
-            ticket = None if own is None else own.ticket
-            if own is not None:
-                claims.append(own)
-            loop = asyncio.get_running_loop()
-            futures = {k: loop.create_future() for k in missing}
-            if use_cache:  # before the task starts, so the next request sees them
-                self._inflight.update({k: _Pending(fut, ticket, out) for k, fut in futures.items()})
-            # A task of its own: if this request is cancelled, the requests
-            # waiting on its inputs still get their vectors.
-            call = asyncio.create_task(
-                self._fetch(upstream, ticket, body, missing, futures, out, use_cache)
-            )
-            # if this request is shed below, nobody awaits the call: its error
-            # has already reached the futures
-            call.add_done_callback(lambda done: done.cancelled() or done.exception())
-        for claim in claims:
-            await claim.wait()
-        if missing:
-            found.update(await (asyncio.shield(call) if use_cache else call))
-        for key, pending in waits.items():
-            found[key] = await asyncio.shield(pending.vector)
-        for claim, pending in joined.values():
-            if claim.pays:  # the request that started the call was shed
-                shared = sum(1 for p in waits.values() if p.ticket is claim.ticket)
-                out.coalesced -= shared
-                out.upstream += shared
-                out.upstream_tokens += pending.out.upstream_tokens
+
+        async def send(missing: list[EmbedInput], ticket: Ticket | None) -> tuple[list[list[float]], int | None]:
+            up_body = {**body, "input": missing, "encoding_format": "float"}
+            resp = await (self._embed(up_body) if upstream is None else upstream(up_body, ticket))
+            return _vectors(resp, len(missing)), (resp.get("usage") or {}).get("prompt_tokens")
+
+        found, out = await self.resolve(keys, items, send, item_tokens, use_cache, admit, join)
         model_out = body.get("model", model)
         data = []
         for i, key in enumerate(keys):
@@ -310,74 +148,6 @@ class EmbeddingService:
             "usage": {"prompt_tokens": tokens, "total_tokens": tokens},
         }
         return reply, out
-
-    async def _fetch(
-        self,
-        upstream: QueuedEmbedFn | None,
-        ticket: Ticket | None,
-        body: dict[str, Any],
-        missing: dict[str, EmbedInput],
-        futures: dict[str, asyncio.Future[tuple[list[float], int]]],
-        out: EmbedOutcome,
-        use_cache: bool,
-    ) -> dict[str, tuple[list[float], int]]:
-        upstream_body = {**body, "input": list(missing.values()), "encoding_format": "float"}
-        try:
-            if upstream is None:
-                resp = await self._embed(upstream_body)
-            else:
-                resp = await upstream(upstream_body, ticket)
-            vectors = _vectors(resp, len(missing))
-            usage = (resp.get("usage") or {}).get("prompt_tokens")
-            approx = [item_tokens(item) for item in missing.values()]
-            total = int(usage) if usage is not None else sum(approx)
-        except Exception as exc:
-            for fut in futures.values():
-                fut.set_exception(exc)
-                fut.exception()  # mark retrieved: waiters own the error
-            raise
-        finally:
-            if use_cache:
-                for k, fut in futures.items():
-                    if k in self._inflight and self._inflight[k].vector is fut:
-                        del self._inflight[k]
-        self.upstream_calls += 1
-        out.upstream = len(missing)  # before the futures: a joined request may read these
-        out.upstream_tokens = total
-        scale = total / max(1, sum(approx))
-        result = {}
-        for (key, _), vector, est in zip(missing.items(), vectors, approx, strict=True):
-            entry = (vector, max(1, round(est * scale)))
-            result[key] = entry
-            futures[key].set_result(entry)
-            if use_cache:
-                self.cache.put(key, vector, entry[1])
-        return result
-
-    def _tally(self, out: EmbedOutcome) -> None:
-        t = self.totals
-        t.inputs += out.inputs
-        t.hits += out.hits
-        t.coalesced += out.coalesced
-        t.duplicates += out.duplicates
-        t.upstream += out.upstream
-        t.upstream_tokens += out.upstream_tokens
-
-    def stats(self) -> dict[str, Any]:
-        t = self.totals
-        return {
-            "requests": self.requests,
-            "inputs": t.inputs,
-            "hits": t.hits,
-            "coalesced": t.coalesced,
-            "duplicates": t.duplicates,
-            "upstream_inputs": t.upstream,
-            "upstream_calls": self.upstream_calls,
-            "upstream_tokens": t.upstream_tokens,
-            "entries": len(self.cache),
-            "evictions": self.cache.evictions,
-            "input_hit_rate": (t.inputs - t.upstream) / t.inputs if t.inputs else 0.0,
-        }
 
 
 def _vectors(resp: dict[str, Any], n: int) -> list[list[float]]:
