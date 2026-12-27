@@ -1,5 +1,9 @@
 # Verified semantic cache: learn the threshold from an error budget
 
+> **Simulated questions and answers.** On questions real customers asked and answers
+> from a real model, the cache served nothing with a budget of 2% or 5%:
+> [the semantic cache on real questions](semantic-real.md).
+
 **Question.** A semantic cache answers near-duplicate prompts, but one cosine
 threshold has to fit all traffic. Rewordings of an FAQ are safe at 0.85;
 "convert 5 km to miles" vs "convert 15 km to miles" is wrong at 0.95. Can the

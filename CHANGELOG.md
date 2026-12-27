@@ -7,6 +7,9 @@ minor versions.
 
 ## Unreleased
 
+- Changed: `examples/gateway.toml` no longer turns the semantic cache on. Measured on
+  real customer questions, some of its answers belong to another question. See
+  [docs/results/semantic-real.md](docs/results/semantic-real.md).
 - Faster: looking up a reworded question among 5,000 stored ones takes about 4 ms of
   CPU instead of 18. Every other request on the gateway waits while it runs.
 - Changed: with `--api-keys`, `/stats` and `/metrics` are no longer open to anyone.

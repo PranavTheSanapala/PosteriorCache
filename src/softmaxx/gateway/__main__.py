@@ -369,7 +369,9 @@ def build_parser() -> argparse.ArgumentParser:
         "--semantic-threshold",
         type=float,
         default=None,
-        help="enable the semantic cache: min cosine similarity for a near-duplicate hit",
+        help="enable the semantic cache: min cosine similarity for a near-duplicate hit. It "
+        "compares spelling, not meaning, so some hits answer another question "
+        "(measured in docs/results/semantic-real.md)",
     )
     p.add_argument(
         "--semantic-max-error",

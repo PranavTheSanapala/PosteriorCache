@@ -80,12 +80,13 @@ front of vLLM, SGLang or any OpenAI-style API. Point your client's base URL at
 it and it:
 
 - answers repeated deterministic requests (temperature 0) from cache,
-- answers near-duplicate prompts ("how do i reset my pasword") from a semantic
-  cache, either with a fixed `--semantic-threshold` or with
-  `--semantic-max-error 0.02`, which learns a safe threshold per category from
-  backend answers ([results](docs/results/verified-semantic-cache.md)), judged
-  so that sampled rewordings still count as agreeing
-  ([judges](docs/results/semantic-judges.md)),
+- can answer typos and light rewordings ("how do i reset my pasword") from a
+  semantic cache with `--semantic-threshold`. Off by default, and
+  [on real questions](docs/results/semantic-real.md) it saves little and sometimes
+  serves the answer to another question. `--semantic-max-error 0.02` learns the
+  threshold from backend answers; that works
+  [in simulation](docs/results/verified-semantic-cache.md), but on real answers it
+  never became sure enough to serve any,
 - coalesces identical requests that arrive while one is already in flight,
 - uses the Bayesian admission policy (optional) so one-off traffic does not
   flush hot entries; tag traffic with an `X-Softmaxx-Category` header,
