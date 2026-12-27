@@ -37,7 +37,7 @@ def test_browser_demo_matches_the_python_cache():
         for t in (None, run["THRESHOLD"])
     ]
     for key, category, now, *in_browser in run["log"]:
-        for cache, seen in zip(caches, in_browser):
+        for cache, seen in zip(caches, in_browser, strict=True):
             if cache.get(key, category) is not None:
                 expected = "hit"
             else:
@@ -53,7 +53,7 @@ def test_results_match_the_files_they_cite():
     for r in results:
         source = (ROOT / r["src"]).read_text(encoding="utf-8")
         assert len(r["proof"]) == len(r["rows"])
-        for (_, value), proof in zip(r["rows"], r["proof"]):
+        for (_, value), proof in zip(r["rows"], r["proof"], strict=True):
             assert proof in source, f"{r['title']}: {proof!r} is no longer in {r['src']}"
             shown = {float(n.replace(",", "")) for n in re.findall(r"\d[\d,]*\.?\d*", proof)}
             assert value in shown, f"{r['title']}: {value} is not in {proof!r}"

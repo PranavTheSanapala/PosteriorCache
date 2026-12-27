@@ -43,4 +43,4 @@ def test_traces_reach_the_hard_cases(traces):
     # Evictions: a block leaves the cache.
     for seed, capacity, n in traces.CASES[2:]:
         names = [{name for name, _ in s.after} for s in traces.record(seed, capacity, n)]
-        assert any(before - after for before, after in zip(names, names[1:])), seed
+        assert any(before - after for before, after in zip(names, names[1:], strict=False)), seed

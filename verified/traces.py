@@ -58,11 +58,11 @@ def record(seed: int, capacity: int, requests: int) -> list[Step]:
             r = running.pop(rng.randrange(len(running)))
             held = [names[h] for h in cache._held[r.id]]
             whole = r.prompt_tokens + r.output_tokens
-            step(held, whole, lambda: cache.release(r, 0.0))
+            step(held, whole, lambda r=r: cache.release(r, 0.0))
             prompts.append(whole)
         prompt = rng.choice(prompts)[: 5 * BLOCK] + tokens(rng.randint(1, 3))
         r = Request(i, 0.0, 0, 0, len(prompt), BLOCK, prompt_tokens=prompt, output_tokens=tokens(1))
-        step(None, prompt, lambda: cache.insert(r, 0.0))
+        step(None, prompt, lambda r=r: cache.insert(r, 0.0))
         running.append(r)
     return steps
 
