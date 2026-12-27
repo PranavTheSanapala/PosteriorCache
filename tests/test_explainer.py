@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from softmax.gateway.response_cache import ResponseCache
+from softmaxx.gateway.response_cache import ResponseCache
 
 ROOT = Path(__file__).resolve().parent.parent
 PAGE = (ROOT / "docs" / "index.html").read_text(encoding="utf-8")

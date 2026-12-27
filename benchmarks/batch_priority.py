@@ -16,7 +16,7 @@ Setups compared:
 * ``chat only``: no batch job, the latency floor.
 * ``shared FIFO``: the batch job sent like any other traffic into a
   first-come-first-served queue (what a bare vLLM endpoint does).
-* ``priority``: the gateway's ``X-Softmax-Priority: batch`` path,
+* ``priority``: the gateway's ``X-Softmaxx-Priority: batch`` path,
   ``DeadlineScheduler`` with ``batch_reserve`` 0 / 2 / 4.
 
 Reports interactive SLO attainment and p50 / p99 latency, batch jobs
@@ -35,7 +35,7 @@ import statistics
 
 from cost_routing import VirtualTimeLoop
 
-from softmax.gateway.scheduler import DeadlineScheduler, Overloaded
+from softmaxx.gateway.scheduler import DeadlineScheduler, Overloaded
 
 MAX_CONCURRENCY = 16
 TOKEN_S = 0.01

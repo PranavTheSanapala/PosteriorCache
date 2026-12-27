@@ -26,10 +26,10 @@ import time
 
 from response_store_snapshot import fill, text
 
-from softmax.gateway.embeddings import EmbeddingCache
-from softmax.gateway.response_cache import ResponseCache
-from softmax.gateway.snapshot import CacheSnapshotter
-from softmax.gateway.snapshot_file import Snapshot
+from softmaxx.gateway.embeddings import EmbeddingCache
+from softmaxx.gateway.response_cache import ResponseCache
+from softmaxx.gateway.snapshot import CacheSnapshotter
+from softmaxx.gateway.snapshot_file import Snapshot
 
 TOKEN_S = 0.02
 TOKEN_CPU_S = 0.0001

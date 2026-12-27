@@ -46,4 +46,4 @@ Settings: `--tenant-rps`, `--tenant-burst`, `--tenant-tpm`, `--api-keys
 key=tenant,...` (unknown keys get a 401), or in the TOML config an
 `[gateway.api_keys]` table and per-tenant `[gateway.tenant_limits.<name>]`
 overrides. Usage per tenant is on `/stats` and as
-`softmax_tenant_{requests,throttled,tokens}_total` in `/metrics`.
+`softmaxx_tenant_{requests,throttled,tokens}_total` in `/metrics`.

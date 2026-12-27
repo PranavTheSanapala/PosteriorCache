@@ -3,7 +3,7 @@ import asyncio
 import httpx
 import pytest
 
-from softmax.gateway.backends import (
+from softmaxx.gateway.backends import (
     MockBackend,
     OpenAICompatibleBackend,
     approx_tokens,
@@ -65,7 +65,7 @@ def _collect(agen):
 
 
 def test_mock_stream_rebuilds_to_the_complete_response():
-    from softmax.gateway.streaming import StreamAccumulator
+    from softmaxx.gateway.streaming import StreamAccumulator
 
     b = MockBackend(time_scale=0)
     full = asyncio.run(b.complete(BODY))
@@ -80,7 +80,7 @@ def test_mock_stream_rebuilds_to_the_complete_response():
 
 
 def test_openai_backend_relays_sse_stream():
-    from softmax.gateway.streaming import DONE, sse
+    from softmaxx.gateway.streaming import DONE, sse
 
     seen = {}
     chunks = [
@@ -110,7 +110,7 @@ def test_openai_backend_relays_sse_stream():
 
 
 def test_prefix_blocks_are_chained():
-    from softmax.gateway.backends import prefix_blocks
+    from softmaxx.gateway.backends import prefix_blocks
 
     a = prefix_blocks("x" * 64 + "a" * 64)
     b = prefix_blocks("x" * 64 + "b" * 64)
@@ -183,7 +183,7 @@ def test_openai_backend_is_not_capped_at_the_http_clients_default_pool():
 
 
 def test_upstream_timeout_flag_reaches_every_backend():
-    from softmax.gateway.__main__ import build_app, build_parser
+    from softmaxx.gateway.__main__ import build_app, build_parser
 
     parser = build_parser()
     urls = "http://a/v1,http://b/v1"

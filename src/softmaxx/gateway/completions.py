@@ -24,7 +24,7 @@ from typing import Any
 
 from .errors import BadRequest
 
-PROMPT_FIELD = "softmax_prompt"
+PROMPT_FIELD = "softmaxx_prompt"
 MAX_PROMPTS = 2048  # OpenAI's limit
 
 Prompt = str | list[int]

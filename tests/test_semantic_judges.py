@@ -1,7 +1,7 @@
 import pytest
 
-from softmax.gateway.semantic import SemanticCache
-from softmax.gateway.verified import (
+from softmaxx.gateway.semantic import SemanticCache
+from softmaxx.gateway.verified import (
     AnchoredJudge,
     IdfJudge,
     VerifiedThreshold,
@@ -113,7 +113,7 @@ def test_semantic_cache_passes_prompts_to_the_judge():
 def test_gateway_cli_judge_flags_and_metrics():
     from fastapi.testclient import TestClient
 
-    from softmax.gateway.__main__ import build_app, build_parser
+    from softmaxx.gateway.__main__ import build_app, build_parser
 
     default = build_app(build_parser().parse_args(["--semantic-max-error", "0.02"]))
     assert isinstance(default.state.semantic.verifier.judge, AnchoredJudge)
@@ -123,6 +123,6 @@ def test_gateway_cli_judge_flags_and_metrics():
     assert isinstance(judge, IdfJudge) and judge.min_cosine == 0.5
     with TestClient(app) as client:
         assert client.get("/stats").json()["semantic"]["verifier"]["judge"] == "idf"
-        assert 'softmax_semantic_judge_info{judge="idf"} 1' in client.get("/metrics").text
+        assert 'softmaxx_semantic_judge_info{judge="idf"} 1' in client.get("/metrics").text
     with pytest.raises(SystemExit):
         build_parser().parse_args(["--semantic-judge", "llm"])

@@ -5,12 +5,12 @@ Usage: python benchmarks/spec_sweep.py > docs/results/speculative-decoding.md
 
 from __future__ import annotations
 
-from softmax.costmodel import CostModel
-from softmax.metrics import summarize
-from softmax.schedulers import ContinuousBatcher
-from softmax.simulator import EngineStats, simulate
-from softmax.speculative import SpeculativeDecoding, best_k
-from softmax.workload import poisson_workload
+from softmaxx.costmodel import CostModel
+from softmaxx.metrics import summarize
+from softmaxx.schedulers import ContinuousBatcher
+from softmaxx.simulator import EngineStats, simulate
+from softmaxx.speculative import SpeculativeDecoding, best_k
+from softmaxx.workload import poisson_workload
 
 BATCHES = (1, 8, 32, 128, 256)
 CONTEXTS = (128, 1000, 8000, 32000)

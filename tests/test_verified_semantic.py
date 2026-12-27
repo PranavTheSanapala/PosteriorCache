@@ -2,8 +2,8 @@ import random
 
 import pytest
 
-from softmax.gateway.semantic import SemanticCache
-from softmax.gateway.verified import VerifiedThreshold, text_equivalent
+from softmaxx.gateway.semantic import SemanticCache
+from softmaxx.gateway.verified import VerifiedThreshold, text_equivalent
 
 
 def body(text):
@@ -97,8 +97,8 @@ def test_pending_is_bounded():
 def test_gateway_learns_to_serve_safe_paraphrases():
     from fastapi.testclient import TestClient
 
-    from softmax.gateway.app import create_app
-    from softmax.gateway.backends import MockBackend
+    from softmaxx.gateway.app import create_app
+    from softmaxx.gateway.backends import MockBackend
 
     class IntentBackend(MockBackend):
         def _response(self, body, prompt, n_prompt, n_out):
@@ -110,23 +110,23 @@ def test_gateway_learns_to_serve_safe_paraphrases():
     backend = IntentBackend(time_scale=0)
     v = VerifiedThreshold(max_error=0.2, min_sim=0.6, bin_width=0.1, audit_rate=0.0)
     client = TestClient(create_app(backend, semantic=SemanticCache(verifier=v)))
-    headers = {"x-softmax-category": "faq"}
+    headers = {"x-softmaxx-category": "faq"}
     outcomes = []
     for i in range(60):
         msg = {"model": "m", "temperature": 0, "messages": [{"role": "user", "content": f"reset my password now {i % 12}"}]}
         msg["messages"][0]["content"] += " please" * (i // 12)  # new wording each lap
         r = client.post("/v1/chat/completions", json=msg, headers=headers)
-        outcomes.append(r.headers["x-softmax"])
+        outcomes.append(r.headers["x-softmaxx"])
     assert outcomes[0] == "miss" and "semantic" in outcomes[30:]
     stats = client.get("/stats").json()["semantic"]["verifier"]
     assert stats["labels"]["wrong"] == 0 and stats["decisions"]["serve"] == outcomes.count("semantic")
     text = client.get("/metrics").text
-    assert 'softmax_semantic_decisions_total{decision="serve"}' in text
-    assert 'softmax_semantic_threshold{category="faq"}' in text
+    assert 'softmaxx_semantic_decisions_total{decision="serve"}' in text
+    assert 'softmaxx_semantic_threshold{category="faq"}' in text
 
 
 def test_gateway_cli_verified_flags():
-    from softmax.gateway.__main__ import build_app, build_parser
+    from softmaxx.gateway.__main__ import build_app, build_parser
 
     args = ["--semantic-max-error", "0.03", "--semantic-min-sim", "0.8", "--semantic-audit", "0.1"]
     sem = build_app(build_parser().parse_args(args)).state.semantic

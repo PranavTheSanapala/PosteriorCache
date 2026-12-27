@@ -5,10 +5,10 @@ import pytest
 from fastapi.testclient import TestClient
 from settling import settle
 
-from softmax.gateway.app import create_app
-from softmax.gateway.backends import MockBackend
-from softmax.gateway.ledger import SpendLedger
-from softmax.gateway.response_cache import ResponseCache
+from softmaxx.gateway.app import create_app
+from softmaxx.gateway.backends import MockBackend
+from softmaxx.gateway.ledger import SpendLedger
+from softmaxx.gateway.response_cache import ResponseCache
 
 
 def body(text="hi", temperature=0):
@@ -20,8 +20,8 @@ def test_miss_then_hit():
     client = TestClient(create_app(backend))
     r1 = client.post("/v1/chat/completions", json=body())
     r2 = client.post("/v1/chat/completions", json=body())
-    assert r1.headers["x-softmax"] == "miss"
-    assert r2.headers["x-softmax"] == "hit"
+    assert r1.headers["x-softmaxx"] == "miss"
+    assert r2.headers["x-softmaxx"] == "hit"
     assert r1.json()["choices"] == r2.json()["choices"]
     assert r1.json()["id"] == r2.json()["id"]
     assert backend.calls == 1
@@ -32,7 +32,7 @@ def test_sampling_requests_bypass_cache():
     client = TestClient(create_app(backend))
     for _ in range(2):
         r = client.post("/v1/chat/completions", json=body(temperature=0.8))
-        assert r.headers["x-softmax"] == "bypass"
+        assert r.headers["x-softmaxx"] == "bypass"
     assert backend.calls == 2
 
 
@@ -61,7 +61,7 @@ def test_concurrent_identical_requests_are_coalesced():
             return await asyncio.gather(*tasks)
 
     responses = asyncio.run(scenario())
-    outcomes = sorted(r.headers["x-softmax"] for r in responses)
+    outcomes = sorted(r.headers["x-softmaxx"] for r in responses)
     assert outcomes == ["coalesced"] * 4 + ["miss"]
     assert backend.calls == 1
 
@@ -86,13 +86,13 @@ def test_category_header_drives_admission():
         client.post(
             "/v1/chat/completions",
             json=body(f"job {i}"),
-            headers={"X-Softmax-Category": "batch"},
+            headers={"X-Softmaxx-Category": "batch"},
         )
     assert cache.rejected > 0
 
 
 def test_gateway_cli_builds_mock_app_with_admission():
-    from softmax.gateway.__main__ import build_app, build_parser
+    from softmaxx.gateway.__main__ import build_app, build_parser
 
     app = build_app(build_parser().parse_args(["--admission-threshold", "0.4", "--ttl", "60"]))
     assert app.state.cache.admission_threshold == 0.4
@@ -105,26 +105,26 @@ def test_prometheus_metrics():
     client.post("/v1/chat/completions", json=body())
     client.post("/v1/chat/completions", json=body())
     text = client.get("/metrics").text
-    assert 'softmax_requests_total{outcome="hit"} 1' in text
-    assert "softmax_backend_calls_total 1" in text
-    assert "# TYPE softmax_saved_tokens_total counter" in text
+    assert 'softmaxx_requests_total{outcome="hit"} 1' in text
+    assert "softmaxx_backend_calls_total 1" in text
+    assert "# TYPE softmaxx_saved_tokens_total counter" in text
 
 
 def test_semantic_cache_serves_rewordings():
-    from softmax.gateway.semantic import SemanticCache
+    from softmaxx.gateway.semantic import SemanticCache
 
     backend = MockBackend(time_scale=0)
     client = TestClient(create_app(backend, semantic=SemanticCache(threshold=0.85)))
     r1 = client.post("/v1/chat/completions", json=body("How do I reset my password?"))
     r2 = client.post("/v1/chat/completions", json=body("how do i reset my password"))
     r3 = client.post("/v1/chat/completions", json=body("What is the capital of France?"))
-    assert [r.headers["x-softmax"] for r in (r1, r2, r3)] == ["miss", "semantic", "miss"]
+    assert [r.headers["x-softmaxx"] for r in (r1, r2, r3)] == ["miss", "semantic", "miss"]
     assert r2.json()["choices"] == r1.json()["choices"]
     assert backend.calls == 2
 
 
 def test_gateway_cli_semantic_flag():
-    from softmax.gateway.__main__ import build_app, build_parser
+    from softmaxx.gateway.__main__ import build_app, build_parser
 
     app = build_app(build_parser().parse_args(["--semantic-threshold", "0.9"]))
     assert app.state.semantic.threshold == 0.9
@@ -146,7 +146,7 @@ def test_lint_endpoint_and_counter():
     assert r["findings"][0]["rule"] == "dynamic-content-early"
     client.post("/v1/chat/completions", json=bad)
     assert client.get("/stats").json()["gateway"]["lint_findings"] == 1
-    assert "softmax_lint_findings_total 1" in client.get("/metrics").text
+    assert "softmaxx_lint_findings_total 1" in client.get("/metrics").text
 
 
 def test_latency_histogram_and_dollars_saved():
@@ -157,13 +157,13 @@ def test_latency_histogram_and_dollars_saved():
     assert stats["saved_dollars"] == pytest.approx(stats["saved_tokens"] * 10 / 1e6)
     assert set(stats["mean_latency_s"]) == {"hit", "miss"}
     text = client.get("/metrics").text
-    assert 'softmax_request_seconds_count{outcome="hit"} 2' in text
-    assert 'softmax_request_seconds_bucket{outcome="miss",le="+Inf"} 1' in text
-    assert "softmax_saved_dollars_total" in text
+    assert 'softmaxx_request_seconds_count{outcome="hit"} 2' in text
+    assert 'softmaxx_request_seconds_bucket{outcome="miss",le="+Inf"} 1' in text
+    assert "softmaxx_saved_dollars_total" in text
 
 
 def test_config_file_with_flag_override(tmp_path):
-    from softmax.gateway.__main__ import parse_args
+    from softmaxx.gateway.__main__ import parse_args
 
     cfg = tmp_path / "gw.toml"
     cfg.write_text('[gateway]\nupstream = "mock"\nport = 9000\nadmission_threshold = 0.3\n')
@@ -175,7 +175,7 @@ def test_config_file_with_flag_override(tmp_path):
 def test_example_config_parses_and_unknown_keys_fail(tmp_path):
     from pathlib import Path
 
-    from softmax.gateway.__main__ import parse_args
+    from softmaxx.gateway.__main__ import parse_args
 
     example = Path(__file__).parent.parent / "examples" / "gateway.toml"
     assert parse_args(["--config", str(example)]).semantic_threshold == 0.92
@@ -199,7 +199,7 @@ def _gated_backend():
 
 
 def test_scheduler_sheds_when_queue_is_full_but_hits_skip_it():
-    from softmax.gateway.scheduler import DeadlineScheduler
+    from softmaxx.gateway.scheduler import DeadlineScheduler
 
     backend, gate = _gated_backend()
     scheduler = DeadlineScheduler(1, max_queue=1)
@@ -221,17 +221,17 @@ def test_scheduler_sheds_when_queue_is_full_but_hits_skip_it():
             return hit, await asyncio.gather(*tasks)
 
     hit, responses = asyncio.run(scenario())
-    assert hit.headers["x-softmax"] == "hit"
+    assert hit.headers["x-softmaxx"] == "hit"
     shed = [r for r in responses if r.status_code == 429]
     assert len(shed) == 1
-    assert shed[0].headers["x-softmax"] == "shed"
+    assert shed[0].headers["x-softmaxx"] == "shed"
     assert shed[0].json()["error"]["code"] == "queue_full"
-    assert sorted(r.headers["x-softmax"] for r in responses) == ["miss", "miss", "shed"]
+    assert sorted(r.headers["x-softmaxx"] for r in responses) == ["miss", "miss", "shed"]
     assert scheduler.active == 0
 
 
 def test_deadline_header_orders_queued_requests(arrivals):
-    from softmax.gateway.scheduler import DeadlineScheduler
+    from softmaxx.gateway.scheduler import DeadlineScheduler
 
     backend, gate = _gated_backend()
     order = []
@@ -257,7 +257,7 @@ def test_deadline_header_orders_queued_requests(arrivals):
                 client.post(
                     "/v1/chat/completions",
                     json=body("urgent"),
-                    headers={"X-Softmax-Deadline-Ms": "5000"},
+                    headers={"X-Softmaxx-Deadline-Ms": "5000"},
                 )
             )
             await arrived(3)
@@ -270,7 +270,7 @@ def test_deadline_header_orders_queued_requests(arrivals):
 
 
 def test_scheduler_metrics_and_cli_flags():
-    from softmax.gateway.__main__ import build_app, build_parser
+    from softmaxx.gateway.__main__ import build_app, build_parser
 
     app = build_app(
         build_parser().parse_args(
@@ -282,8 +282,8 @@ def test_scheduler_metrics_and_cli_flags():
     client.post("/v1/chat/completions", json=body())
     assert client.get("/stats").json()["scheduler"]["admitted"] == 1
     text = client.get("/metrics").text
-    assert 'softmax_shed_total{reason="deadline"} 0' in text
-    assert "softmax_queue_depth 0" in text
+    assert 'softmaxx_shed_total{reason="deadline"} 0' in text
+    assert "softmaxx_queue_depth 0" in text
     assert build_app(build_parser().parse_args([])).state.scheduler is None
 
 
@@ -304,16 +304,16 @@ def test_streamed_miss_is_cached_and_replayed_to_both_client_kinds():
     client = TestClient(create_app(backend))
     req = {**body("stream me"), "stream": True, "stream_options": {"include_usage": True}}
     r1 = client.post("/v1/chat/completions", json=req)
-    assert r1.headers["x-softmax"] == "miss"
+    assert r1.headers["x-softmaxx"] == "miss"
     assert r1.headers["content-type"].startswith("text/event-stream")
     text, chunks = _sse_text(r1)
     assert chunks[-1]["usage"]["completion_tokens"] == 32
 
     r2 = client.post("/v1/chat/completions", json=req)
-    assert r2.headers["x-softmax"] == "hit"
+    assert r2.headers["x-softmaxx"] == "hit"
     assert _sse_text(r2)[0] == text
     plain = client.post("/v1/chat/completions", json=body("stream me"))
-    assert plain.headers["x-softmax"] == "hit"
+    assert plain.headers["x-softmaxx"] == "hit"
     assert plain.json()["choices"][0]["message"]["content"] == text
     assert backend.calls == 1
 
@@ -321,8 +321,8 @@ def test_streamed_miss_is_cached_and_replayed_to_both_client_kinds():
     assert stats["streams"] == 2 and stats["streams_aborted"] == 0
     assert stats["saved_tokens"] > 0 and set(stats["mean_ttft_s"]) == {"miss", "hit"}
     prom = client.get("/metrics").text
-    assert 'softmax_ttft_seconds_count{outcome="hit"} 1' in prom
-    assert 'softmax_streams_total{state="started"} 2' in prom
+    assert 'softmaxx_ttft_seconds_count{outcome="hit"} 1' in prom
+    assert 'softmaxx_streams_total{state="started"} 2' in prom
 
 
 def test_sampled_stream_bypasses_cache():
@@ -331,13 +331,13 @@ def test_sampled_stream_bypasses_cache():
     req = {**body("x", temperature=0.9), "stream": True}
     for _ in range(2):
         r = client.post("/v1/chat/completions", json=req)
-        assert r.headers["x-softmax"] == "bypass"
+        assert r.headers["x-softmaxx"] == "bypass"
         assert _sse_text(r)[0].startswith("mock reply")
     assert backend.calls == 2
 
 
 def test_stream_holds_scheduler_slot_and_sheds_before_first_byte():
-    from softmax.gateway.scheduler import DeadlineScheduler
+    from softmaxx.gateway.scheduler import DeadlineScheduler
 
     backend = MockBackend(time_scale=0)
     gate = asyncio.Event()
@@ -370,7 +370,7 @@ def test_stream_holds_scheduler_slot_and_sheds_before_first_byte():
             return await first, second
 
     first, second = asyncio.run(scenario())
-    assert second.status_code == 429 and second.headers["x-softmax"] == "shed"
+    assert second.status_code == 429 and second.headers["x-softmaxx"] == "shed"
     assert first.status_code == 200 and _sse_text(first)[0]
     assert scheduler.active == 0
 
@@ -389,7 +389,7 @@ def test_incomplete_stream_is_not_cached():
     cache = ResponseCache()
     client = TestClient(create_app(backend, cache=cache))
     r = client.post("/v1/chat/completions", json={**body("cut"), "stream": True})
-    assert r.headers["x-softmax"] == "miss"
+    assert r.headers["x-softmaxx"] == "miss"
     assert cache.stats()["entries"] == 0
 
 
@@ -429,10 +429,10 @@ def test_concurrent_identical_streams_share_one_upstream_stream():
             return await asyncio.gather(*tasks), await plain
 
     streams, plain = asyncio.run(scenario())
-    assert sorted(r.headers["x-softmax"] for r in streams) == ["coalesced"] * 3 + ["miss"]
+    assert sorted(r.headers["x-softmaxx"] for r in streams) == ["coalesced"] * 3 + ["miss"]
     texts = {_sse_text(r)[0] for r in streams}
     assert len(texts) == 1 and all(_sse_text(r)[1] for r in streams)
-    assert plain.headers["x-softmax"] == "coalesced"
+    assert plain.headers["x-softmaxx"] == "coalesced"
     assert plain.json()["choices"][0]["message"]["content"] == texts.pop()
     assert backend.stream_calls == 1 and cache.stats()["entries"] == 1
     stats = app.state.metrics.as_dict()
@@ -456,8 +456,8 @@ def test_stream_joins_inflight_plain_request():
             return await plain, await streamed
 
     plain, streamed = asyncio.run(scenario())
-    assert plain.headers["x-softmax"] == "miss"
-    assert streamed.headers["x-softmax"] == "coalesced"
+    assert plain.headers["x-softmaxx"] == "miss"
+    assert streamed.headers["x-softmaxx"] == "coalesced"
     assert _sse_text(streamed)[0] == plain.json()["choices"][0]["message"]["content"]
     assert backend.calls == 1 and not hasattr(backend, "stream_calls")
 
@@ -499,7 +499,7 @@ def test_streamed_fanout_failure_reaches_every_waiter_and_is_not_cached():
     # the failed key is no longer in flight: the next request goes upstream again
     gate.set()
     client = TestClient(app)
-    assert client.post("/v1/chat/completions", json=body("boom")).headers["x-softmax"] == "miss"
+    assert client.post("/v1/chat/completions", json=body("boom")).headers["x-softmaxx"] == "miss"
 
 
 def test_stream_coalescing_can_be_disabled():
@@ -515,12 +515,12 @@ def test_stream_coalescing_can_be_disabled():
             gate.set()
             return await asyncio.gather(*tasks)
 
-    outcomes = [r.headers["x-softmax"] for r in asyncio.run(scenario())]
+    outcomes = [r.headers["x-softmaxx"] for r in asyncio.run(scenario())]
     assert outcomes == ["miss"] * 3 and backend.stream_calls == 3
 
 
 def test_batch_priority_yields_to_interactive_and_skips_default_slo():
-    from softmax.gateway.scheduler import DeadlineScheduler
+    from softmaxx.gateway.scheduler import DeadlineScheduler
 
     backend, gate = _gated_backend()
     order = []
@@ -534,7 +534,7 @@ def test_batch_priority_yields_to_interactive_and_skips_default_slo():
     # A 150 ms default SLO would shed anything queued behind the gate, but
     # batch work carries no deadline unless it sends one.
     app = create_app(backend, scheduler=DeadlineScheduler(1), default_slo_s=0.15)
-    batch = {"X-Softmax-Priority": "batch"}
+    batch = {"X-Softmaxx-Priority": "batch"}
 
     async def scenario():
         transport = httpx.ASGITransport(app=app)
@@ -548,7 +548,7 @@ def test_batch_priority_yields_to_interactive_and_skips_default_slo():
                 post(
                     "/v1/chat/completions",
                     json=body("chat"),
-                    headers={"X-Softmax-Deadline-Ms": "5000"},
+                    headers={"X-Softmaxx-Deadline-Ms": "5000"},
                 )
             )
             await settle()
@@ -567,14 +567,14 @@ def test_batch_priority_yields_to_interactive_and_skips_default_slo():
 def test_unknown_priority_is_a_400():
     client = TestClient(create_app(MockBackend(time_scale=0)))
     r = client.post(
-        "/v1/chat/completions", json=body(), headers={"X-Softmax-Priority": "urgent"}
+        "/v1/chat/completions", json=body(), headers={"X-Softmaxx-Priority": "urgent"}
     )
     assert r.status_code == 400
     assert r.json()["error"]["code"] == "invalid_priority"
 
 
 def test_batch_reserve_cli_flags_and_metrics():
-    from softmax.gateway.__main__ import build_app, build_parser
+    from softmaxx.gateway.__main__ import build_app, build_parser
 
     args = ["--max-concurrency", "4", "--batch-reserve", "1", "--max-batch-queue", "8"]
     app = build_app(build_parser().parse_args(args + ["--mock-time-scale", "0"]))
@@ -582,13 +582,13 @@ def test_batch_reserve_cli_flags_and_metrics():
     assert app.state.scheduler.max_batch_queue == 8
     client = TestClient(app)
     r = client.post(
-        "/v1/chat/completions", json=body(), headers={"X-Softmax-Priority": "Batch"}
+        "/v1/chat/completions", json=body(), headers={"X-Softmaxx-Priority": "Batch"}
     )
     assert r.status_code == 200
     text = client.get("/metrics").text
-    assert 'softmax_priority_requests_total{priority="batch"} 1' in text
-    assert "softmax_batch_active 0" in text
-    assert "softmax_batch_queue_depth 0" in text
+    assert 'softmaxx_priority_requests_total{priority="batch"} 1' in text
+    assert "softmaxx_batch_active 0" in text
+    assert "softmaxx_batch_queue_depth 0" in text
 
 
 @pytest.mark.parametrize("waiter_streams", [False, True])
@@ -625,21 +625,21 @@ def test_waiters_get_the_answer_when_the_first_caller_is_cancelled(waiter_stream
 
     answer, later = asyncio.run(scenario())
     assert answer.status_code == 200
-    assert answer.headers["x-softmax"] == "coalesced"
-    assert later.headers["x-softmax"] == "hit"
+    assert answer.headers["x-softmaxx"] == "coalesced"
+    assert later.headers["x-softmaxx"] == "hit"
     assert backend.calls == 1
     spent = sum(row.billed_input_tokens + row.billed_output_tokens for row in ledger.rows.values())
     assert spent == later.json()["usage"]["total_tokens"]  # the cancelled caller still pays, once
 
 
-BATCH = {"X-Softmax-Priority": "batch"}
+BATCH = {"X-Softmaxx-Priority": "batch"}
 
 
 @pytest.mark.parametrize("joiner_streams", [False, True])
 def test_interactive_joiner_lifts_a_queued_batch_call(joiner_streams, arrivals):
     """A chat request identical to a queued batch line must not wait behind
     the rest of the batch job."""
-    from softmax.gateway.scheduler import DeadlineScheduler
+    from softmaxx.gateway.scheduler import DeadlineScheduler
 
     backend, gate = _gated_backend()
     order, inner = [], backend.complete
@@ -670,14 +670,14 @@ def test_interactive_joiner_lifts_a_queued_batch_call(joiner_streams, arrivals):
     responses = asyncio.run(scenario())
     assert [r.status_code for r in responses] == [200] * 4
     assert order == ["running", "shared", "bulk"]
-    assert responses[3].headers["x-softmax"] == "coalesced"
+    assert responses[3].headers["x-softmaxx"] == "coalesced"
     text = TestClient(app).get("/metrics").text
-    assert "softmax_batch_promoted_total 1" in text
+    assert "softmaxx_batch_promoted_total 1" in text
 
 
 @pytest.mark.parametrize("joiner_streams", [False, True])
 def test_joiner_is_not_shed_on_the_first_callers_deadline_and_pays_instead(joiner_streams, arrivals):
-    from softmax.gateway.scheduler import DeadlineScheduler
+    from softmaxx.gateway.scheduler import DeadlineScheduler
 
     backend, gate = _gated_backend()
     ledger = SpendLedger(prices={"m": (1.0, 2.0)})
@@ -691,7 +691,7 @@ def test_joiner_is_not_shed_on_the_first_callers_deadline_and_pays_instead(joine
         async with httpx.AsyncClient(transport=transport, base_url="http://gw") as client:
             running = asyncio.create_task(client.post(url, json=body("running")))
             await arrived(1)
-            hurried = {"X-Softmax-Deadline-Ms": "50"}
+            hurried = {"X-Softmaxx-Deadline-Ms": "50"}
             first = asyncio.create_task(client.post(url, json=body("same"), headers=hurried))
             await arrived(2)
             patient = body("same") | {"stream": joiner_streams}
@@ -703,11 +703,11 @@ def test_joiner_is_not_shed_on_the_first_callers_deadline_and_pays_instead(joine
 
     running, first, joined = asyncio.run(scenario())
     assert (running.status_code, first.status_code, joined.status_code) == (200, 429, 200)
-    assert joined.headers["x-softmax"] == "miss"
+    assert joined.headers["x-softmaxx"] == "miss"
     assert backend.calls == 2
     billed = sum(row.billed_input_tokens + row.billed_output_tokens for row in ledger.rows.values())
     again = TestClient(app).post(url, json=body("same"))
-    assert again.headers["x-softmax"] == "hit"
+    assert again.headers["x-softmaxx"] == "hit"
     both = running.json()["usage"]["total_tokens"] + again.json()["usage"]["total_tokens"]
     assert billed == both
 
@@ -715,7 +715,7 @@ def test_joiner_is_not_shed_on_the_first_callers_deadline_and_pays_instead(joine
 def _queued_stream_race(arrivals, first_headers, joiners):
     """One slot, held by another request; a stream queues behind it, then
     ``joiners`` (stream flags) ask for the same answer before it starts."""
-    from softmax.gateway.scheduler import DeadlineScheduler
+    from softmaxx.gateway.scheduler import DeadlineScheduler
 
     backend, gate = _gated_backend()
     ledger = SpendLedger(prices={"m": (1.0, 2.0)})
@@ -741,7 +741,7 @@ def _queued_stream_race(arrivals, first_headers, joiners):
     replies = asyncio.run(scenario())
     client = TestClient(app)
     again = client.post(url, json=body("same"))
-    assert again.headers["x-softmax"] == "hit"
+    assert again.headers["x-softmaxx"] == "hit"
     billed = sum(row.billed_input_tokens + row.billed_output_tokens for row in ledger.rows.values())
     owed = sum(r.json()["usage"]["total_tokens"] for r in (*replies[:2], again))
     assert billed == owed  # each upstream call is paid for exactly once
@@ -753,14 +753,14 @@ def _queued_stream_race(arrivals, first_headers, joiners):
 def test_identical_streams_share_a_call_that_is_still_queued(arrivals):
     replies, backend = _queued_stream_race(arrivals, {}, [True, False, True])
     assert [r.status_code for r in replies] == [200] * 6
-    outcomes = [r.headers["x-softmax"] for r in replies[2:]]
+    outcomes = [r.headers["x-softmaxx"] for r in replies[2:]]
     assert outcomes == ["miss", "coalesced", "coalesced", "coalesced"]
     assert backend.calls == 3
 
 
 @pytest.mark.parametrize("joiner_streams", [False, True])
 def test_queued_stream_outlives_its_shed_first_caller(joiner_streams, arrivals):
-    replies, backend = _queued_stream_race(arrivals, {"X-Softmax-Deadline-Ms": "50"}, [joiner_streams])
+    replies, backend = _queued_stream_race(arrivals, {"X-Softmaxx-Deadline-Ms": "50"}, [joiner_streams])
     assert [r.status_code for r in replies] == [200, 200, 429, 200]
-    assert replies[3].headers["x-softmax"] == "miss"
+    assert replies[3].headers["x-softmaxx"] == "miss"
     assert backend.calls == 3

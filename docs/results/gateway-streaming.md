@@ -12,14 +12,14 @@ misses most real traffic. The gateway now speaks server-sent events end to end:
   that only some servers send, such as `reasoning_content`, are kept both ways.
 - **Scheduling still works.** The scheduler slot is taken before the first byte,
   so overload is still a clean 429, and it is held until the stream ends.
-- **TTFT is measured.** `/metrics` exports `softmax_ttft_seconds` per
-  outcome and `softmax_streams_total{state="started|aborted"}`.
+- **TTFT is measured.** `/metrics` exports `softmaxx_ttft_seconds` per
+  outcome and `softmaxx_streams_total{state="started|aborted"}`.
 
 ## Benchmark
 
 `python benchmarks/gateway_stream.py` (about 10 s) starts the real gateway with
 uvicorn and a mock backend paced by the cost model, then drives it with
-`softmax-loadgen`'s streaming client, the same code used against vLLM.
+`softmaxx-loadgen`'s streaming client, the same code used against vLLM.
 240 requests at temperature 0, drawn Zipf(1.1) from 80 shared-prefix prompts
 (58 distinct ones occur), 16 concurrent clients, 8 upstream slots.
 

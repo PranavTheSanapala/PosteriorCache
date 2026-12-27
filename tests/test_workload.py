@@ -2,7 +2,7 @@ from itertools import pairwise
 
 import pytest
 
-from softmax.workload import poisson_workload
+from softmaxx.workload import poisson_workload
 
 
 def test_reproducible_with_seed():
@@ -43,7 +43,7 @@ def test_invalid_arguments(kwargs):
 
 
 def test_session_turns_extend_history():
-    from softmax.workload import session_workload
+    from softmaxx.workload import session_workload
 
     reqs = session_workload(30, session_rate=1, seed=3)
     by_session = {}
@@ -61,7 +61,7 @@ def test_session_turns_extend_history():
 
 
 def test_sessions_share_system_prompts():
-    from softmax.workload import session_workload
+    from softmaxx.workload import session_workload
 
     reqs = session_workload(50, session_rate=2, n_system_prompts=2, system_len=64, seed=4)
     firsts = {r.prompt_tokens[:64] for r in reqs}

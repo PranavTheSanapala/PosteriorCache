@@ -3,7 +3,7 @@ requires = ["setuptools>=61"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "softmax"
+name = "softmaxx"
 dynamic = ["version"]
 description = "Research toolkit for cheaper, faster LLM inference: batching, KV/prefix caching, and cost-aware scheduling."
 readme = "README.md"
@@ -30,15 +30,15 @@ dev = [
 ]
 
 [project.scripts]
-softmax-bench = "softmax.cli:main"
-softmax-calibrate = "softmax.calibrate:main"
-softmax-loadgen = "softmax.entrypoints:loadgen"
-softmax-gateway = "softmax.entrypoints:gateway"
-softmax-compare = "softmax.entrypoints:compare"
-softmax-demo = "softmax.entrypoints:demo"
+softmaxx-bench = "softmaxx.cli:main"
+softmaxx-calibrate = "softmaxx.calibrate:main"
+softmaxx-loadgen = "softmaxx.entrypoints:loadgen"
+softmaxx-gateway = "softmaxx.entrypoints:gateway"
+softmaxx-compare = "softmaxx.entrypoints:compare"
+softmaxx-demo = "softmaxx.entrypoints:demo"
 
 [tool.setuptools.dynamic]
-version = { attr = "softmax.__version__" }
+version = { attr = "softmaxx.__version__" }
 
 [tool.setuptools.packages.find]
 where = ["src"]

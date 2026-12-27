@@ -2,9 +2,9 @@ import random
 
 import pytest
 
-from softmax.cache import LRUPrefixCache, PosteriorAdmissionCache, ReuseModel
-from softmax.cache.posterior import BetaPosterior
-from softmax.workload import Request
+from softmaxx.cache import LRUPrefixCache, PosteriorAdmissionCache, ReuseModel
+from softmaxx.cache.posterior import BetaPosterior
+from softmaxx.workload import Request
 
 
 def test_beta_posterior_update_and_mean():
@@ -74,7 +74,7 @@ def test_thompson_admission_is_reproducible():
 
 
 def test_rejected_turn_history_is_not_cached_on_release():
-    from softmax.cache import RadixCache
+    from softmaxx.cache import RadixCache
 
     # threshold above 1 rejects everything, so nothing may reach the tree.
     cache = PosteriorAdmissionCache(RadixCache(1000), threshold=1.1)
@@ -86,7 +86,7 @@ def test_rejected_turn_history_is_not_cached_on_release():
 
 
 def test_admitted_turn_history_is_cached_on_release():
-    from softmax.cache import RadixCache
+    from softmaxx.cache import RadixCache
 
     cache = PosteriorAdmissionCache(RadixCache(1000), threshold=0.0)
     r = Request(0, 0.0, 0, 3, 1, 2, prompt_tokens=(1, 2, 3, 4), output_tokens=(5, 6))
@@ -97,7 +97,7 @@ def test_admitted_turn_history_is_cached_on_release():
 
 
 def test_keep_shared_prefix_caches_system_prompt_of_rejected_turn():
-    from softmax.cache import RadixCache
+    from softmaxx.cache import RadixCache
 
     cache = PosteriorAdmissionCache(RadixCache(1000), threshold=1.1, keep_shared_prefix=True)
     r = Request(0, 0.0, 0, 3, 1, 2, prompt_tokens=(1, 2, 3, 4), output_tokens=(5, 6))

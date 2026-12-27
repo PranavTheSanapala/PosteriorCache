@@ -16,9 +16,9 @@ import time
 
 import httpx
 
-from softmax.gateway.app import create_app
-from softmax.gateway.backends import MockBackend
-from softmax.gateway.response_cache import ResponseCache
+from softmaxx.gateway.app import create_app
+from softmaxx.gateway.backends import MockBackend
+from softmaxx.gateway.response_cache import ResponseCache
 
 N_REQUESTS = 3000
 RATE = 400.0  # requests per second (wall clock)
@@ -52,7 +52,7 @@ async def run(cache: ResponseCache) -> dict:
                 "/v1/chat/completions",
                 json={"model": "m", "messages": [{"role": "user", "content": text}],
                       "temperature": 0, "max_tokens": 64},
-                headers={"X-Softmax-Category": cat},
+                headers={"X-Softmaxx-Category": cat},
             )
             latencies.append(time.perf_counter() - start)
 

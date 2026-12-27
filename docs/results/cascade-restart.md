@@ -71,6 +71,6 @@ As above with 4 categories, but from the restart on it is good enough for {'faq'
 - Categories come from a client header, so only the 1,000 with the most evidence
   are written.
 - `/stats` shows `snapshot.cascade_restored` and `/metrics`
-  `softmax_snapshot_restored_cascade`, the number of categories restored.
+  `softmaxx_snapshot_restored_cascade`, the number of categories restored.
 
 Reproduce: `python benchmarks/cascade_restart.py` (about 10 s).

@@ -17,8 +17,8 @@ import time
 
 from ledger_journal import MODELS, TENANTS, USAGE, history, worst_token_delay
 
-from softmax.gateway.ledger import SpendLedger
-from softmax.gateway.ledger_journal import LedgerJournal
+from softmaxx.gateway.ledger import SpendLedger
+from softmaxx.gateway.ledger_journal import LedgerJournal
 
 
 def timed(fn) -> tuple[float, object]:

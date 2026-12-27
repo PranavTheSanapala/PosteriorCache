@@ -1,4 +1,4 @@
-from softmax.cli import build_parser, format_table, main, run
+from softmaxx.cli import build_parser, format_table, main, run
 
 
 def test_run_returns_all_policies():

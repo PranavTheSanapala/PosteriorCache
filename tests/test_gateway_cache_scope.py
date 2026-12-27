@@ -1,11 +1,11 @@
 import pytest
 from fastapi.testclient import TestClient
 
-from softmax.gateway.app import create_app
-from softmax.gateway.backends import MockBackend
-from softmax.gateway.response_cache import ResponseCache
-from softmax.gateway.semantic import SemanticCache
-from softmax.gateway.tenants import TenantLimiter
+from softmaxx.gateway.app import create_app
+from softmaxx.gateway.backends import MockBackend
+from softmaxx.gateway.response_cache import ResponseCache
+from softmaxx.gateway.semantic import SemanticCache
+from softmaxx.gateway.tenants import TenantLimiter
 
 URL = "/v1/chat/completions"
 
@@ -15,7 +15,7 @@ def body(text="hi", **extra):
 
 
 def as_tenant(name):
-    return {"X-Softmax-Tenant": name}
+    return {"X-Softmaxx-Tenant": name}
 
 
 def client_for(scope, cache=None, semantic=None):
@@ -26,8 +26,8 @@ def client_for(scope, cache=None, semantic=None):
 
 def test_shared_scope_reuses_across_tenants_and_records_owner():
     client, backend = client_for("shared")
-    assert client.post(URL, json=body(), headers=as_tenant("a")).headers["x-softmax"] == "miss"
-    assert client.post(URL, json=body(), headers=as_tenant("b")).headers["x-softmax"] == "hit"
+    assert client.post(URL, json=body(), headers=as_tenant("a")).headers["x-softmaxx"] == "miss"
+    assert client.post(URL, json=body(), headers=as_tenant("b")).headers["x-softmaxx"] == "hit"
     assert backend.calls == 1
     assert client.get("/stats").json()["cache"]["owners"] == {"a": 1}
 
@@ -36,7 +36,7 @@ def test_shared_scope_reuses_across_tenants_and_records_owner():
 def test_tenant_scope_isolates_answers(stream):
     client, backend = client_for("tenant")
     outcomes = [
-        client.post(URL, json=body(stream=stream), headers=as_tenant(t)).headers["x-softmax"]
+        client.post(URL, json=body(stream=stream), headers=as_tenant(t)).headers["x-softmaxx"]
         for t in ("a", "b", "a", "b")
     ]
     assert outcomes == ["miss", "miss", "hit", "hit"]
@@ -49,8 +49,8 @@ def test_tenant_scope_isolates_semantic_cache():
     client, _ = client_for("tenant", semantic=semantic)
     client.post(URL, json=body("what is the capital of france"), headers=as_tenant("a"))
     near = body("what is the capital of france?")
-    assert client.post(URL, json=near, headers=as_tenant("b")).headers["x-softmax"] == "miss"
-    assert client.post(URL, json=near, headers=as_tenant("a")).headers["x-softmax"] in ("hit", "semantic")
+    assert client.post(URL, json=near, headers=as_tenant("b")).headers["x-softmaxx"] == "miss"
+    assert client.post(URL, json=near, headers=as_tenant("a")).headers["x-softmaxx"] in ("hit", "semantic")
 
 
 def test_fair_share_keeps_quiet_tenant_cached_under_flood():
@@ -59,14 +59,14 @@ def test_fair_share_keeps_quiet_tenant_cached_under_flood():
     client.post(URL, json=body("quiet"), headers=as_tenant("quiet"))
     for i in range(20):
         client.post(URL, json=body(f"flood {i}"), headers=as_tenant("noisy"))
-    assert client.post(URL, json=body("quiet"), headers=as_tenant("quiet")).headers["x-softmax"] == "hit"
+    assert client.post(URL, json=body("quiet"), headers=as_tenant("quiet")).headers["x-softmaxx"] == "hit"
     text = client.get("/metrics").text
-    assert 'softmax_cache_owner_entries{owner="quiet"} 1' in text
-    assert "softmax_cache_evicted_total 17" in text
+    assert 'softmaxx_cache_owner_entries{owner="quiet"} 1' in text
+    assert "softmaxx_cache_evicted_total 17" in text
 
 
 def test_bad_scope_and_cli_flags():
-    from softmax.gateway.__main__ import build_app, build_parser
+    from softmaxx.gateway.__main__ import build_app, build_parser
 
     with pytest.raises(ValueError):
         create_app(MockBackend(time_scale=0), cache_scope="global")

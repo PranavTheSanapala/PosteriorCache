@@ -7,10 +7,10 @@ import threading
 
 import pytest
 
-from softmax.gateway.embeddings import EmbeddingCache
-from softmax.gateway.response_cache import ResponseCache
-from softmax.gateway.responses import ResponseStore
-from softmax.gateway.snapshot_file import Snapshot, write_snapshot, write_snapshot_async
+from softmaxx.gateway.embeddings import EmbeddingCache
+from softmaxx.gateway.response_cache import ResponseCache
+from softmaxx.gateway.responses import ResponseStore
+from softmaxx.gateway.snapshot_file import Snapshot, write_snapshot, write_snapshot_async
 
 
 def reply(text):

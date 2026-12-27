@@ -19,9 +19,9 @@ import asyncio
 import random
 import statistics
 
-from softmax.costmodel import CostModel
-from softmax.gateway.backends import MockBackend, approx_tokens, prompt_text
-from softmax.gateway.cascade import CascadeBackend, current_category, default_accept
+from softmaxx.costmodel import CostModel
+from softmaxx.gateway.backends import MockBackend, approx_tokens, prompt_text
+from softmaxx.gateway.cascade import CascadeBackend, current_category, default_accept
 
 # Share of prompts the small model answers well, and traffic mix.
 QUALITY = {"faq": 0.95, "chat": 0.75, "code": 0.3, "math": 0.05}

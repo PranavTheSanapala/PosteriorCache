@@ -1,7 +1,7 @@
-"""End-to-end streaming benchmark: softmax-loadgen against a live gateway.
+"""End-to-end streaming benchmark: softmaxx-loadgen against a live gateway.
 
 Starts the real gateway (uvicorn, mock backend paced by the cost model) on a
-local port and drives it with ``softmax-loadgen``'s streaming client,
+local port and drives it with ``softmaxx-loadgen``'s streaming client,
 the same code used against vLLM. Traffic is a skewed FAQ-style mix: prompts
 are drawn Zipf(1.1) from a pool of distinct shared-prefix questions, sent at
 temperature 0 with ``stream: true``. Compares a gateway with no cache against
@@ -20,11 +20,11 @@ import time
 
 import uvicorn
 
-from softmax.gateway.app import create_app
-from softmax.gateway.backends import MockBackend
-from softmax.gateway.response_cache import ResponseCache
-from softmax.gateway.scheduler import DeadlineScheduler
-from softmax.loadgen import LoadConfig, run_load, shared_prefix_prompts, summarize
+from softmaxx.gateway.app import create_app
+from softmaxx.gateway.backends import MockBackend
+from softmaxx.gateway.response_cache import ResponseCache
+from softmaxx.gateway.scheduler import DeadlineScheduler
+from softmaxx.loadgen import LoadConfig, run_load, shared_prefix_prompts, summarize
 
 N_REQUESTS = 240
 POOL = 80

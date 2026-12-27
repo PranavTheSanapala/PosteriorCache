@@ -1,7 +1,7 @@
 import pytest
 
-from softmax.cache import PosteriorEvictionCache, ReuseModel
-from softmax.workload import Request
+from softmaxx.cache import PosteriorEvictionCache, ReuseModel
+from softmaxx.workload import Request
 
 
 def req(i, pid, cat, t, plen=100):
@@ -61,12 +61,12 @@ def test_rejects_oversized_and_negative_capacity():
 
 
 def test_beats_lru_in_simulation_with_one_off_traffic():
-    from softmax.cache import LRUPrefixCache
-    from softmax.costmodel import CostModel
-    from softmax.metrics import summarize
-    from softmax.schedulers import ContinuousBatcher
-    from softmax.simulator import simulate
-    from softmax.workload import poisson_workload
+    from softmaxx.cache import LRUPrefixCache
+    from softmaxx.costmodel import CostModel
+    from softmaxx.metrics import summarize
+    from softmaxx.schedulers import ContinuousBatcher
+    from softmaxx.simulator import simulate
+    from softmaxx.workload import poisson_workload
 
     reqs = poisson_workload(400, 3.0, n_prefixes=16, zipf_s=1.1, prefix_len=512,
                             one_off_frac=0.3, seed=3)

@@ -30,7 +30,7 @@ four of five are never seen again.
 - A score belongs to one query, so new queries gain nothing. With four of five
   new, the cache saves 14%. Reworded queries count as new.
 
-**How it works** (`src/softmax/gateway/rerank.py`). Each score is keyed on
+**How it works** (`src/softmaxx/gateway/rerank.py`). Each score is keyed on
 the model, the query, the document and every option that may change it. Documents
 nobody has scored for this query go upstream in one call, without `top_n`, since
 the cache needs every score. The gateway sorts and cuts the ranking itself, so
@@ -47,7 +47,7 @@ with the same documents in the same order.
 
 **Using it.**
 ```bash
-softmax-gateway --upstream http://vllm:8000/v1 --rerank-cache-size 500000
+softmaxx-gateway --upstream http://vllm:8000/v1 --rerank-cache-size 500000
 curl -s localhost:8080/v1/rerank -H 'content-type: application/json' -d '{
   "model": "BAAI/bge-reranker-v2-m3", "query": "capital of france",
   "documents": ["Berlin has many lakes.", "Paris is the capital of France."], "top_n": 1}'
@@ -56,15 +56,15 @@ curl -s localhost:8080/v1/rerank -H 'content-type: application/json' -d '{
   and Cohere share. The gateway calls `<upstream>/rerank`.
 - Results carry their `document` unless `return_documents` is false. On
   `/v2/rerank`, as at Cohere, they do so only if it is true.
-- `X-Softmax` says `hit`, `partial`, `miss`, `coalesced` or `bypass`, and
-  `X-Softmax-Inputs-Cached: 48/50` how many documents were not scored
+- `X-Softmaxx` says `hit`, `partial`, `miss`, `coalesced` or `bypass`, and
+  `X-Softmaxx-Inputs-Cached: 48/50` how many documents were not scored
   again. `Cache-Control: no-store` skips the cache.
 - Priorities, deadlines, tenant limits and the spend ledger apply as for
   embeddings: a tenant pays only for documents that went upstream. The usage in
   the reply counts every document. Cohere's `meta` (its search units) is not
   passed on.
 - `--cache-snapshot` saves the scores too, in `<snapshot>.rerank`.
-- `/stats` has a `rerank` block, `/metrics` has `softmax_rerank_*`.
+- `/stats` has a `rerank` block, `/metrics` has `softmaxx_rerank_*`.
 - A reply that lacks a score for some document is refused with a 502 and not
   cached.
 
@@ -86,7 +86,7 @@ curl -s localhost:8080/v1/score -H 'content-type: application/json' -d '{
 - **It shares the cache with `/v1/rerank`.** A pair scored through one is free
   through the other, if the model and options are the same. Their documents and
   scores are counted together in `/stats` and `/metrics`;
-  `softmax_rerank_requests_total{api}` tells the two APIs apart.
+  `softmaxx_rerank_requests_total{api}` tells the two APIs apart.
 - Only pairs nobody has scored go upstream, in one call to `<upstream>/score`. If
   they all have the same query, it is sent once.
 - With `--rerank-cache lists`, one query over many documents is cached as a list,

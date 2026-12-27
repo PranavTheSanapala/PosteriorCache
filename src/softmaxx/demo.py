@@ -1,6 +1,6 @@
 """A 30-second guided demo of the gateway.
 
-``softmax-demo`` sends a small, realistic chat workload (a support bot:
+``softmaxx-demo`` sends a small, realistic chat workload (a support bot:
 a shared system prompt, a handful of popular questions asked over and over,
 some paraphrased, some one-off questions, a few streamed) through the gateway
 and prints what the caches did: how many requests never reached the model,
@@ -138,7 +138,7 @@ def run_demo(
         res.requests += 1
         if r.status_code != 200:
             res.errors += 1
-        outcome = r.headers.get("x-softmax", "unknown")
+        outcome = r.headers.get("x-softmaxx", "unknown")
         res.outcomes[outcome] += 1
         res.latency_s[outcome].append(dt)
     res.wall_s = time.perf_counter() - start
@@ -178,10 +178,10 @@ def local_client(time_scale: float = 0.05, price_per_mtok: float = 0.60):
     ``examples/gateway.toml`` (posterior admission + semantic cache)."""
     from fastapi.testclient import TestClient
 
-    from softmax.gateway.app import create_app
-    from softmax.gateway.backends import MockBackend
-    from softmax.gateway.response_cache import ResponseCache
-    from softmax.gateway.semantic import SemanticCache
+    from softmaxx.gateway.app import create_app
+    from softmaxx.gateway.backends import MockBackend
+    from softmaxx.gateway.response_cache import ResponseCache
+    from softmaxx.gateway.semantic import SemanticCache
 
     app = create_app(
         MockBackend(time_scale=time_scale),
@@ -194,7 +194,7 @@ def local_client(time_scale: float = 0.05, price_per_mtok: float = 0.60):
 
 def main(argv: list[str] | None = None) -> None:
     p = argparse.ArgumentParser(
-        prog="softmax-demo",
+        prog="softmaxx-demo",
         description="Send a support-bot workload through the gateway and show what it saved.",
     )
     add_version_flag(p)

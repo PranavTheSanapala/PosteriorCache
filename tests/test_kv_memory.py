@@ -1,10 +1,10 @@
 import pytest
 
-from softmax.costmodel import CostModel
-from softmax.metrics import summarize
-from softmax.schedulers import ContinuousBatcher
-from softmax.simulator import EngineStats, simulate
-from softmax.workload import Request, poisson_workload
+from softmaxx.costmodel import CostModel
+from softmaxx.metrics import summarize
+from softmaxx.schedulers import ContinuousBatcher
+from softmaxx.simulator import EngineStats, simulate
+from softmaxx.workload import Request, poisson_workload
 
 
 def test_ample_memory_matches_unlimited():

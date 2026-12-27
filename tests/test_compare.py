@@ -8,8 +8,8 @@ import uvicorn
 from fastapi import FastAPI, Request
 from fastapi.responses import StreamingResponse
 
-from softmax import compare as kit
-from softmax.compare import DIRECT, GATEWAY, Plan, changes, report, running_gateway, traffic
+from softmaxx import compare as kit
+from softmaxx.compare import DIRECT, GATEWAY, Plan, changes, report, running_gateway, traffic
 
 
 def plan(**kw) -> Plan:

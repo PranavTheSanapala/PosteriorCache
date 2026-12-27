@@ -1,8 +1,8 @@
 import pytest
 
-from softmax.costmodel import CostModel
-from softmax.disagg import KVTransfer, simulate_colocated, simulate_disaggregated
-from softmax.workload import Request, poisson_workload
+from softmaxx.costmodel import CostModel
+from softmaxx.disagg import KVTransfer, simulate_colocated, simulate_disaggregated
+from softmaxx.workload import Request, poisson_workload
 
 
 def test_kv_transfer_scales_with_tokens():

@@ -18,7 +18,7 @@ import json
 import tempfile
 import time
 
-from softmax.gateway.batches import BatchStore
+from softmaxx.gateway.batches import BatchStore
 
 LINES, CONCURRENCY, LATENCY_S = 2_000, 16, 0.005
 RESTART_AT = (0.25, 0.50, 0.75)  # fraction of lines done when a deploy hits

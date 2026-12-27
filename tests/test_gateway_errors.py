@@ -9,10 +9,10 @@ import openai
 import pytest
 from fastapi.testclient import TestClient
 
-from softmax.gateway.app import create_app
-from softmax.gateway.backends import MockBackend, OpenAICompatibleBackend
-from softmax.gateway.errors import UpstreamStreamError, describe_failure
-from softmax.gateway.router import ReplicaRouter, is_replica_fault
+from softmaxx.gateway.app import create_app
+from softmaxx.gateway.backends import MockBackend, OpenAICompatibleBackend
+from softmaxx.gateway.errors import UpstreamStreamError, describe_failure
+from softmaxx.gateway.router import ReplicaRouter, is_replica_fault
 
 HOST = "gpu-7.internal"
 TOO_LONG = {
@@ -69,7 +69,7 @@ def test_client_sees_the_upstreams_own_error(stream, temperature):
     r = ask(client, stream, temperature=temperature)
     assert r.status_code == 400
     assert r.json() == {"error": TOO_LONG}
-    assert r.headers["X-Softmax"] == "upstream_error"
+    assert r.headers["X-Softmaxx"] == "upstream_error"
     assert r.headers["content-type"] == "application/json"
     stats = client.get("/stats").json()["gateway"]
     assert stats["requests_upstream_error"] == 1
@@ -119,7 +119,7 @@ def test_stream_that_breaks_midway_ends_with_an_error_event(temperature):
     assert last["error"]["code"] == "upstream_unreachable"
     assert "[DONE]" not in r.text and HOST not in r.text
     # nothing partial was cached
-    assert ask(client, True, temperature=temperature).headers["X-Softmax"] != "hit"
+    assert ask(client, True, temperature=temperature).headers["X-Softmaxx"] != "hit"
 
 
 def test_error_event_inside_an_upstream_stream():
@@ -230,6 +230,6 @@ def test_unreadable_messages_are_a_400(messages):
 )
 def test_bad_deadline_header_is_a_400(path, body, deadline):
     client = TestClient(create_app(MockBackend(time_scale=0)))
-    headers = {"X-Softmax-Deadline-Ms": deadline}
+    headers = {"X-Softmaxx-Deadline-Ms": deadline}
     r = client.post(path, json={"model": "m"} | body, headers=headers)
     assert r.status_code == 400 and "deadline-ms" in r.json()["error"]["message"]

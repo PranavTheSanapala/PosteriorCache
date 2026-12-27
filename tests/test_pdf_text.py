@@ -7,7 +7,7 @@ import sys
 import pytest
 from pdf_files import LOCKED_PDF, make_pdf
 
-from softmax.gateway.pdf_text import PdfReader, UnreadablePdf, read_pdfs
+from softmaxx.gateway.pdf_text import PdfReader, UnreadablePdf, read_pdfs
 
 pytest.importorskip("pypdfium2")
 
@@ -57,7 +57,7 @@ def test_worker_has_a_memory_limit():
 
 
 def test_worker_does_not_see_the_gateways_keys(monkeypatch):
-    monkeypatch.setenv("SOFTMAX_API_KEY", "sk-secret")
+    monkeypatch.setenv("SOFTMAXX_API_KEY", "sk-secret")
     code = "import json, os; print(json.dumps({'pages': [' '.join(os.environ)]}))"
     assert "API_KEY" not in read(b"", **script(code))
 

@@ -1,5 +1,5 @@
-from softmax.gateway.anthropic import chat_to_message
-from softmax.gateway.usage import (
+from softmaxx.gateway.anthropic import chat_to_message
+from softmaxx.gateway.usage import (
     accounting,
     partial_usage,
     served_response,
@@ -14,7 +14,7 @@ def test_hit_reports_prompt_as_cached_and_bills_nothing():
     out = served_usage(USAGE, "hit", dollars_per_mtok=2.0)
     assert out["prompt_tokens_details"]["cached_tokens"] == 30
     assert out["prompt_tokens"] == 30 and out["total_tokens"] == 42  # counts unchanged
-    pc = out["softmax"]
+    pc = out["softmaxx"]
     assert pc["source"] == "hit"
     assert pc["billed_tokens"] == 0 and pc["saved_tokens"] == 42
     assert pc["saved_dollars"] == 42 * 2.0 / 1e6
@@ -25,7 +25,7 @@ def test_miss_bills_everything_and_leaves_cached_tokens_alone():
     upstream = {**USAGE, "prompt_tokens_details": {"cached_tokens": 8}}
     out = served_usage(upstream, "miss")
     assert out["prompt_tokens_details"]["cached_tokens"] == 8  # backend's own prefix cache
-    assert out["softmax"] == {"source": "miss", "billed_tokens": 42, "saved_tokens": 0}
+    assert out["softmaxx"] == {"source": "miss", "billed_tokens": 42, "saved_tokens": 0}
 
 
 def test_original_usage_is_not_mutated():
@@ -47,7 +47,7 @@ def test_coalesced_is_free_and_bypass_is_billed():
 
 def test_headers():
     assert usage_headers(USAGE, "hit") == {
-        "X-Softmax-Billed-Tokens": "0", "X-Softmax-Saved-Tokens": "42"
+        "X-Softmaxx-Billed-Tokens": "0", "X-Softmaxx-Saved-Tokens": "42"
     }
 
 

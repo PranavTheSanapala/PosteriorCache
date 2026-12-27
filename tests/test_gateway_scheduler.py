@@ -2,7 +2,7 @@ import asyncio
 
 import pytest
 
-from softmax.gateway.scheduler import DeadlineScheduler, Overloaded
+from softmaxx.gateway.scheduler import DeadlineScheduler, Overloaded
 
 
 class FakeClock:
