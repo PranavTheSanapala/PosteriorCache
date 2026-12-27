@@ -301,4 +301,9 @@ Ideas brief from Kalyan, Dec 14, 2026; sources above checked the same day.
 
 ## Batches on the Messages API (2026-12-26)
 - Anthropic ([batch processing](https://platform.claude.com/docs/en/build-with-claude/batch-processing)) takes up to 100,000 requests or 256 MB in one call, checks each request's `params` only while it runs, and reports canceled and expired requests as results. `stream` and `max_tokens: 0` are refused, and counts stay at `processing` until the whole batch ends.
-- Our use: the same rules on the Batch API's store, so one queue, cache and journal serve both. Results stay until the batch is deleted, where Anthropic drops them after 29 days.
+- Our use: the same rules on the Batch API's store, so one queue, cache and journal serve both. Results go after 29 days, as there.
+
+## How long batch files are kept (2026-12-27)
+- OpenAI ([create file](https://developers.openai.com/api/reference/resources/files/methods/create), and its Python SDK) deletes files with purpose `batch` after 30 days unless `expires_after` says otherwise (1 hour to 30 days after `created_at`); [batches](https://developers.openai.com/api/reference/resources/batches/methods/create) take `output_expires_after` for their results.
+- Anthropic ([batch processing](https://platform.claude.com/docs/en/build-with-claude/batch-processing)) keeps results for 29 days after the batch was created. The batch can still be viewed after that. In the SDK, `archived_at` is when results became unavailable.
+- Our use: the same defaults, with `--batch-file-days` as the operator's upper limit, since here the disk is theirs.

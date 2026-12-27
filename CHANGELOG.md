@@ -7,6 +7,15 @@ minor versions.
 
 ## Unreleased
 
+- Changed: uploaded batch files and batch results are deleted after 30 days
+  (`--batch-file-days`, 0 keeps them), and message batch results 29 days after the
+  batch was made. They used to stay until a client deleted them. After an upgrade,
+  files that are already there get a full 30 days. See
+  [docs/results/batch-api.md](docs/results/batch-api.md#how-long-files-are-kept).
+- New: `expires_after` on `/v1/files`, `output_expires_after` on `/v1/batches`, and
+  `GET /v1/files` to list files.
+- Fixed: with `--batch-state-dir`, the contents of all batch files were also held in
+  memory, and the API key a batch was created with stayed on disk after it ended.
 - New: Anthropic Message Batches (`/v1/messages/batches`), on the same store,
   priority class and restart journal as the Batch API. See
   [docs/anthropic-api.md](docs/anthropic-api.md#message-batches).

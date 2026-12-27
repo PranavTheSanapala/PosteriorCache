@@ -250,6 +250,10 @@ It runs on the same store as the OpenAI [Batch API](results/batch-api.md):
 - Problems with `custom_id` (1 to 64 letters, digits, hyphens or underscores, no
   repeats) fail the call. Problems with `params` are in that request's result;
   `stream: true` and `max_tokens: 0` are not allowed in a batch.
+- Results can be downloaded for 29 days after the batch was made, or for
+  `--batch-file-days` if that is less (0 keeps them until the batch is deleted).
+  After that `results_url` is null and `archived_at` is set; the batch itself is
+  listed until 90 days after it ended.
 - At most 100,000 requests or 256 MB. With API keys a batch is private to its
   tenant, and `/v1/batches` does not show it.
 
@@ -271,5 +275,5 @@ It runs on the same store as the OpenAI [Batch API](results/batch-api.md):
   will bill differently. A PDF counts 3,818 tokens per page, for its text and a
   picture of it; the real figure depends on how full the pages are. With
   `--read-pdfs` its text is counted instead.
-* Results of [message batches](#message-batches) are kept until the batch is
-  deleted, not for 29 days, and without `--batch-state-dir` only in memory.
+* Without `--batch-state-dir`, [message batches](#message-batches) and their
+  results are only in memory.

@@ -63,9 +63,25 @@ A batch may hold lines for `/v1/chat/completions`, `/v1/completions`, `/v1/respo
 last three use the caches per input and per pair, so indexing a corpus from a
 batch file only computes the chunks that changed.
 
-Supported: `POST/GET/DELETE /v1/files`, `GET /v1/files/{id}/content`,
+Supported: `POST/GET/DELETE /v1/files` (and `GET /v1/files` to list them), `GET /v1/files/{id}/content`,
 `POST /v1/batches`, `GET /v1/batches[/{id}]`, `POST /v1/batches/{id}/cancel`,
 plus `GET /v1/models`. With API keys, files and batches are private to their
 tenant and batch lines count against that tenant's budget. State is in memory
 unless `--batch-state-dir` makes it durable ([restarts](batch-restart.md)). `--batch-concurrency N` sets lines in flight (0 turns the
 API off); `--batch-reserve` sets the slots chat keeps.
+
+### How long files are kept
+
+Uploaded files and batch results are deleted 30 days after they were made, as
+OpenAI does for batch files. `--batch-file-days N` changes that; 0 keeps them
+until a client deletes them.
+
+- A client can ask for less with `expires_after` on the upload or
+  `output_expires_after` on the batch (1 hour to 30 days, `anchor` must be
+  `created_at`). A longer time than `--batch-file-days` is cut to it; `expires_at`
+  in the reply is what counts.
+- A batch that is still running keeps its input, also over a restart.
+- A batch stays listed until 90 days after it ended, without its files.
+- Expired files are gone for clients at once and deleted from disk within 10
+  minutes. `/metrics` has `posteriorcache_batch_files`,
+  `posteriorcache_batch_file_bytes` and `posteriorcache_batch_files_expired_total`.
