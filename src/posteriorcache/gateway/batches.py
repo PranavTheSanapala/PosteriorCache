@@ -15,7 +15,8 @@ resumes unfinished batches where they stopped: only lines without a journaled
 result are sent again, and a batch past its 24 h window ends ``expired`` with
 the results it has (as OpenAI does). The state files hold the forwarded
 ``Authorization`` header so resumed lines bill the same tenant; they are
-created with mode 0600.
+created with mode 0600. File contents then stay on disk and are read when needed,
+so finished batches cost no memory beyond their description.
 
 The store also runs Anthropic's message batches; what differs about them is in
 :mod:`.message_batches`.
@@ -30,7 +31,7 @@ import secrets
 import time
 from collections import Counter
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -64,15 +65,25 @@ class StoredFile:
     id: str
     purpose: str
     filename: str
-    content: bytes
     owner: str | None
-    created_at: int = field(default_factory=lambda: int(time.time()))
+    size: int
+    created_at: int
+    # Where the content is: in memory, or on disk with a ``state_dir``.
+    data: bytes | None = None
+    path: Path | None = None
+
+    @property
+    def content(self) -> bytes:
+        if self.data is not None:
+            return self.data
+        assert self.path is not None
+        return self.path.read_bytes()
 
     def as_dict(self) -> dict[str, Any]:
         return {
             "id": self.id,
             "object": "file",
-            "bytes": len(self.content),
+            "bytes": self.size,
             "created_at": self.created_at,
             "filename": self.filename,
             "purpose": self.purpose,
@@ -176,13 +187,11 @@ class BatchStore:
         os.replace(tmp, path)
 
     def _save_file(self, f: StoredFile) -> None:
-        if self.state_dir is None:
-            return
-        d = self.state_dir / "files"
-        self._write(d / f"{f.id}.bin", f.content)
+        """Write the description of a file whose content is on disk."""
+        assert f.path is not None
         meta = {"id": f.id, "purpose": f.purpose, "filename": f.filename,
                 "owner": f.owner, "created_at": f.created_at}
-        self._write(d / f"{f.id}.json", json.dumps(meta).encode())
+        self._write(f.path.with_suffix(".json"), json.dumps(meta).encode())
 
     def _save_batch(self, batch: dict[str, Any]) -> None:
         if self.state_dir is not None:
@@ -219,12 +228,13 @@ class BatchStore:
         for meta_path in sorted((self.state_dir / "files").glob("*.json")):
             try:
                 meta = json.loads(meta_path.read_text())
-                content = (meta_path.with_suffix(".bin")).read_bytes()
+                path = meta_path.with_suffix(".bin")
+                size = path.stat().st_size
             except (OSError, ValueError):
                 continue
             self.files[meta["id"]] = StoredFile(
-                meta["id"], meta["purpose"], meta["filename"], content,
-                meta["owner"], meta["created_at"],
+                meta["id"], meta["purpose"], meta["filename"], meta["owner"],
+                size, meta["created_at"], path=path,
             )
         loaded = []
         for path in (self.state_dir / "batches").glob("*batch_*.json"):
@@ -281,9 +291,15 @@ class BatchStore:
         return self._add_file(content, purpose, filename, owner).as_dict()
 
     def _add_file(self, content: bytes, purpose: str, filename: str, owner: str | None) -> StoredFile:
-        f = StoredFile(_id("file-"), purpose, filename, content, owner)
+        f = StoredFile(
+            _id("file-"), purpose, filename, owner, len(content), int(self.clock()), data=content
+        )
+        if self.state_dir is not None:
+            f.path = self.state_dir / "files" / f"{f.id}.bin"
+            self._write(f.path, content)
+            self._save_file(f)
+            f.data = None
         self.files[f.id] = f
-        self._save_file(f)
         return f
 
     def get_file(self, file_id: str, owner: str | None) -> StoredFile:
@@ -414,13 +430,13 @@ class BatchStore:
             self._save_batch(batch)
         return self.public(batch)
 
-    def message_results(self, batch_id: str, owner: str | None) -> bytes:
+    def message_results(self, batch_id: str, owner: str | None) -> StoredFile:
         """The results file of a message batch that has ended."""
         batch = self.get_batch(batch_id, owner, messages=True)
         found = self.files.get(batch["output_file_id"])
         if found is None:
             raise BatchError(404, f"{batch_id} has no results: its status is {batch['status']}")
-        return found.content
+        return found
 
     def delete_message_batch(self, batch_id: str, owner: str | None) -> None:
         """Forget an ended message batch, with its requests and results."""
@@ -535,6 +551,7 @@ class BatchStore:
         by_status = Counter(b["status"] for b in self.batches.values())
         return {
             "files": len(self.files),
+            "file_bytes": sum(f.size for f in self.files.values()),
             "batches": dict(by_status),
             "lines": dict(self.lines_by_status),
             "retries": self.retries,

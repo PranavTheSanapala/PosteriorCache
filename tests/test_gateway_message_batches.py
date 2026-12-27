@@ -122,7 +122,7 @@ def store_with(send, **kwargs):
 
 
 def kinds(store, batch_id):
-    lines = store.message_results(batch_id, None).decode().splitlines()
+    lines = store.message_results(batch_id, None).content.decode().splitlines()
     return [json.loads(x)["result"]["type"] for x in lines]
 
 

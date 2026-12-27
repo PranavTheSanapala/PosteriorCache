@@ -58,6 +58,7 @@ import anyio
 import httpx
 from fastapi import FastAPI, File, Form, Request, UploadFile
 from fastapi.responses import (
+    FileResponse,
     JSONResponse,
     PlainTextResponse,
     Response,
@@ -80,7 +81,7 @@ from .anthropic import (
 from .audio import cache_lifetime
 from .backends import Backend, ChatResponse, answer_count, list_models, prompt_tokens
 from .batch_common import BatchError
-from .batches import BatchStore
+from .batches import BatchStore, StoredFile
 from .cache_control import CacheDirectives, parse_cache_control
 from .cascade import CascadeBackend, current_category
 from .completions import (
@@ -1821,6 +1822,14 @@ def render_prometheus(
         ]
         lines += [f'posteriorcache_batches{{status="{k}"}} {v}' for k, v in sorted(bs["batches"].items())]
         lines += [
+            "# HELP posteriorcache_batch_files Files the Batch API keeps: uploads, requests and results.",
+            "# TYPE posteriorcache_batch_files gauge",
+            f"posteriorcache_batch_files {bs['files']}",
+            "# HELP posteriorcache_batch_file_bytes Size of those files.",
+            "# TYPE posteriorcache_batch_file_bytes gauge",
+            f"posteriorcache_batch_file_bytes {bs['file_bytes']}",
+        ]
+        lines += [
             "# HELP posteriorcache_batch_lines_total Batch lines sent, by upstream status.",
             "# TYPE posteriorcache_batch_lines_total counter",
         ]
@@ -2038,6 +2047,13 @@ def batch_line_headers(headers: Mapping[str, str]) -> dict[str, str]:
     return {h: headers[h] for h in kept if h in headers} | {PRIORITY_HEADER: "batch"}
 
 
+def download(f: StoredFile, media_type: str) -> Response:
+    """A stored file's content, sent in pieces when it is on disk."""
+    if f.path is not None:
+        return FileResponse(f.path, media_type=media_type)
+    return Response(f.content, media_type=media_type)
+
+
 def register_batch_routes(app: FastAPI, store: BatchStore, tenants: TenantLimiter | None) -> None:
     """OpenAI Files + Batch API routes. With tenants, every file and batch
     belongs to the API key that created it and is invisible to others."""
@@ -2063,8 +2079,7 @@ def register_batch_routes(app: FastAPI, store: BatchStore, tenants: TenantLimite
 
     @app.get("/v1/files/{file_id}/content")
     async def file_content(request: Request, file_id: str) -> Response:
-        f = store.get_file(file_id, owner(request))
-        return Response(f.content, media_type="application/jsonl")
+        return download(store.get_file(file_id, owner(request)), "application/jsonl")
 
     @app.delete("/v1/files/{file_id}")
     async def delete_file(request: Request, file_id: str) -> dict[str, Any]:
@@ -2129,7 +2144,7 @@ def register_message_batch_routes(
 
     @app.get(f"{MESSAGES_ENDPOINT}/batches/{{batch_id}}/results")
     async def message_batch_results(request: Request, batch_id: str) -> Response:
-        return Response(store.message_results(batch_id, owner(request)), media_type="application/x-jsonl")
+        return download(store.message_results(batch_id, owner(request)), "application/x-jsonl")
 
     @app.post(f"{MESSAGES_ENDPOINT}/batches/{{batch_id}}/cancel")
     async def cancel_message_batch(request: Request, batch_id: str) -> dict[str, Any]:
