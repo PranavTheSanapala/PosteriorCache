@@ -58,6 +58,11 @@ batch = client.batches.retrieve(batch.id)
 print(client.files.content(batch.output_file_id).text)
 ```
 
+A batch may hold lines for `/v1/chat/completions`, `/v1/completions`,
+`/v1/embeddings`, `/v1/rerank` or `/v1/score`, one kind per file. Lines for the
+last three use the caches per input and per pair, so indexing a corpus from a
+batch file only computes the chunks that changed.
+
 Supported: `POST/GET/DELETE /v1/files`, `GET /v1/files/{id}/content`,
 `POST /v1/batches`, `GET /v1/batches[/{id}]`, `POST /v1/batches/{id}/cancel`,
 plus `GET /v1/models`. With API keys, files and batches are private to their

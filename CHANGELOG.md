@@ -7,6 +7,7 @@ minor versions.
 
 ## Unreleased
 
+- New: the Batch API takes lines for `/v1/embeddings`, `/v1/rerank` and `/v1/score`.
 - New: `/v1/rerank` (also `/rerank` and Cohere's `/v2/rerank`), with a cache of
   scores per query and document: only documents not yet scored for a query go
   upstream. `--rerank-cache lists` is for rerankers that read all candidates

@@ -149,7 +149,7 @@ def test_bad_specs_are_400_or_404():
     r = client.post("/v1/files", files={"file": ("x", b"{}")}, data={"purpose": "fine-tune"})
     assert r.status_code == 400
     fid = client.post("/v1/files", files={"file": ("x", jsonl(line("a", "b")))}, data={"purpose": "batch"}).json()["id"]
-    assert client.post("/v1/batches", json={"input_file_id": fid, "endpoint": "/v1/embeddings"}).status_code == 400
+    assert client.post("/v1/batches", json={"input_file_id": fid, "endpoint": "/v1/models"}).status_code == 400
     assert client.post("/v1/batches", json={"input_file_id": fid, "endpoint": URL, "completion_window": "1h"}).status_code == 400
     missing = client.post("/v1/batches", json={"input_file_id": "file-x", "endpoint": URL})
     assert missing.status_code == 404 and missing.json()["error"]["code"] == "file_not_found"
@@ -174,3 +174,29 @@ def test_cli_batch_concurrency_flag():
 
     assert build_app(parse_args(["--batch-concurrency", "4"])).state.batches.concurrency == 4
     assert build_app(parse_args(["--batch-concurrency", "0"])).state.batches is None
+
+
+@pytest.mark.parametrize(
+    "url, item, again",
+    [
+        ("/v1/embeddings", {"input": ["a", "b"]}, {"input": ["b", "a", "c"]}),
+        ("/v1/score", {"queries": "a", "documents": ["a", "b"]}, {"queries": "a", "documents": ["b", "a", "c"]}),
+        ("/v1/rerank", {"query": "a", "documents": ["a", "b"]}, {"query": "a", "documents": ["b", "a", "c"]}),
+    ],
+    ids=["embeddings", "score", "rerank"],
+)
+def test_batches_of_embeddings_and_scores_share_the_per_item_caches(url, item, again):
+    def item_line(cid, body):
+        body = {"model": "m", **body}
+        return json.dumps({"custom_id": cid, "method": "POST", "url": url, "body": body})
+
+    app = create_app(MockBackend(time_scale=0), batch_concurrency=1)
+    content = jsonl(item_line("a", item), item_line("b", again), item_line("c", {}))
+    batch, out, errors = asyncio.run(run_batch(app, content, spec={"endpoint": url}))
+    assert batch["request_counts"] == {"total": 3, "completed": 2, "failed": 1}
+    first, second = (r["response"]["body"] for r in out)
+    rows = "results" if url == "/v1/rerank" else "data"
+    assert len(first[rows]) == 2 and len(second[rows]) == 3
+    assert errors[0]["custom_id"] == "c" and errors[0]["response"]["status_code"] == 400
+    service = app.state.embeddings if url == "/v1/embeddings" else app.state.rerank
+    assert service.stats()["hits"] == 2 and service.stats()["upstream_inputs"] == 3
