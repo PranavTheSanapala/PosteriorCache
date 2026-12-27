@@ -46,6 +46,7 @@ Clients can steer the cache per request with ``Cache-Control`` (``no-cache``,
 from __future__ import annotations
 
 import asyncio
+import hmac
 import json
 import math
 import time
@@ -82,6 +83,7 @@ from .audio import cache_lifetime
 from .backends import Backend, ChatResponse, answer_count, count_prompt, list_models, prompt_tokens
 from .batch_common import BatchError
 from .batches import MAX_FILE_PAGE, RETENTION_S, BatchStore, StoredFile
+from .body_limit import BodyLimitMiddleware
 from .cache_control import CacheDirectives, parse_cache_control
 from .cascade import CascadeBackend, current_category
 from .completions import (
@@ -312,6 +314,8 @@ def create_app(
     responses: ResponseStore | None = None,
     reasoning_control: str = "off",
     pdfs: PdfReader | None = None,
+    metrics_token: str | None = None,
+    max_body_bytes: int | None = None,
 ) -> FastAPI:
     """Build the gateway. ``dollars_per_mtok`` prices backend tokens so the
     gateway can report the dollars its caches saved. ``scheduler`` bounds
@@ -1461,8 +1465,23 @@ def create_app(
         findings = lint_request(await chat_request(request))
         return {"findings": [f.as_dict() for f in findings], "cache_friendly": not findings}
 
+    def check_operator(request: Request) -> None:
+        """``/stats`` and ``/metrics`` name tenants and count what they do. They
+        are open on a gateway without keys; otherwise they take the metrics token
+        or the key of a ledger admin."""
+        token = request.headers.get("authorization", "")
+        if metrics_token and hmac.compare_digest(token.encode(), f"Bearer {metrics_token}".encode()):
+            return
+        if tenants is not None and tenants.api_keys is not None:
+            if tenants.identify(request.headers) in ledger_admins:
+                return
+        elif not metrics_token:
+            return
+        raise UnknownKey("this page needs the metrics token or a ledger admin's key")
+
     @app.get("/metrics", response_class=PlainTextResponse)
-    async def prometheus() -> str:
+    async def prometheus(request: Request) -> str:
+        check_operator(request)
         return render_prometheus(
             metrics,
             cache,
@@ -1536,7 +1555,8 @@ def create_app(
         return JSONResponse({"status": "ready"})
 
     @app.get("/stats")
-    async def stats() -> dict[str, Any]:
+    async def stats(request: Request) -> dict[str, Any]:
+        check_operator(request)
         out: dict[str, Any] = {"version": __version__}
         out |= {"gateway": metrics.as_dict(), "cache": cache.stats(), "drain": drain.stats()}
         out["responses"] = {"stored": len(responses), "max_entries": responses.max_entries}
@@ -1569,6 +1589,8 @@ def create_app(
             out["ledger_journal"] = journal.stats()
         return out
 
+    if max_body_bytes is not None:
+        app.add_middleware(BodyLimitMiddleware, max_bytes=max_body_bytes)
     app.add_middleware(DrainMiddleware, state=drain)  # added last, so outermost
     return app
 

@@ -7,6 +7,11 @@ minor versions.
 
 ## Unreleased
 
+- Changed: with `--api-keys`, `/stats` and `/metrics` are no longer open to anyone.
+  They name tenants and count their traffic. Give Prometheus a `--metrics-token`, or
+  use the key of a `--ledger-admins` tenant.
+- Changed: requests over 100 MB are refused with a 413 (`--max-body-mb`, 0 for no
+  limit). They were read into memory whatever their size.
 - Fixed: with `--reasoning-control vllm`, `thinking: disabled` did not stop older vLLM
   releases from reasoning, and a short `max_tokens` came back as an empty message.
   Found by running the gateway in front of vLLM 0.19.1.

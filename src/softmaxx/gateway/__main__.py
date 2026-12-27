@@ -506,6 +506,18 @@ def build_parser() -> argparse.ArgumentParser:
         "(config file: an [gateway.api_keys] table)",
     )
     p.add_argument(
+        "--metrics-token",
+        default=None,
+        help="bearer token that opens /stats and /metrics, for Prometheus. With --api-keys "
+        "they are closed to everyone but this token and --ledger-admins",
+    )
+    p.add_argument(
+        "--max-body-mb",
+        type=float,
+        default=100.0,
+        help="refuse larger requests with a 413, batch file uploads included; 0 = no limit",
+    )
+    p.add_argument(
         "--usage-ledger",
         nargs="?",
         const="",
@@ -768,6 +780,8 @@ def build_app(args: argparse.Namespace):
         ledger=ledger,
         ledger_admins=[t.strip() for t in args.ledger_admins.split(",") if t.strip()],
         ledger_interval_s=args.ledger_interval or None,
+        metrics_token=args.metrics_token,
+        max_body_bytes=int(args.max_body_mb * 1e6) or None,
     )
 
 
