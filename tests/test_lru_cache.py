@@ -1,11 +1,11 @@
 import pytest
 
-from posteriorcache.cache import LRUPrefixCache
-from posteriorcache.costmodel import CostModel
-from posteriorcache.metrics import summarize
-from posteriorcache.schedulers import ContinuousBatcher
-from posteriorcache.simulator import simulate
-from posteriorcache.workload import Request, poisson_workload
+from softmax.cache import LRUPrefixCache
+from softmax.costmodel import CostModel
+from softmax.metrics import summarize
+from softmax.schedulers import ContinuousBatcher
+from softmax.simulator import simulate
+from softmax.workload import Request, poisson_workload
 
 
 def req(pid, plen=100):

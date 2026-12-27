@@ -12,7 +12,7 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
-from posteriorcache.plots import Table, bar_chart, clean, line_chart, number, parse_tables
+from softmax.plots import Table, bar_chart, clean, line_chart, number, parse_tables
 
 
 def _tables(results: Path, name: str) -> list[Table]:

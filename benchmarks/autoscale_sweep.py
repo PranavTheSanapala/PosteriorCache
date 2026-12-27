@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import math
 
-from posteriorcache.autoscale import (
+from softmax.autoscale import (
     PredictivePolicy,
     ReactivePolicy,
     StaticPolicy,
@@ -15,10 +15,10 @@ from posteriorcache.autoscale import (
     nonhomogeneous_workload,
     simulate_autoscaled,
 )
-from posteriorcache.costmodel import CostModel
-from posteriorcache.disagg import simulate_colocated
-from posteriorcache.metrics import slo_attainment
-from posteriorcache.workload import poisson_workload
+from softmax.costmodel import CostModel
+from softmax.disagg import simulate_colocated
+from softmax.metrics import slo_attainment
+from softmax.workload import poisson_workload
 
 TTFT_SLO_S = 2.0
 TPOT_SLO_S = 0.05

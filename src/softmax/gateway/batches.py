@@ -4,7 +4,7 @@ Clients upload a JSONL file (``POST /v1/files``, ``purpose=batch``), start a
 batch over it (``POST /v1/batches``) and later download the output file, the
 same flow as OpenAI's Batch API, so the official SDKs work unchanged. Each
 line is replayed through the gateway itself with
-``X-PosteriorCache-Priority: batch``: it gets the response cache, coalescing
+``X-Softmax-Priority: batch``: it gets the response cache, coalescing
 and tenant budgets like any request, and the deadline scheduler only serves it
 from spare capacity, so interactive traffic keeps its SLO. A line shed with
 429 is retried after its ``Retry-After``; the batch is the queue.

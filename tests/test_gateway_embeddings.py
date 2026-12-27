@@ -3,8 +3,8 @@ import asyncio
 import httpx
 import pytest
 
-from posteriorcache.gateway.backends import MockBackend
-from posteriorcache.gateway.embeddings import (
+from softmax.gateway.backends import MockBackend
+from softmax.gateway.embeddings import (
     BadEmbeddingRequest,
     EmbeddingCache,
     EmbeddingService,
@@ -12,7 +12,7 @@ from posteriorcache.gateway.embeddings import (
     encode_base64,
     normalize_inputs,
 )
-from posteriorcache.gateway.router import ReplicaRouter
+from softmax.gateway.router import ReplicaRouter
 
 
 def run(coro):
@@ -195,31 +195,31 @@ def test_router_embed_fails_over():
 # --- gateway integration -------------------------------------------------
 from fastapi.testclient import TestClient  # noqa: E402
 
-from posteriorcache.gateway.app import create_app  # noqa: E402
-from posteriorcache.gateway.tenants import TenantLimiter  # noqa: E402
+from softmax.gateway.app import create_app  # noqa: E402
+from softmax.gateway.tenants import TenantLimiter  # noqa: E402
 
 
 def test_gateway_embeddings_endpoint_caches_per_input():
     backend = MockBackend(time_scale=0)
     client = TestClient(create_app(backend))
     r = client.post("/v1/embeddings", json={"model": "m", "input": ["a", "b"]})
-    assert r.status_code == 200 and r.headers["x-posteriorcache"] == "miss"
-    assert r.headers["x-posteriorcache-inputs-cached"] == "0/2"
+    assert r.status_code == 200 and r.headers["x-softmax"] == "miss"
+    assert r.headers["x-softmax-inputs-cached"] == "0/2"
     body = r.json()
     assert body["object"] == "list" and [d["index"] for d in body["data"]] == [0, 1]
     r = client.post("/v1/embeddings", json={"model": "m", "input": ["a", "c"]})
-    assert r.headers["x-posteriorcache"] == "partial"
-    assert r.headers["x-posteriorcache-inputs-cached"] == "1/2"
+    assert r.headers["x-softmax"] == "partial"
+    assert r.headers["x-softmax-inputs-cached"] == "1/2"
     r = client.post("/v1/embeddings", json={"model": "m", "input": "c", "encoding_format": "base64"})
-    assert r.headers["x-posteriorcache"] == "hit" and isinstance(r.json()["data"][0]["embedding"], str)
+    assert r.headers["x-softmax"] == "hit" and isinstance(r.json()["data"][0]["embedding"], str)
     assert backend.embed_inputs == 3
     r = client.post("/v1/embeddings", json={"model": "m", "input": "c"}, headers={"Cache-Control": "no-cache"})
-    assert r.headers["x-posteriorcache"] == "bypass" and backend.embed_inputs == 4
+    assert r.headers["x-softmax"] == "bypass" and backend.embed_inputs == 4
     stats = client.get("/stats").json()["embeddings"]
     assert stats["hits"] == 2 and stats["upstream_inputs"] == 4  # the bypass went upstream too
     metrics = client.get("/metrics").text
-    assert 'posteriorcache_embedding_inputs_total{outcome="hits"} 2' in metrics
-    assert "posteriorcache_embedding_upstream_calls_total 3" in metrics
+    assert 'softmax_embedding_inputs_total{outcome="hits"} 2' in metrics
+    assert "softmax_embedding_upstream_calls_total 3" in metrics
 
 
 def test_gateway_embeddings_rejects_bad_input():
@@ -246,7 +246,7 @@ def test_gateway_embeddings_upstream_error_is_502():
 
     client = TestClient(create_app(Down(time_scale=0)))
     r = client.post("/v1/embeddings", json={"model": "m", "input": "a"})
-    assert r.status_code == 502 and r.headers["x-posteriorcache"] == "upstream_error"
+    assert r.status_code == 502 and r.headers["x-softmax"] == "upstream_error"
 
 
 def test_gateway_embedding_hits_are_free_against_token_budget():
@@ -256,7 +256,7 @@ def test_gateway_embedding_hits_are_free_against_token_budget():
     assert client.post("/v1/embeddings", json={"model": "m", "input": "abcdefgh"}).status_code == 200
     for _ in range(2):  # budget overdrawn, but repeats never reach the backend
         r = client.post("/v1/embeddings", json={"model": "m", "input": "abcdefgh"})
-        assert r.status_code == 200 and r.headers["x-posteriorcache"] == "hit"
+        assert r.status_code == 200 and r.headers["x-softmax"] == "hit"
     r = client.post("/v1/embeddings", json={"model": "m", "input": ["abcdefgh", "new"]})
     assert r.status_code == 429
     assert backend.embed_calls == 1
@@ -267,13 +267,13 @@ def test_gateway_embeddings_tenant_scope_isolates():
     client = TestClient(create_app(backend, cache_scope="tenant", tenants=TenantLimiter()))
     for tenant in ("a", "b", "a"):
         client.post(
-            "/v1/embeddings", json={"model": "m", "input": "x"}, headers={"X-PosteriorCache-Tenant": tenant}
+            "/v1/embeddings", json={"model": "m", "input": "x"}, headers={"X-Softmax-Tenant": tenant}
         )
     assert backend.embed_calls == 2
 
 
 def test_cli_sizes_embedding_cache():
-    from posteriorcache.gateway.__main__ import build_app, parse_args
+    from softmax.gateway.__main__ import build_app, parse_args
 
     app = build_app(parse_args(["--embedding-cache-size", "7"]))
     assert app.state.embeddings.cache.capacity == 7
@@ -322,8 +322,8 @@ def _embedding_race(arrivals, first_headers, joiner_input):
     patient interactive request joins it, then a batch-only rival is behind."""
     import httpx
 
-    from posteriorcache.gateway.ledger import SpendLedger
-    from posteriorcache.gateway.scheduler import DeadlineScheduler
+    from softmax.gateway.ledger import SpendLedger
+    from softmax.gateway.scheduler import DeadlineScheduler
 
     backend = MockBackend(time_scale=0)
     gate, order = asyncio.Event(), []
@@ -339,7 +339,7 @@ def _embedding_race(arrivals, first_headers, joiner_input):
     scheduler = DeadlineScheduler(1)
     arrived = arrivals(scheduler)
     app = create_app(backend, scheduler=scheduler, ledger=ledger)
-    batch = {"X-PosteriorCache-Priority": "batch"}
+    batch = {"X-Softmax-Priority": "batch"}
 
     async def scenario():
         transport = httpx.ASGITransport(app=app)
@@ -359,17 +359,17 @@ def _embedding_race(arrivals, first_headers, joiner_input):
 
 
 def test_interactive_embedding_joiner_lifts_a_queued_batch_call(arrivals):
-    replies, order, _, _ = _embedding_race(arrivals, {"X-PosteriorCache-Priority": "batch"}, ["y"])
+    replies, order, _, _ = _embedding_race(arrivals, {"X-Softmax-Priority": "batch"}, ["y"])
     assert [r.status_code for r in replies] == [200] * 4
     assert order == [["running"], ["x", "y"], ["bulk"]]
-    assert replies[3].headers["x-posteriorcache"] == "coalesced"
+    assert replies[3].headers["x-softmax"] == "coalesced"
 
 
 def test_embedding_joiner_outlives_a_shed_first_caller_and_pays(arrivals):
-    replies, order, ledger, app = _embedding_race(arrivals, {"X-PosteriorCache-Deadline-Ms": "50"}, ["y"])
+    replies, order, ledger, app = _embedding_race(arrivals, {"X-Softmax-Deadline-Ms": "50"}, ["y"])
     assert [r.status_code for r in replies] == [200, 200, 429, 200]
     assert order == [["running"], ["x", "y"], ["bulk"]]
-    assert replies[3].headers["x-posteriorcache"] == "miss"
+    assert replies[3].headers["x-softmax"] == "miss"
     billed = sum(row.billed_input_tokens for row in ledger.rows.values())
     assert billed == app.state.embeddings.totals.upstream_tokens
     assert app.state.embeddings._inflight == {}

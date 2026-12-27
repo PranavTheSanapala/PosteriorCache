@@ -4,10 +4,10 @@ import json
 from fastapi.testclient import TestClient
 from settling import settle
 
-from posteriorcache.gateway.app import create_app
-from posteriorcache.gateway.backends import MockBackend, prompt_tokens
-from posteriorcache.gateway.ledger import SpendLedger
-from posteriorcache.gateway.tenants import TenantLimiter
+from softmax.gateway.app import create_app
+from softmax.gateway.backends import MockBackend, prompt_tokens
+from softmax.gateway.ledger import SpendLedger
+from softmax.gateway.tenants import TenantLimiter
 
 KEYS = {"sk-a": "alice", "sk-b": "bob", "sk-ops": "ops"}
 
@@ -54,7 +54,7 @@ def test_usage_endpoint_books_billed_and_saved_dollars_per_tenant():
     stats = client.get("/stats").json()["ledger"]
     assert stats["alice"]["requests"] == 2 and stats["refused"] == 0
     text = client.get("/metrics").text
-    assert 'posteriorcache_tenant_dollars_total{tenant="alice",kind="saved"}' in text
+    assert 'softmax_tenant_dollars_total{tenant="alice",kind="saved"}' in text
 
 
 def test_dollar_cap_refuses_misses_but_serves_hits():
@@ -69,7 +69,7 @@ def test_dollar_cap_refuses_misses_but_serves_hits():
     assert client.post("/v1/chat/completions", json=body("a"), headers=auth("sk-a")).status_code == 200
     assert client.post("/v1/chat/completions", json=body("b"), headers=auth("sk-b")).status_code == 200
     assert client.get("/v1/usage", headers=auth("sk-a")).json()["budget"]["remaining_dollars"] == 0
-    assert "posteriorcache_spend_cap_refused_total 1" in client.get("/metrics").text
+    assert "softmax_spend_cap_refused_total 1" in client.get("/metrics").text
 
 
 def test_streamed_answers_are_booked_with_their_model():
@@ -95,7 +95,7 @@ def test_ledger_survives_restart(tmp_path):
 
 
 def test_cli_builds_ledger(tmp_path):
-    from posteriorcache.gateway.__main__ import build_app, build_parser, parse_args
+    from softmax.gateway.__main__ import build_app, build_parser, parse_args
 
     assert build_app(build_parser().parse_args([])).state.ledger is None
     app = build_app(build_parser().parse_args(
@@ -115,7 +115,7 @@ def test_cli_builds_ledger(tmp_path):
 
 
 def test_ledger_interval_zero_saves_only_on_shutdown(tmp_path):
-    from posteriorcache.gateway.__main__ import build_app, build_parser
+    from softmax.gateway.__main__ import build_app, build_parser
 
     argv = ["--usage-ledger", str(tmp_path / "l.json"), "--ledger-interval"]
     for value, expected in (("0", None), ("2", 2.0)):
@@ -184,7 +184,7 @@ def test_abandoned_uncacheable_stream_bills_what_was_generated():
     assert stats["streams_aborted"] == 1 and stats["aborted_streams_billed"] == 1
     assert tenants.usage["alice"].backend_tokens == stats["aborted_billed_tokens"] > 0
     metrics = TestClient(app).get("/metrics").text
-    assert f"posteriorcache_aborted_stream_billed_tokens_total {stats['aborted_billed_tokens']}" in metrics
+    assert f"softmax_aborted_stream_billed_tokens_total {stats['aborted_billed_tokens']}" in metrics
 
 
 def test_abandoned_cacheable_stream_bills_full_usage_when_shared_call_ends():
@@ -206,7 +206,7 @@ def test_abandoned_cacheable_stream_bills_full_usage_when_shared_call_ends():
     client = TestClient(app)
     plain = {k: v for k, v in req.items() if k != "stream"}
     reply = client.post("/v1/chat/completions", json=plain, headers=auth("sk-b"))
-    assert reply.headers["x-posteriorcache"] == "hit"
+    assert reply.headers["x-softmax"] == "hit"
     full = reply.json()["usage"]
     assert row["billed_input_tokens"] + row["billed_output_tokens"] == full["total_tokens"]
 
@@ -256,7 +256,7 @@ def test_cancel_policy_stops_orphaned_stream_and_bills_partial_usage():
     assert stats["orphaned_streams"] == {"cancelled": 1, "finished": 0}
     assert len(app.state.cache) == 0  # a truncated answer is never cached
     metrics = TestClient(app).get("/metrics").text
-    assert 'posteriorcache_orphaned_streams_total{action="cancelled"} 1' in metrics
+    assert 'softmax_orphaned_streams_total{action="cancelled"} 1' in metrics
 
 
 def test_posterior_policy_finishes_orphans_only_for_requests_likely_to_repeat():
@@ -275,11 +275,11 @@ def test_posterior_policy_finishes_orphans_only_for_requests_likely_to_repeat():
     assert state["calls"] == calls + 1 and state["closed"] == 1  # ran on to the end
     assert app.state.metrics.as_dict()["orphaned_streams"] == {"cancelled": 1, "finished": 1}
     plain = {k: v for k, v in popular.items() if k != "stream"}
-    assert client.post("/v1/chat/completions", json=plain).headers["x-posteriorcache"] == "hit"
+    assert client.post("/v1/chat/completions", json=plain).headers["x-softmax"] == "hit"
 
 
 def test_cli_orphan_policy_flags():
-    from posteriorcache.gateway.__main__ import build_app, parse_args
+    from softmax.gateway.__main__ import build_app, parse_args
 
     app = build_app(parse_args(["--orphan-policy", "posterior", "--orphan-min-reuse", "0.4"]))
     assert app.state.metrics.as_dict()["orphaned_streams"] == {"cancelled": 0, "finished": 0}
@@ -290,7 +290,7 @@ def test_quote_prices_chat_requests_and_previews_the_cache():
     client = make(ledger)
     req = body("price me " * 20, max_tokens=100)
     q = client.post("/v1/chat/completions/quote", json=req, headers=auth("sk-a"))
-    assert q.status_code == 200 and q.headers["x-posteriorcache-preview"] == "miss"
+    assert q.status_code == 200 and q.headers["x-softmax-preview"] == "miss"
     quote = q.json()
     n = prompt_tokens(req)
     assert quote["cache"] == "miss" and quote["prompt_tokens"] == n
@@ -315,7 +315,7 @@ def test_quote_prices_chat_requests_and_previews_the_cache():
     assert client.get("/stats").json()["cache"]["hits"] == 0
     assert client.get("/stats").json()["gateway"]["quote_previews"] == {
         "hit": 1, "coalesced": 0, "miss": 1, "bypass": 1}
-    assert 'posteriorcache_quotes_total{preview="hit"} 1' in client.get("/metrics").text
+    assert 'softmax_quotes_total{preview="hit"} 1' in client.get("/metrics").text
 
 
 def test_quote_prices_every_answer_it_asks_for():

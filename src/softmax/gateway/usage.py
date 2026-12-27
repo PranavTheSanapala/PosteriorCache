@@ -7,7 +7,7 @@ nobody computed. :func:`served_usage` rewrites that block per outcome:
 * the whole prompt is reported as ``prompt_tokens_details.cached_tokens``,
   the field OpenAI uses for prompt-cache reads (and which the Anthropic
   translation turns into ``cache_read_input_tokens``);
-* a ``posteriorcache`` extension says where the answer came from, how many
+* a ``softmax`` extension says where the answer came from, how many
   tokens the backend actually processed for this request (``billed_tokens``)
   and how many it avoided (``saved_tokens``), priced when a rate is known.
 
@@ -22,8 +22,8 @@ from typing import Any
 # Outcomes answered without a backend call for this request.
 FREE_OUTCOMES = frozenset({"hit", "semantic", "coalesced"})
 
-BILLED_HEADER = "X-PosteriorCache-Billed-Tokens"
-SAVED_HEADER = "X-PosteriorCache-Saved-Tokens"
+BILLED_HEADER = "X-Softmax-Billed-Tokens"
+SAVED_HEADER = "X-Softmax-Saved-Tokens"
 
 
 def usage_totals(usage: dict | None) -> tuple[int, int, int]:
@@ -87,7 +87,7 @@ def served_usage(usage: dict | None, outcome: str, dollars_per_mtok: float = 0.0
         details = dict(usage.get("prompt_tokens_details") or {})
         details["cached_tokens"] = prompt
         out["prompt_tokens_details"] = details
-    out["posteriorcache"] = accounting(usage, outcome, dollars_per_mtok)
+    out["softmax"] = accounting(usage, outcome, dollars_per_mtok)
     return out
 
 

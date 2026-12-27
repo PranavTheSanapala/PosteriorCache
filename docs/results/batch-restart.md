@@ -37,7 +37,7 @@ and 75% of its lines.
   result; objects are fsynced, journal lines are not, since a lost line is
   only re-sent).
 
-`/metrics` exports `posteriorcache_batches{status}`,
-`posteriorcache_batch_lines_total{status}` and
-`posteriorcache_batch_resumed_lines_total{action="resent"|"kept"}`. The
+`/metrics` exports `softmax_batches{status}`,
+`softmax_batch_lines_total{status}` and
+`softmax_batch_resumed_lines_total{action="resent"|"kept"}`. The
 docker-compose stack keeps batches on its data volume (`/data/batches`).

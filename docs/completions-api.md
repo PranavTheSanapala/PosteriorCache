@@ -24,7 +24,7 @@ passed on as they are; whether they work depends on the server and the model
   requests share an entry. A raw prompt never shares one with a chat.
 - **Lists of prompts** are served one by one, up to 64 at a time (fewer with a
   lower `--max-concurrency`). Prompts seen before are cache hits even if the
-  rest of the list is new. The reply then says `X-PosteriorCache: partial`, and
+  rest of the list is new. The reply then says `X-Softmax: partial`, and
   `usage` sums what was billed and saved. A list counts as one request for
   `--tenant-rps`.
 - Coalescing, scheduling, routing, failover, tenant budgets, the spend ledger and

@@ -8,12 +8,12 @@ latencies and $ figures are not. To ground results on your own GPU:
 pip install -e . vllm
 vllm serve meta-llama/Llama-3.1-8B-Instruct --no-enable-prefix-caching &
 MODEL=meta-llama/Llama-3.1-8B-Instruct GPU_PRICE=2.5 benchmarks/vllm_calibrate.sh
-posteriorcache-bench --workload sessions --cost-model calibration/cost_model.json
+softmax-bench --workload sessions --cost-model calibration/cost_model.json
 ```
 
 `benchmarks/vllm_calibrate.sh` runs `vllm bench serve` on random prompts over
 prompt lengths 128 to 4096 and concurrency 1, 8 and 32 (15 runs, override with
-`INPUT_LENS` / `CONCURRENCIES`), then calls `posteriorcache-calibrate`.
+`INPUT_LENS` / `CONCURRENCIES`), then calls `softmax-calibrate`.
 Prefix caching is off on the server so every prompt pays a full prefill; the
 simulator adds caching itself.
 
@@ -29,7 +29,7 @@ is pinned to zero and the rest refit). The CLI prints default vs. fitted
 constants and the RMSE of each fit; a large decode RMSE usually means the
 highest concurrency was compute bound or queue limited, so drop it.
 
-`posteriorcache-calibrate` also reads results you already have: any
+`softmax-calibrate` also reads results you already have: any
 `vllm bench serve --save-result` JSON (or JSON lines) with `completed`,
 `total_input_tokens`, `total_output_tokens`, `max_concurrency`,
 `mean_ttft_ms` and `mean_tpot_ms`.

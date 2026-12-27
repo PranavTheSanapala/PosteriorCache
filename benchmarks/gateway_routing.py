@@ -24,11 +24,11 @@ sys.path.insert(0, os.path.dirname(__file__))
 
 from gateway_stream import Server
 
-from posteriorcache.gateway.app import create_app
-from posteriorcache.gateway.backends import MockBackend
-from posteriorcache.gateway.response_cache import ResponseCache
-from posteriorcache.gateway.router import ReplicaRouter
-from posteriorcache.loadgen import LoadConfig, run_load, shared_prefix_prompts, summarize
+from softmax.gateway.app import create_app
+from softmax.gateway.backends import MockBackend
+from softmax.gateway.response_cache import ResponseCache
+from softmax.gateway.router import ReplicaRouter
+from softmax.loadgen import LoadConfig, run_load, shared_prefix_prompts, summarize
 
 REPLICAS = 4
 SLOTS = 4  # concurrent requests one replica serves

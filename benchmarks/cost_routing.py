@@ -36,9 +36,9 @@ from __future__ import annotations
 import asyncio
 import random
 
-from posteriorcache.gateway.costroute import current_deadline
-from posteriorcache.gateway.router import ReplicaRouter
-from posteriorcache.metrics import percentile
+from softmax.gateway.costroute import current_deadline
+from softmax.gateway.router import ReplicaRouter
+from softmax.metrics import percentile
 
 TOKEN_S = 0.0004  # fast replica's decode step with an empty batch
 SLOW = 2.5  # spot replicas' step is this much longer

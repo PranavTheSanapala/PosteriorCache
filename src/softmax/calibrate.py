@@ -188,7 +188,7 @@ def save_cost_model(model: CostModel, path: str | Path) -> None:
 
 
 def load_cost_model(path: str | Path, **overrides) -> CostModel:
-    """Load a cost model JSON written by ``posteriorcache-calibrate``."""
+    """Load a cost model JSON written by ``softmax-calibrate``."""
     data = json.loads(Path(path).read_text())
     known = {f.name for f in dataclasses.fields(CostModel)}
     unknown = set(data) - known
@@ -202,7 +202,7 @@ def main(argv: list[str] | None = None) -> None:
     import argparse
 
     p = argparse.ArgumentParser(
-        prog="posteriorcache-calibrate",
+        prog="softmax-calibrate",
         description="Fit CostModel constants from vllm bench serve --save-result files.",
     )
     add_version_flag(p)

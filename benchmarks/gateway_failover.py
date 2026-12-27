@@ -20,9 +20,9 @@ from __future__ import annotations
 import asyncio
 import time
 
-from posteriorcache.gateway.backends import MockBackend
-from posteriorcache.gateway.router import ReplicaRouter
-from posteriorcache.metrics import percentile
+from softmax.gateway.backends import MockBackend
+from softmax.gateway.router import ReplicaRouter
+from softmax.metrics import percentile
 
 REPLICAS = 4
 N_REQUESTS = 3000

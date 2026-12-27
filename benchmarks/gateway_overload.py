@@ -17,9 +17,9 @@ import time
 
 import httpx
 
-from posteriorcache.gateway.app import create_app
-from posteriorcache.gateway.backends import MockBackend
-from posteriorcache.gateway.scheduler import DeadlineScheduler
+from softmax.gateway.app import create_app
+from softmax.gateway.backends import MockBackend
+from softmax.gateway.scheduler import DeadlineScheduler
 
 SLOTS = 4
 N_REQUESTS = 600
@@ -85,7 +85,7 @@ async def run(policy: str, requests) -> dict:
         r = await client.post(
             "/v1/chat/completions",
             json=body,
-            headers={"X-PosteriorCache-Deadline-Ms": f"{deadline_ms:.1f}"},
+            headers={"X-Softmax-Deadline-Ms": f"{deadline_ms:.1f}"},
         )
         latency = time.perf_counter() - start
         results.append((name, r.status_code, latency <= budget * TIME_SCALE))

@@ -32,8 +32,8 @@ Zipf(1.1) prompts, replayed through the gateway's cache path on a virtual clock.
 | `Cache-Control: no-cache` | Skip exact and semantic lookups, ask the backend, refresh the entry |
 | `Cache-Control: max-age=N` | Serve only answers at most N s old (semantic cache skipped) |
 | `Cache-Control: no-store` | Do not keep this answer |
-| `X-PosteriorCache-TTL: N` | Keep this answer at most N s (capped by `--ttl`) |
+| `X-Softmax-TTL: N` | Keep this answer at most N s (capped by `--ttl`) |
 
 Cache hits carry an `Age` header. `/metrics` exports
-`posteriorcache_cache_control_total{directive=...}` and
-`posteriorcache_cache_stale_total`.
+`softmax_cache_control_total{directive=...}` and
+`softmax_cache_stale_total`.

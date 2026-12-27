@@ -2,14 +2,14 @@ import json
 
 import pytest
 
-from posteriorcache.calibrate import (
+from softmax.calibrate import (
     BenchPoint,
     fit_cost_model,
     load_vllm_results,
     nonneg_lstsq,
     point_from_vllm_result,
 )
-from posteriorcache.costmodel import CostModel, attn_pairs
+from softmax.costmodel import CostModel, attn_pairs
 
 TRUE = CostModel(
     prefill_overhead_s=0.012,
@@ -106,8 +106,8 @@ def test_load_json_and_jsonl(tmp_path):
 
 
 def test_cli_fits_and_bench_uses_cost_model(tmp_path, capsys):
-    from posteriorcache.calibrate import load_cost_model, main
-    from posteriorcache.cli import main as bench_main
+    from softmax.calibrate import load_cost_model, main
+    from softmax.cli import main as bench_main
 
     files = []
     for i, p in enumerate(synth_points(TRUE)):
@@ -133,7 +133,7 @@ def test_cli_fits_and_bench_uses_cost_model(tmp_path, capsys):
 
 
 def test_load_cost_model_rejects_unknown_fields(tmp_path):
-    from posteriorcache.calibrate import load_cost_model
+    from softmax.calibrate import load_cost_model
 
     f = tmp_path / "bad.json"
     f.write_text(json.dumps({"decode_base_s": 0.01, "typo_s": 1}))

@@ -22,8 +22,8 @@ import statistics
 import httpx
 from cost_routing import VirtualTimeLoop
 
-from posteriorcache.gateway.app import create_app
-from posteriorcache.gateway.scheduler import DeadlineScheduler
+from softmax.gateway.app import create_app
+from softmax.gateway.scheduler import DeadlineScheduler
 
 SLOTS = 8
 RESERVE = 2
@@ -35,7 +35,7 @@ SLO_S = 3.0
 BURSTS = 20
 BURST_SIZE = 8
 URL = "/v1/chat/completions"
-BATCH = {"X-PosteriorCache-Priority": "batch"}
+BATCH = {"X-Softmax-Priority": "batch"}
 
 
 class Backend:
@@ -55,7 +55,7 @@ class Backend:
         }
 
     async def stream(self, body: dict):
-        from posteriorcache.gateway.streaming import response_to_chunks
+        from softmax.gateway.streaming import response_to_chunks
 
         for chunk in response_to_chunks(await self.complete(body)):
             yield chunk

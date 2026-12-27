@@ -1,4 +1,4 @@
-"""Bayesian (posterior-driven) cache admission: the idea PosteriorCache is named for.
+"""Bayesian (posterior-driven) cache admission, the core idea of Softmax.
 
 A prefix is worth caching only if it is likely to be requested again before it
 would be evicted. We estimate that probability online with a Beta-Bernoulli

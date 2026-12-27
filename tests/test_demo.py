@@ -1,4 +1,4 @@
-from posteriorcache.demo import FAQ, demo_workload, format_report, local_client, main, run_demo
+from softmax.demo import FAQ, demo_workload, format_report, local_client, main, run_demo
 
 
 def test_workload_is_deterministic_and_mixed():

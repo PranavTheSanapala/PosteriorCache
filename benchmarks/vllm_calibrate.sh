@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Sweep `vllm bench serve` over prompt lengths and concurrencies against a running
-# vLLM server, then fit PosteriorCache's CostModel to the results.
+# vLLM server, then fit Softmax's CostModel to the results.
 #
 #   vllm serve meta-llama/Llama-3.1-8B-Instruct --no-enable-prefix-caching &
 #   MODEL=meta-llama/Llama-3.1-8B-Instruct GPU_PRICE=2.5 benchmarks/vllm_calibrate.sh
@@ -35,6 +35,6 @@ for in_len in $INPUT_LENS; do
   done
 done
 
-posteriorcache-calibrate "$OUT_DIR"/in*_c*.json --gpu-price "$GPU_PRICE" \
+softmax-calibrate "$OUT_DIR"/in*_c*.json --gpu-price "$GPU_PRICE" \
   -o "$OUT_DIR/cost_model.json"
-echo "Use it with: posteriorcache-bench --cost-model $OUT_DIR/cost_model.json"
+echo "Use it with: softmax-bench --cost-model $OUT_DIR/cost_model.json"

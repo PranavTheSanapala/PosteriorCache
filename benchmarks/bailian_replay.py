@@ -1,7 +1,7 @@
 """Replay the first N requests of a Qwen Bailian production trace.
 
 Usage: python benchmarks/bailian_replay.py [--trace traceA] [--requests 3000]
-Downloads the trace (~56 MB for traceA) to ~/.cache/posteriorcache on first use.
+Downloads the trace (~56 MB for traceA) to ~/.cache/softmax on first use.
 """
 
 from __future__ import annotations
@@ -10,14 +10,14 @@ import argparse
 import urllib.request
 from pathlib import Path
 
-from posteriorcache.cache import BlockHashCache, PosteriorAdmissionCache, RadixCache
-from posteriorcache.costmodel import CostModel
-from posteriorcache.metrics import summarize
-from posteriorcache.schedulers import ContinuousBatcher, LongestPrefixBatcher
-from posteriorcache.simulator import EngineStats, simulate
-from posteriorcache.traces import BAILIAN_URL, BlockUnitCache, load_bailian_trace
+from softmax.cache import BlockHashCache, PosteriorAdmissionCache, RadixCache
+from softmax.costmodel import CostModel
+from softmax.metrics import summarize
+from softmax.schedulers import ContinuousBatcher, LongestPrefixBatcher
+from softmax.simulator import EngineStats, simulate
+from softmax.traces import BAILIAN_URL, BlockUnitCache, load_bailian_trace
 
-CACHE_DIR = Path.home() / ".cache" / "posteriorcache"
+CACHE_DIR = Path.home() / ".cache" / "softmax"
 
 
 def fetch(name: str) -> Path:

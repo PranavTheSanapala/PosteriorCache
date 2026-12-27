@@ -42,7 +42,7 @@ def free_port() -> int:
 
 
 def spawn(port: int, *flags: str) -> subprocess.Popen:
-    cmd = [sys.executable, "-m", "posteriorcache.gateway", f"--port={port}", *flags]
+    cmd = [sys.executable, "-m", "softmax.gateway", f"--port={port}", *flags]
     return subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 

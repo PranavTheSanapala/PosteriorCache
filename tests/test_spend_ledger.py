@@ -2,7 +2,7 @@ from itertools import pairwise
 
 import pytest
 
-from posteriorcache.gateway.ledger import SpendCapExceeded, SpendLedger
+from softmax.gateway.ledger import SpendCapExceeded, SpendLedger
 
 
 class Clock:
@@ -186,8 +186,8 @@ def test_running_totals_match_a_query_over_all_rows(tmp_path):
 def test_stats_and_metrics_do_not_scan_history():
     from fastapi.testclient import TestClient
 
-    from posteriorcache.gateway.app import create_app
-    from posteriorcache.gateway.backends import MockBackend
+    from softmax.gateway.app import create_app
+    from softmax.gateway.backends import MockBackend
 
     ledger = SpendLedger(default_price=(1.0, 1.0), clock=Clock(10))
     ledger.record("a", "m", "miss", usage(1_000_000, 0))
@@ -202,7 +202,7 @@ def test_stats_and_metrics_do_not_scan_history():
     ledger.rows = NoScan(ledger.rows)
     client = TestClient(create_app(MockBackend(time_scale=0), ledger=ledger))
     assert client.get("/stats").json()["ledger"]["a"]["billed_dollars"] == 1.0
-    assert 'posteriorcache_tenant_dollars_total{tenant="a",kind="billed"} 1.0' in client.get("/metrics").text
+    assert 'softmax_tenant_dollars_total{tenant="a",kind="billed"} 1.0' in client.get("/metrics").text
 
 
 DAY = 86_400

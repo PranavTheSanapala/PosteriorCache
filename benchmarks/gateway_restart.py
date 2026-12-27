@@ -22,10 +22,10 @@ from pathlib import Path
 
 import httpx
 
-from posteriorcache.gateway.app import create_app
-from posteriorcache.gateway.backends import MockBackend
-from posteriorcache.gateway.response_cache import ResponseCache
-from posteriorcache.gateway.snapshot import CacheSnapshotter
+from softmax.gateway.app import create_app
+from softmax.gateway.backends import MockBackend
+from softmax.gateway.response_cache import ResponseCache
+from softmax.gateway.snapshot import CacheSnapshotter
 
 PROMPTS, ZIPF_S = 2_000, 1.1
 WARMUP, WINDOW = 4_000, 2_000  # requests before / after the restart
@@ -73,7 +73,7 @@ async def serve(app, prompts: list[int], rate: float | None = None) -> tuple[lis
             start = time.perf_counter()
             r = await client.post("/v1/chat/completions", json=body(i))
             latencies.append(time.perf_counter() - start)
-            tag = r.headers["x-posteriorcache"]
+            tag = r.headers["x-softmax"]
             outcomes[tag] = outcomes.get(tag, 0) + 1
 
         if rate is None:

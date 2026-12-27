@@ -3,7 +3,7 @@ import json
 import os
 import stat
 
-from posteriorcache.gateway.batches import BatchStore
+from softmax.gateway.batches import BatchStore
 
 URL = "/v1/chat/completions"
 
@@ -148,8 +148,8 @@ def test_deleted_files_are_removed_from_disk(tmp_path):
 def test_gateway_resumes_batches_across_app_restarts(tmp_path):
     import httpx
 
-    from posteriorcache.gateway.app import create_app
-    from posteriorcache.gateway.backends import MockBackend
+    from softmax.gateway.app import create_app
+    from softmax.gateway.backends import MockBackend
 
     async def scenario():
         first = MockBackend(time_scale=0.02)
@@ -180,15 +180,15 @@ def test_gateway_resumes_batches_across_app_restarts(tmp_path):
     assert len(out.splitlines()) == 12
     assert first.calls + second.calls <= 13  # at most the in-flight line is sent twice
     assert second.calls < 12
-    assert 'posteriorcache_batch_resumed_lines_total{action="kept"}' in metrics
-    assert 'posteriorcache_batches{status="completed"} 1' in metrics
+    assert 'softmax_batch_resumed_lines_total{action="kept"}' in metrics
+    assert 'softmax_batches{status="completed"} 1' in metrics
     size = sum(f.stat().st_size for f in (tmp_path / "files").glob("*.bin"))
-    assert "posteriorcache_batch_files 2\n" in metrics
-    assert f"posteriorcache_batch_file_bytes {size}\n" in metrics
+    assert "softmax_batch_files 2\n" in metrics
+    assert f"softmax_batch_file_bytes {size}\n" in metrics
 
 
 def test_cli_batch_state_dir_flag(tmp_path):
-    from posteriorcache.gateway.__main__ import build_app, parse_args
+    from softmax.gateway.__main__ import build_app, parse_args
 
     app = build_app(parse_args(["--batch-state-dir", str(tmp_path / "state")]))
     assert app.state.batches.state_dir == tmp_path / "state"

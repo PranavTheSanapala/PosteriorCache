@@ -1,6 +1,6 @@
 """Measure a real model server with and without the gateway in front of it.
 
-``posteriorcache-compare --base-url http://localhost:8000`` starts a gateway in
+``softmax-compare --base-url http://localhost:8000`` starts a gateway in
 front of a running OpenAI-compatible server (vLLM, SGLang, ...), sends the same
 traffic to the server directly and through the gateway, and writes a report.
 
@@ -44,7 +44,7 @@ from .entrypoints import add_version_flag
 from .loadgen import LoadConfig, Messages, run_load, server_root, shared_prefix_prompts, summarize
 
 DIRECT, GATEWAY = "direct", "gateway"
-# X-PosteriorCache values of requests that caused no call to the model server.
+# X-Softmax values of requests that caused no call to the model server.
 SERVED_BY_GATEWAY = frozenset({"hit", "semantic", "coalesced"})
 
 
@@ -261,8 +261,8 @@ def running_gateway(
         port = s.getsockname()[1]
     env = dict(os.environ)
     if api_key:
-        env["POSTERIORCACHE_API_KEY"] = api_key
-    command = [sys.executable, "-m", "posteriorcache.gateway", *extra_args,
+        env["SOFTMAX_API_KEY"] = api_key
+    command = [sys.executable, "-m", "softmax.gateway", *extra_args,
                "--upstream", f"{upstream}/v1", "--host", "127.0.0.1", "--port", str(port)]
     with tempfile.TemporaryFile("w+") as errors:
         process = subprocess.Popen(command, env=env, stdout=subprocess.DEVNULL, stderr=errors)
@@ -308,7 +308,7 @@ def _count(text: str) -> int:
 
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
-        prog="posteriorcache-compare",
+        prog="softmax-compare",
         description="Measure a running OpenAI-compatible model server with and without the gateway.",
     )
     add_version_flag(p)
@@ -342,7 +342,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> None:
-    """``posteriorcache-compare``: the gateway's effect on a real model server."""
+    """``softmax-compare``: the gateway's effect on a real model server."""
     p = build_parser()
     args = p.parse_args(argv)
     runs_file = args.out / "runs.json"
@@ -373,7 +373,7 @@ def main(argv: list[str] | None = None) -> None:
     if args.ignore_eos:
         plan.extra_body["ignore_eos"] = True
     local = urlsplit(url).hostname in ("localhost", "127.0.0.1", "::1")
-    started = "" if args.gateway_url else f"posteriorcache {__version__} {_shareable(args.gateway_args)}".strip()
+    started = "" if args.gateway_url else f"softmax {__version__} {_shareable(args.gateway_args)}".strip()
     setup = {
         "model": plan.model,
         "hardware": args.hardware or (local_gpus() if local else "") or "not recorded",

@@ -2,7 +2,7 @@ import json
 
 import pytest
 
-from posteriorcache.gateway.response_cache import ResponseCache
+from softmax.gateway.response_cache import ResponseCache
 
 
 class FakeClock:

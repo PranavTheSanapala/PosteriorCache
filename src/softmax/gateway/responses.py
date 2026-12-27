@@ -283,8 +283,8 @@ def _usage(usage: dict | None) -> dict | None:
         },
         "total_tokens": prompt + completion,
     }
-    if "posteriorcache" in usage:  # billed vs saved, see usage.py
-        out["posteriorcache"] = usage["posteriorcache"]
+    if "softmax" in usage:  # billed vs saved, see usage.py
+        out["softmax"] = usage["softmax"]
     return out
 
 

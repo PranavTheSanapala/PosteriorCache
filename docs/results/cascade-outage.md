@@ -207,7 +207,7 @@ The same traffic without an outage. The small model's median reply takes 0.5 s a
   with an error event, because the client already has part of the answer.
 - `--cascade-policy small` has no large model to fall back on and passes errors on.
 - The one dropped call left running does not hold a `--max-concurrency` slot. If it
-  answers, `posteriorcache_cascade_small_late_total` goes up: the small model is
+  answers, `softmax_cascade_small_late_total` goes up: the small model is
   slow, not silent. If it fails, that is not counted a second time.
 - A call that is cut short is billed for its prompt (and, in a stream, for the
   tokens seen), since the server never reports its usage.

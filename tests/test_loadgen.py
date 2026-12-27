@@ -6,8 +6,8 @@ import pytest
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
-from posteriorcache.calibrate import point_from_vllm_result
-from posteriorcache.loadgen import (
+from softmax.calibrate import point_from_vllm_result
+from softmax.loadgen import (
     LoadConfig,
     RequestResult,
     run_load,
@@ -138,7 +138,7 @@ def test_http_error_keeps_the_servers_message():
 
 def test_records_how_the_gateway_served_it():
     done = [delta(content="a"), delta("stop"), "[DONE]"]
-    assert one_result(scripted_server(done, headers={"X-PosteriorCache": "hit"})).served == "hit"
+    assert one_result(scripted_server(done, headers={"X-Softmax": "hit"})).served == "hit"
     assert one_result(scripted_server(done)).served == ""
 
 
@@ -166,7 +166,7 @@ def test_tpot_single_token():
 
 
 def test_cli_sweep_writes_json_lines(tmp_path, monkeypatch):
-    from posteriorcache import loadgen
+    from softmax import loadgen
 
     seen = []
 

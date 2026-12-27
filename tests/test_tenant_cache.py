@@ -1,8 +1,8 @@
-from posteriorcache.cache import LRUPrefixCache, TenantFairCache
-from posteriorcache.costmodel import CostModel
-from posteriorcache.schedulers import ContinuousBatcher
-from posteriorcache.simulator import simulate
-from posteriorcache.workload import Request, merge_tenants, poisson_workload
+from softmax.cache import LRUPrefixCache, TenantFairCache
+from softmax.costmodel import CostModel
+from softmax.schedulers import ContinuousBatcher
+from softmax.simulator import simulate
+from softmax.workload import Request, merge_tenants, poisson_workload
 
 
 def req(tenant, pid, size=100):

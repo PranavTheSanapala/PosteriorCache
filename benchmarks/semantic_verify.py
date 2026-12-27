@@ -39,8 +39,8 @@ import os
 import random
 import tempfile
 
-from posteriorcache.gateway.semantic import SemanticCache
-from posteriorcache.gateway.verified import VerifiedThreshold, make_judge, response_text
+from softmax.gateway.semantic import SemanticCache
+from softmax.gateway.verified import VerifiedThreshold, make_judge, response_text
 
 VERBS = ["reset", "change", "export", "delete", "update", "recover"]
 OBJECTS = ["password", "email", "invoices", "profile photo", "billing address",

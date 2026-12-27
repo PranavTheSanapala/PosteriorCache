@@ -5,6 +5,6 @@ COPY pyproject.toml README.md LICENSE ./
 COPY src ./src
 RUN pip install --no-cache-dir ".[gateway,pdf]"
 
-ENV POSTERIORCACHE_UPSTREAM=mock
+ENV SOFTMAX_UPSTREAM=mock
 EXPOSE 8080
-CMD ["posteriorcache-gateway", "--host", "0.0.0.0", "--port", "8080"]
+CMD ["softmax-gateway", "--host", "0.0.0.0", "--port", "8080"]

@@ -6,16 +6,16 @@ import base64
 import pytest
 from fastapi.testclient import TestClient
 
-from posteriorcache.gateway.app import create_app
-from posteriorcache.gateway.backends import MockBackend, prompt_text, prompt_tokens
-from posteriorcache.gateway.media import (
+from softmax.gateway.app import create_app
+from softmax.gateway.backends import MockBackend, prompt_text, prompt_tokens
+from softmax.gateway.media import (
     HEADER_BYTES,
     MAX_IMAGE_TOKENS,
     image_size,
     part_tokens,
     stand_in,
 )
-from posteriorcache.gateway.router import ReplicaRouter
+from softmax.gateway.router import ReplicaRouter
 
 # The first bytes of 300x170 images written by Pillow.
 FILES = {

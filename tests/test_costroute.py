@@ -2,9 +2,9 @@ import asyncio
 
 import pytest
 
-from posteriorcache.gateway.backends import MockBackend
-from posteriorcache.gateway.costroute import LatencyModel, current_deadline
-from posteriorcache.gateway.router import ReplicaRouter
+from softmax.gateway.backends import MockBackend
+from softmax.gateway.costroute import LatencyModel, current_deadline
+from softmax.gateway.router import ReplicaRouter
 
 
 def test_unknown_until_min_samples():
@@ -170,7 +170,7 @@ def test_cost_slo_validates_prices():
 
 
 def test_gateway_cli_cost_slo_mixed_mock_fleet():
-    from posteriorcache.gateway.__main__ import build_app, build_parser
+    from softmax.gateway.__main__ import build_app, build_parser
 
     args = build_parser().parse_args([
         "--mock-replicas", "3", "--mock-replica-scales", "1,3,3", "--route", "cost_slo",
@@ -189,7 +189,7 @@ def test_app_sets_deadline_from_header_and_default_slo():
 
     from fastapi.testclient import TestClient
 
-    from posteriorcache.gateway.app import create_app
+    from softmax.gateway.app import create_app
 
     seen = []
 
@@ -201,7 +201,7 @@ def test_app_sets_deadline_from_header_and_default_slo():
     client = TestClient(create_app(Spy(time_scale=0), default_slo_s=2.0))
     t0 = time.monotonic()
     client.post("/v1/chat/completions", json=req(1) | {"user": "a"},
-                headers={"X-PosteriorCache-Deadline-Ms": "250", "Cache-Control": "no-store"})
+                headers={"X-Softmax-Deadline-Ms": "250", "Cache-Control": "no-store"})
     client.post("/v1/chat/completions", json=req(1) | {"user": "b"},
                 headers={"Cache-Control": "no-store"})
     assert t0 + 0.2 < seen[0] < time.monotonic() + 0.25
@@ -279,7 +279,7 @@ def test_protect_inflight_skips_replica_that_would_make_a_call_late():
 def test_gateway_cli_externality_flags_and_metrics():
     from fastapi.testclient import TestClient
 
-    from posteriorcache.gateway.__main__ import build_app, build_parser
+    from softmax.gateway.__main__ import build_app, build_parser
 
     args = build_parser().parse_args([
         "--mock-replicas", "2", "--route", "cost_slo", "--replica-prices", "2,1",
@@ -293,9 +293,9 @@ def test_gateway_cli_externality_flags_and_metrics():
     with TestClient(app) as client:
         client.post("/v1/chat/completions", json=req(8))
         text = client.get("/metrics").text
-    assert 'posteriorcache_routed_total{route="protected"} 0' in text
-    assert 'posteriorcache_routed_total{route="explore"} 0' in text
-    assert "posteriorcache_router_delay_inflicted_seconds_total" in text
+    assert 'softmax_routed_total{route="protected"} 0' in text
+    assert 'softmax_routed_total{route="explore"} 0' in text
+    assert "softmax_router_delay_inflicted_seconds_total" in text
     assert "delay_inflicted_s" in client.get("/stats").json()["router"]
 
 

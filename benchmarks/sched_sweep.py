@@ -5,18 +5,18 @@ Usage: python benchmarks/sched_sweep.py > docs/results/sjf-slo-scheduling.md
 
 from __future__ import annotations
 
-from posteriorcache.cache import LRUPrefixCache
-from posteriorcache.costmodel import CostModel
-from posteriorcache.metrics import slo_attainment, summarize
-from posteriorcache.schedulers import (
+from softmax.cache import LRUPrefixCache
+from softmax.costmodel import CostModel
+from softmax.metrics import slo_attainment, summarize
+from softmax.schedulers import (
     ContinuousBatcher,
     LongestPrefixBatcher,
     OutputLengthPredictor,
     ShortestJobFirstBatcher,
     SLOAwareBatcher,
 )
-from posteriorcache.simulator import simulate
-from posteriorcache.workload import poisson_workload
+from softmax.simulator import simulate
+from softmax.workload import poisson_workload
 
 RATES = (4, 8, 12, 16)
 SLO_S = 2.0

@@ -32,7 +32,7 @@ claims until we reproduce them in the simulator; each is marked **(to verify)**.
 - **Workload-aware eviction.** Fit reuse-probability distributions per request
   category (API vs. chat, single vs. multi-turn) and prioritize blocks by them;
   reported +3.9% hit ratio and up to 41.9% lower queued TTFT **(to verify)**. This
-  is the natural home for PosteriorCache's per-category Beta posteriors.
+  is the natural home for Softmax's per-category Beta posteriors.
 - **Depth-aware (compute-aware) eviction.** A miss deep in a long prompt costs
   more to recompute because attention spans all earlier tokens. Weight victims by
   recompute cost, and evict contiguous partial-node chunks to avoid
@@ -94,7 +94,7 @@ multi-turn sessions, and it is the project's main positive result so far.
 
 ## Cost-model calibration
 - No published 8B-on-A100/H100 prefill and decode numbers found yet, so defaults stay
-  bandwidth-based and `benchmarks/vllm_calibrate.sh` + `posteriorcache-calibrate` fit
+  bandwidth-based and `benchmarks/vllm_calibrate.sh` + `softmax-calibrate` fit
   constants on any GPU ([docs/calibration.md](calibration.md)).
 - `vllm bench serve --save-result` writes summary JSON (`completed`, `total_input_tokens`,
   `mean_ttft_ms`, `mean_tpot_ms`, `max_concurrency`); TPOT excludes the first token, which
@@ -111,7 +111,7 @@ multi-turn sessions, and it is the project's main positive result so far.
   picks the draft length per step to maximise goodput ([arXiv 2406.14066](https://arxiv.org/abs/2406.14066)).
 - MagicDec shows that with long contexts KV loading keeps decode memory bound, so
   speculation helps even at high batch ([arXiv 2408.11049](https://arxiv.org/abs/2408.11049)).
-- Implemented in `posteriorcache.speculative`; results in [docs/results/speculative-decoding.md](results/speculative-decoding.md).
+- Implemented in `softmax.speculative`; results in [docs/results/speculative-decoding.md](results/speculative-decoding.md).
 
 ## SJF and SLO-aware scheduling (Dec 15, 2026)
 
@@ -133,7 +133,7 @@ multi-turn sessions, and it is the project's main positive result so far.
   disaggregation pays off mainly for large models, long prompts and tight SLOs, with the
   P:D ratio as the key knob ([arXiv 2506.05508](https://arxiv.org/abs/2506.05508);
   [arXiv 2601.08833](https://arxiv.org/abs/2601.08833)).
-- Implemented in `posteriorcache.disagg` (prefill pool + KV transfer + decode pool vs.
+- Implemented in `softmax.disagg` (prefill pool + KV transfer + decode pool vs.
   round-robin colocated replicas); results in
   [docs/results/pd-disaggregation.md](results/pd-disaggregation.md).
 
@@ -152,7 +152,7 @@ multi-turn sessions, and it is the project's main positive result so far.
   minutes). ServerlessLLM cuts it with multi-tier local checkpoint loading
   ([arXiv 2401.14351](https://arxiv.org/abs/2401.14351)); BlitzScale multicasts weights over the
   compute network and serves while loading ([arXiv 2412.17246](https://arxiv.org/abs/2412.17246)).
-- Implemented in `posteriorcache.autoscale` (thinned diurnal Poisson load, static / reactive /
+- Implemented in `softmax.autoscale` (thinned diurnal Poisson load, static / reactive /
   predictive policies, billed cold starts, draining scale-down); results in
   [docs/results/autoscaling.md](results/autoscaling.md): with a 120 s cold start reactive
   scaling misses SLO on the ramp, and a one-cold-start-ahead forecast recovers it.
@@ -259,7 +259,7 @@ Ideas brief from Kalyan, Dec 14, 2026; sources above checked the same day.
 ## Comparing two paths to one server (2026-12-25)
 - vLLM ([bench serve](https://docs.vllm.ai/en/latest/cli/bench/serve/)) sends its warmup requests with their own `cache_salt`, so that they do not prime the prefix cache for the measured run.
 - NVIDIA AIPerf ([cache-bust targets](https://docs.nvidia.com/aiperf/v0.14.0/reference/cache-bust-targets.md)) puts a marker in the system message instead, which works on any server, and warns that cross-session reuse skews latency.
-- Our use: `posteriorcache-compare` tags the start of every prompt per run. Without it, whichever path runs second inherits the first one's prefill.
+- Our use: `softmax-compare` tags the start of every prompt per run. Without it, whichever path runs second inherits the first one's prefill.
 
 ## What an image costs (2026-12-25)
 - Claude ([vision](https://platform.claude.com/docs/en/build-with-claude/vision)) charges one token per started 28x28 patch, up to 4,784 on current models and 1,568 on older ones. OpenAI ([images and vision](https://developers.openai.com/api/docs/guides/images-vision)) charges 32x32 patches times a multiplier, or 512-pixel tiles on GPT-4o-era models. Qwen3-VL ([repository](https://github.com/QwenLM/Qwen3-VL)) uses 32x32 patches.

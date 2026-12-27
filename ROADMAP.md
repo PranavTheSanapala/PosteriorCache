@@ -22,7 +22,7 @@ tested commits. Check items off as they land.
 - [x] LRU prefix cache that skips prefill for shared prompt prefixes
 - [x] Benchmark CLI that prints a comparison table
 
-## Phase 2 (week 1): Caching research (the "posterior" in PosteriorCache)
+## Phase 2 (week 1): Caching research
 See [docs/research-notes.md](docs/research-notes.md) for the ideas behind these.
 - [x] Token-level workloads: real token sequences and multi-turn sessions (append-only history)
 - [x] Radix-tree prefix cache with longest-prefix (partial) hits
@@ -62,7 +62,7 @@ See [docs/research-notes.md](docs/research-notes.md) for the ideas behind these.
 - [x] CLI entry point and Dockerfile
 - [x] Config file for gateway settings
 - [x] Deadline-aware upstream scheduler with load shedding (EDF queue, 429 + Retry-After) ([results](docs/results/gateway-scheduling.md))
-- [x] Batch priority class (`X-PosteriorCache-Priority: batch`, `--batch-reserve`): offline work fills idle capacity without hurting chat SLOs ([results](docs/results/batch-priority.md))
+- [x] Batch priority class (`X-Softmax-Priority: batch`, `--batch-reserve`): offline work fills idle capacity without hurting chat SLOs ([results](docs/results/batch-priority.md))
 - [x] OpenAI-compatible Files + Batch API (`/v1/files`, `/v1/batches`) on the batch class, and `GET /v1/models` ([results](docs/results/batch-api.md))
 - [x] Durable batches: journal finished lines and resume unfinished batches after a restart (`--batch-state-dir`) ([results](docs/results/batch-restart.md))
 - [x] Streaming (SSE) passthrough with cache replay, reassembly and TTFT metrics ([results](docs/results/gateway-streaming.md))
@@ -72,7 +72,7 @@ See [docs/research-notes.md](docs/research-notes.md) for the ideas behind these.
 - [x] Multi-tenant API keys, per-tenant rate limits and backend-token budgets (cache hits free) ([results](docs/results/gateway-tenants.md))
 - [x] Per-tenant cache isolation (`--cache-scope tenant`) and fair-share eviction by owner ([results](docs/results/gateway-cache-share.md))
 - [x] Warm restarts: cache snapshot at shutdown / periodically, restored with learned priors at startup ([results](docs/results/gateway-restart.md))
-- [x] Per-request cache control (`Cache-Control` no-cache / no-store / max-age, `X-PosteriorCache-TTL`, `Age` header) ([results](docs/results/cache-freshness.md))
+- [x] Per-request cache control (`Cache-Control` no-cache / no-store / max-age, `X-Softmax-TTL`, `Age` header) ([results](docs/results/cache-freshness.md))
 - [x] Model cascade routing: small model first, posterior per category decides when to skip straight to the large model ([results](docs/results/model-cascade.md))
 - [x] Early-commit streaming for the cascade: relay the small stream once its first N tokens look confident, cut it off otherwise ([results](docs/results/cascade-streaming.md))
 - [x] Hedged requests: copy a slow call to a second replica after a per-token latency quantile, first answer wins, with a hedge budget ([results](docs/results/gateway-hedging.md))
@@ -85,7 +85,7 @@ See [docs/research-notes.md](docs/research-notes.md) for the ideas behind these.
 - [x] Sampling-robust verifier labels: prompt-anchored judge with number checks (`--semantic-judge`), so the verified cache still learns when the backend rewords answers ([results](docs/results/semantic-judges.md))
 - [x] Semantic cache and verifier labels in warm-restart snapshots (`--semantic-restore-weight`): 2x fewer backend calls after a deploy than a cold semantic cache ([results](docs/results/verified-semantic-cache.md#surviving-a-restart))
 - [x] Anthropic Messages API (`/v1/messages`) translated onto the chat path: one cache for OpenAI and Anthropic SDK clients, streaming events, tool use ([docs](docs/anthropic-api.md))
-- [x] Anthropic `count_tokens` with a read-only cache-hit preview (`X-PosteriorCache-Preview`), so clients see which requests would be free before sending ([docs](docs/anthropic-api.md#counting-tokens-with-a-cost-preview))
+- [x] Anthropic `count_tokens` with a read-only cache-hit preview (`X-Softmax-Preview`), so clients see which requests would be free before sending ([docs](docs/anthropic-api.md#counting-tokens-with-a-cost-preview))
 - [x] OpenAI Responses API (`/v1/responses`): streaming events, function tools and tenant-private stored conversations (`previous_response_id`) on any chat upstream ([docs](docs/responses-api.md))
 - [x] Cache correctness: streamed tool calls survive caching and replay; the key covers every option that can change an answer
 - [x] Keep stored responses across restarts (snapshot alongside the response cache, each message written once, deletions survive a crash) ([docs](docs/responses-api.md#across-restarts))
@@ -100,13 +100,13 @@ See [docs/research-notes.md](docs/research-notes.md) for the ideas behind these.
 - [x] Zero-downtime deploys: `/readyz` readiness and graceful drain on SIGTERM (`--drain-delay`, `--drain-timeout`), so a rolling restart drops no requests and always saves the snapshot ([results](docs/results/rolling-restart.md))
 - [x] Proved block cache: a model of `BlockHashCache` in AnTT (the proof language of Anthropic's Rattle) with machine-checked capacity, pinning and matching theorems, tied to the Python code by recorded traces ([details](verified/README.md))
 - [ ] Prove the Rattle version of the cache itself, which needs the full `rattle` compiler (a 32 GB machine)
-- [x] Quickstart: `posteriorcache-demo` guided workload and a docker-compose stack with Prometheus ([guide](docs/quickstart.md))
+- [x] Quickstart: `softmax-demo` guided workload and a docker-compose stack with Prometheus ([guide](docs/quickstart.md))
 
 ## Phase 5 (week 4): Real-world grounding and release
 - [x] Replay the Qwen Bailian production trace (alibaba-edu/qwen-bailian-usagetraces-anon) through the simulator
 - [x] Posterior admission on the Bailian trace (per-session keys, per-type categories)
 - [x] `vllm bench` calibration script that fits CostModel constants on real hardware
-- [x] Optional adapter to benchmark a live OpenAI-compatible endpoint (`posteriorcache-loadgen`, docs/live-endpoint.md)
+- [x] Optional adapter to benchmark a live OpenAI-compatible endpoint (`softmax-loadgen`, docs/live-endpoint.md)
 - [x] Plots and a results report in docs/ (docs/report.md, docs/figures/, `benchmarks/make_figures.py`)
 - [x] 1.0.0rc1: changelog, `--version` and version metrics, and a CI job that installs the built wheel in clean environments and drives every command ([changelog](CHANGELOG.md))
 - [x] Run lint in CI (ruff bug-finding rules) and fix what it finds
@@ -128,7 +128,7 @@ See [docs/research-notes.md](docs/research-notes.md) for the ideas behind these.
 - [x] Model cascade: keep the large model's times fresh (`--cascade-refresh-large`), so the limit tightens when it gets faster: a small model that then slows down to 4 s is dropped for the large one's 1 s ([results](docs/results/cascade-outage.md#a-large-model-that-gets-faster))
 - [x] Several answers per request (`n` > 1): streams keep them apart, the model cascade judges and relays every one, not just the first, and quotes price them all ([docs](docs/results/cascade-formats.md#what-is-checked))
 - [x] `/v1/completions` for code autocomplete, base models and evaluation tools: raw prompts reach the model server untouched, and each prompt of a list is cached on its own ([docs](docs/completions-api.md))
-- [x] Benchmark kit for real hardware: `posteriorcache-compare` measures a running model server with and without the gateway, keeping the server's own prefix cache from favouring either ([guide](docs/gpu-benchmark.md))
+- [x] Benchmark kit for real hardware: `softmax-compare` measures a running model server with and without the gateway, keeping the server's own prefix cache from favouring either ([guide](docs/gpu-benchmark.md))
 - [x] Images: tools may return them on the translated APIs, token estimates count them, cache-aware routing tells them apart, and the semantic cache reuses answers to reworded questions about the same image ([docs](docs/anthropic-api.md))
 - [x] Documents: `document` and `search_result` blocks on `/v1/messages`, `input_file` on `/v1/responses`, PDFs in token estimates, and a semantic cache that never mixes up questions about a long document ([docs](docs/anthropic-api.md#documents))
 - [x] Optional PDF text extraction in the gateway (`--read-pdfs`), for model servers that cannot read PDFs: each file is read once, in a process with a time and memory limit ([docs](docs/anthropic-api.md#pdfs-for-servers-that-cannot-read-them))

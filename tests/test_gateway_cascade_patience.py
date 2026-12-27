@@ -12,9 +12,9 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from posteriorcache.gateway.__main__ import build_app, build_parser
-from posteriorcache.gateway.app import create_app
-from posteriorcache.gateway.cascade import (
+from softmax.gateway.__main__ import build_app, build_parser
+from softmax.gateway.app import create_app
+from softmax.gateway.cascade import (
     PATIENCE_SAMPLES,
     CascadeBackend,
     _LargeTimes,
@@ -417,8 +417,8 @@ def test_gateway_answers_past_a_silent_server_and_reports_it(stream):
         assert st["small_overtaken"] == before + 1 and not st["small_healthy"]
         assert st["patience"] == 2.0 and st["patience_s"]["reply"]["default"] >= 0.01
         text = client.get("/metrics").text
-    assert f'posteriorcache_cascade_small_errors_total{{kind="overtaken"}} {before + 1}' in text
-    assert f"posteriorcache_cascade_large_early_total {st['large_early']}" in text
+    assert f'softmax_cascade_small_errors_total{{kind="overtaken"}} {before + 1}' in text
+    assert f"softmax_cascade_large_early_total {st['large_early']}" in text
 
 
 def test_gateway_reports_late_replies_as_slowness():
@@ -439,7 +439,7 @@ def test_gateway_reports_late_replies_as_slowness():
         while not c.counts["small_late"] and time.monotonic() < deadline:
             client.get("/healthz")  # let the gateway's loop run
         assert client.get("/stats").json()["cascade"]["small_late"] == 1
-        assert "posteriorcache_cascade_small_late_total 1" in client.get("/metrics").text
+        assert "softmax_cascade_small_late_total 1" in client.get("/metrics").text
 
 
 def test_patience_flag():
@@ -851,7 +851,7 @@ def test_gateway_times_the_large_model_and_reports_it(stream):
         while not c._large_waits and time.monotonic() < deadline:
             client.get("/healthz")  # let the gateway's loop run
         assert client.get("/stats").json()["cascade"]["large_timed"] == large.calls == 1
-        assert "posteriorcache_cascade_large_timed_total 1" in client.get("/metrics").text
+        assert "softmax_cascade_large_timed_total 1" in client.get("/metrics").text
 
 
 def test_refresh_large_flag():

@@ -1,4 +1,4 @@
-from posteriorcache.gateway.response_cache import ResponseCache
+from softmax.gateway.response_cache import ResponseCache
 
 
 def resp(i: int) -> dict:

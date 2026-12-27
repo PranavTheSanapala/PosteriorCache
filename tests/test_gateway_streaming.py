@@ -3,7 +3,7 @@ import asyncio
 import pytest
 from settling import settle
 
-from posteriorcache.gateway.streaming import (
+from softmax.gateway.streaming import (
     DONE,
     StreamAccumulator,
     StreamFanout,
@@ -343,8 +343,8 @@ def test_logprobs_of_a_reply_without_text_are_replayed():
 def test_cached_reasoning_reaches_streaming_and_plain_clients(first):
     from fastapi.testclient import TestClient
 
-    from posteriorcache.gateway.app import create_app
-    from posteriorcache.gateway.backends import MockBackend
+    from softmax.gateway.app import create_app
+    from softmax.gateway.backends import MockBackend
 
     class Reasoner(MockBackend):
         async def complete(self, body):
@@ -362,7 +362,7 @@ def test_cached_reasoning_reaches_streaming_and_plain_clients(first):
     body = {"model": "m", "temperature": 0, "messages": [{"role": "user", "content": "2+2?"}]}
     client.post("/v1/chat/completions", json={**body, "stream": first})
     reply = client.post("/v1/chat/completions", json={**body, "stream": not first})
-    assert reply.headers["x-posteriorcache"] == "hit" and backend.calls == 1
+    assert reply.headers["x-softmax"] == "hit" and backend.calls == 1
     if first:
         message = reply.json()["choices"][0]["message"]
     else:
@@ -373,8 +373,8 @@ def test_cached_reasoning_reaches_streaming_and_plain_clients(first):
 def test_streamed_tool_call_is_cached_with_its_calls():
     from fastapi.testclient import TestClient
 
-    from posteriorcache.gateway.app import create_app
-    from posteriorcache.gateway.backends import MockBackend
+    from softmax.gateway.app import create_app
+    from softmax.gateway.backends import MockBackend
 
     class ToolBackend(MockBackend):
         async def stream(self, body):
@@ -387,7 +387,7 @@ def test_streamed_tool_call_is_cached_with_its_calls():
     body = {"model": "m", "temperature": 0, "messages": [{"role": "user", "content": "weather?"}]}
     client.post("/v1/chat/completions", json={**body, "stream": True})
     plain = client.post("/v1/chat/completions", json=body)
-    assert plain.headers["x-posteriorcache"] == "hit"
+    assert plain.headers["x-softmax"] == "hit"
     assert plain.json()["choices"][0]["message"]["tool_calls"] == TOOL_CALLS
     replay = client.post("/v1/chat/completions", json={**body, "stream": True})
     acc = StreamAccumulator()

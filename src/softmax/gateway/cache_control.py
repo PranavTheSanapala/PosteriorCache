@@ -16,7 +16,7 @@ yesterday's answer:
 ``Cache-Control: no-store``
     Do not keep this request's answer (exact or semantic cache). Lookups
     still work.
-``X-PosteriorCache-TTL: N``
+``X-Softmax-TTL: N``
     Keep this answer for at most ``N`` seconds (never longer than the
     gateway's ``--ttl``).
 
@@ -28,7 +28,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass
 
-TTL_HEADER = "x-posteriorcache-ttl"
+TTL_HEADER = "x-softmax-ttl"
 
 
 @dataclass(frozen=True)

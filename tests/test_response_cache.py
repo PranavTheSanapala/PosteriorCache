@@ -1,4 +1,4 @@
-from posteriorcache.gateway.response_cache import ResponseCache, is_cacheable, request_key
+from softmax.gateway.response_cache import ResponseCache, is_cacheable, request_key
 
 
 class FakeClock:
@@ -97,7 +97,7 @@ def test_peek_is_read_only():
 def test_mock_backend_honours_max_completion_tokens():
     import asyncio
 
-    from posteriorcache.gateway.backends import MockBackend
+    from softmax.gateway.backends import MockBackend
 
     out = asyncio.run(MockBackend(time_scale=0).complete(body(max_completion_tokens=7)))
     assert out["usage"]["completion_tokens"] == 7

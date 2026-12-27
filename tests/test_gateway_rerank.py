@@ -6,22 +6,22 @@ import pytest
 from fastapi.testclient import TestClient
 from settling import settle
 
-from posteriorcache.gateway.__main__ import build_app, parse_args
-from posteriorcache.gateway.app import create_app
-from posteriorcache.gateway.backends import MockBackend, OpenAICompatibleBackend
-from posteriorcache.gateway.cascade import CascadeBackend
-from posteriorcache.gateway.ledger import SpendLedger
-from posteriorcache.gateway.rerank import (
+from softmax.gateway.__main__ import build_app, parse_args
+from softmax.gateway.app import create_app
+from softmax.gateway.backends import MockBackend, OpenAICompatibleBackend
+from softmax.gateway.cascade import CascadeBackend
+from softmax.gateway.ledger import SpendLedger
+from softmax.gateway.rerank import (
     RerankCache,
     RerankService,
     echo_document,
     text_tokens,
     used_tokens,
 )
-from posteriorcache.gateway.response_cache import ResponseCache
-from posteriorcache.gateway.router import ReplicaRouter
-from posteriorcache.gateway.snapshot import CacheSnapshotter
-from posteriorcache.gateway.tenants import TenantLimiter
+from softmax.gateway.response_cache import ResponseCache
+from softmax.gateway.router import ReplicaRouter
+from softmax.gateway.snapshot import CacheSnapshotter
+from softmax.gateway.tenants import TenantLimiter
 
 DOCS = ["paris is the capital of france", "berlin has many lakes", "the capital of france is paris"]
 ASK = {"model": "r", "query": "capital of france", "documents": DOCS}
@@ -175,20 +175,20 @@ def test_gateway_serves_rerank_and_reports_it():
     backend = Recorder()
     client = TestClient(create_app(backend))
     r = client.post("/v1/rerank", json=ASK)
-    assert r.status_code == 200 and r.headers["x-posteriorcache"] == "miss"
+    assert r.status_code == 200 and r.headers["x-softmax"] == "miss"
     assert r.json()["results"][0]["document"] == {"text": DOCS[r.json()["results"][0]["index"]]}
     r = client.post("/rerank", json={**ASK, "documents": [*DOCS, "new"], "return_documents": False})
-    assert r.headers["x-posteriorcache"] == "partial"
-    assert r.headers["x-posteriorcache-inputs-cached"] == "3/4"
+    assert r.headers["x-softmax"] == "partial"
+    assert r.headers["x-softmax-inputs-cached"] == "3/4"
     assert all("document" not in result for result in r.json()["results"])
     assert backend.seen[1]["return_documents"] is False
     r = client.post("/v1/rerank", json=ASK, headers={"Cache-Control": "no-store"})
-    assert r.headers["x-posteriorcache"] == "bypass" and backend.rerank_documents == 7
+    assert r.headers["x-softmax"] == "bypass" and backend.rerank_documents == 7
     stats = client.get("/stats").json()["rerank"]
     assert stats["mode"] == "documents" and stats["hits"] == 3 and stats["entries"] == 4
     metrics = client.get("/metrics").text
-    assert 'posteriorcache_rerank_documents_total{outcome="hits"} 3' in metrics
-    assert "posteriorcache_rerank_upstream_calls_total 3" in metrics
+    assert 'softmax_rerank_documents_total{outcome="hits"} 3' in metrics
+    assert "softmax_rerank_upstream_calls_total 3" in metrics
 
 
 def test_v2_leaves_documents_out_unless_asked():
@@ -252,7 +252,7 @@ def test_tenant_scope_keeps_scores_apart():
     backend = Recorder()
     client = TestClient(create_app(backend, cache_scope="tenant", tenants=TenantLimiter()))
     for tenant in ("a", "b", "a"):
-        client.post("/v1/rerank", json=ASK, headers={"X-PosteriorCache-Tenant": tenant})
+        client.post("/v1/rerank", json=ASK, headers={"X-Softmax-Tenant": tenant})
     assert len(backend.seen) == 2
 
 
@@ -267,14 +267,14 @@ def test_scores_survive_a_gateway_restart(tmp_path):
         client.post("/v1/rerank", json=ASK)
     after = Recorder()
     with TestClient(gateway(after)) as client:
-        assert client.post("/v1/rerank", json=ASK).headers["x-posteriorcache"] == "hit"
+        assert client.post("/v1/rerank", json=ASK).headers["x-softmax"] == "hit"
         assert client.get("/stats").json()["snapshot"]["rerank_restored"] == 3
-        assert "posteriorcache_snapshot_restored_rerank 3" in client.get("/metrics").text
+        assert "softmax_snapshot_restored_rerank 3" in client.get("/metrics").text
     assert after.seen == []
 
     (tmp_path / "cache.jsonl.rerank").write_text("not json\n")
     with TestClient(gateway(after)) as client:
-        assert client.post("/v1/rerank", json=ASK).headers["x-posteriorcache"] == "miss"
+        assert client.post("/v1/rerank", json=ASK).headers["x-softmax"] == "miss"
 
 
 def test_openai_backend_posts_beside_the_chat_endpoint_and_errors_come_through():

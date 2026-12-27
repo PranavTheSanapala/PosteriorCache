@@ -16,8 +16,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from posteriorcache.cache.blockhash import BlockHashCache, chain_hashes  # noqa: E402
-from posteriorcache.workload import Request  # noqa: E402
+from softmax.cache.blockhash import BlockHashCache, chain_hashes
+from softmax.workload import Request
 
 BLOCK = 2  # tokens in a block
 #: (seed, blocks that fit, requests). The small caches are often full of pinned blocks.
