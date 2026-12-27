@@ -114,5 +114,9 @@ search, file search, code interpreter, MCP), `background`, `conversation`,
 `prompt` templates, `item_reference`, and `input_file` with a `file_url` or
 `file_id`, or with `file_data` that is neither a PDF nor UTF-8 text (Word
 files, spreadsheets).
-`/v1/responses/{id}/input_items` is not served, and `/v1/batches` takes chat
-completion lines only.
+`/v1/responses/{id}/input_items` is not served.
+
+In a [batch](results/batch-api.md) (`/v1/batches` with `endpoint:
+/v1/responses`) `store` defaults to false, unlike OpenAI's API: the store holds a
+limited number of answers, and a long batch would push out the conversations of
+live clients. Set `store: true` on a line to continue from its answer later.

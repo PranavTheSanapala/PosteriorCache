@@ -7,6 +7,8 @@ minor versions.
 
 ## Unreleased
 
+- New: the Batch API takes `/v1/responses` lines. Their answers are only kept for
+  `previous_response_id` when the line sets `store: true`.
 - Fixed: Batch API. `GET /v1/batches` ignored `after`, so an SDK paging through
   more than one page never stopped; lines ran as the anonymous tenant when the
   tenant is named by `X-PosteriorCache-Tenant`; a prompt with an unescaped U+2028

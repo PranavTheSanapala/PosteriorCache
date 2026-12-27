@@ -266,3 +266,31 @@ def test_a_running_batch_expires_after_its_window():
     batch = asyncio.run(scenario())
     assert batch["status"] == "expired" and batch["expired_at"]
     assert batch["request_counts"] == {"total": 5, "completed": 3, "failed": 0}
+
+
+def test_responses_lines_leave_the_conversation_store_to_live_clients():
+    url = "/v1/responses"
+
+    def response_line(cid, **body):
+        body = {"model": "m", "input": "hello", "temperature": 0, **body}
+        return json.dumps({"custom_id": cid, "method": "POST", "url": url, "body": body})
+
+    backend = MockBackend(time_scale=0)
+    app = create_app(backend, batch_concurrency=1)
+    client = TestClient(app)
+    live = client.post(url, json={"model": "m", "input": "I am live"}).json()
+    content = jsonl(
+        response_line("a"),
+        response_line("kept", store=True),
+        response_line("next", input="and then?", previous_response_id=live["id"]),
+        response_line("lost", previous_response_id="resp_missing"),
+    )
+    batch, out, errors = asyncio.run(run_batch(app, content, spec={"endpoint": url}))
+    assert batch["request_counts"] == {"total": 4, "completed": 3, "failed": 1}
+    bodies = {r["custom_id"]: r["response"]["body"] for r in out}
+    assert all(b["object"] == "response" and b["status"] == "completed" for b in bodies.values())
+    assert backend.calls == 3  # "kept" was answered from the cache
+    assert client.get(f"{url}/{bodies['a']['id']}").status_code == 404
+    assert client.get(f"{url}/{bodies['kept']['id']}").status_code == 200
+    assert errors[0]["custom_id"] == "lost"
+    assert errors[0]["response"]["body"]["error"]["code"] == "previous_response_not_found"

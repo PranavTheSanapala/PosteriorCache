@@ -419,6 +419,10 @@ def create_app(
                     "type": "invalid_request_error", "param": "stream", "code": "invalid_request",
                 }
                 return 400, {"error": error}, {}
+            if url == "/v1/responses":
+                # A long batch would push live conversations out of the store,
+                # so its answers are only kept there on request.
+                body = {"store": False, **body}
             async with httpx.AsyncClient(
                 transport=httpx.ASGITransport(app=app), base_url="http://gateway"
             ) as client:
