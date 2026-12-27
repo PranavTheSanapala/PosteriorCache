@@ -1,0 +1,303 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>PosteriorCache explained</title>
+<meta name="claude:search" content="Interactive explainer for PosteriorCache, an open-source gateway that makes AI chatbots cheaper by remembering answers worth reusing. Two memories race on the same live traffic, a reader can follow one question through the system, and measured results link to their sources. White page with black type and yellow tiles.">
+<meta name="description" content="PosteriorCache sits between an app and its AI model and learns which answers are worth remembering. See it work, live, in one minute.">
+<meta property="og:title" content="PosteriorCache: a memory for AI apps that learns what to keep">
+<meta property="og:description" content="Watch two caches race on the same traffic, then follow one question through the system.">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath fill='%23101418' d='M0 0h16v16H0z'/%3E%3Cpath fill='%23ffd84a' d='M3 3h4v4H3zM9 9h4v4H9z'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;600;700&display=swap">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#101418);--ink:light-dark(#101418,#f3f5f6);--soft:light-dark(#4d5860,#aab4bb);--line:light-dark(#d5dadd,#38424a);--grey:light-dark(#dfe3e6,#38424a);--slab:light-dark(#101418,#1b2228);--hot:#ffd84a}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:20px}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Manrope,system-ui,sans-serif;overflow-x:clip}
+.band{padding:clamp(36px,5vw,72px) max(5vw,16px)}
+.in{max-width:1180px;margin:auto}
+h1,h2,h3,p,ol,ul,dl,dd,figure{margin:0;padding:0}
+h1{font-size:clamp(32px,4.6vw,52px);line-height:1.05;letter-spacing:-.025em;max-width:24ch;text-wrap:balance}
+h2{font-size:clamp(27px,3.4vw,38px);line-height:1.1;letter-spacing:-.02em;max-width:26ch;text-wrap:balance}
+h3{font-size:17px;line-height:1.3}
+p{max-width:68ch}
+.lead{font-size:17px;margin-top:16px}
+.soft{color:var(--soft)}
+.small{font-size:14px;line-height:1.5}
+a{color:inherit;text-underline-offset:3px}
+a:hover{text-decoration-thickness:2px}
+:focus-visible{outline:3px solid var(--hot);outline-offset:2px;box-shadow:0 0 0 6px #101418}
+button{font:600 16px/1.2 Manrope,system-ui,sans-serif;min-height:44px;padding:10px 16px;border:1.5px solid var(--ink);background:none;color:inherit;border-radius:6px;cursor:pointer}
+button[aria-pressed=true],button.main{background:var(--ink);color:var(--bg)}
+.top{padding-top:24px}
+.nav{display:flex;flex-wrap:wrap;gap:4px 24px;justify-content:space-between;align-items:baseline;margin-bottom:clamp(24px,4vw,48px)}
+.nav b{font-size:18px}
+.nav a{display:inline-block;padding:8px 0;margin-left:20px}
+.nav a:first-child{margin-left:0}
+.race{margin-top:32px}
+.now{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center;min-height:52px;font-size:15px}
+.tile{display:block;border-radius:6px;padding:10px 12px;font-weight:600;font-size:15px;line-height:1.25;background:var(--grey)}
+.tile.popular{background:var(--hot);color:#101418}
+.tile.empty{background:none;box-shadow:inset 0 0 0 1.5px var(--line)}
+.tile.hit{box-shadow:0 0 0 3px var(--ink)}
+.pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:clamp(16px,4vw,56px);margin-top:14px}
+.slots{display:grid;grid-template-columns:repeat(auto-fill,minmax(135px,1fr));gap:8px;margin:12px 0 16px}
+.count{font-size:clamp(34px,5vw,54px);font-weight:700;line-height:1;letter-spacing:-.03em;font-variant-numeric:tabular-nums}
+.ours .count span{background:var(--hot);color:#101418;padding:0 .12em;border-radius:4px}
+.count{margin-bottom:12px}
+.last{min-height:3em;margin-top:8px}
+.verdict{margin-top:20px;font-weight:600}
+.dials{display:flex;flex-wrap:wrap;gap:16px 28px;align-items:end;margin-top:20px;padding-top:20px;border-top:1.5px solid var(--line)}
+.dials label{flex:1 1 210px;font-size:15px;font-weight:600}
+input[type=range]{display:block;width:100%;height:44px;margin:0;accent-color:var(--ink)}
+.dark{background:var(--slab);color:#f3f5f6}
+.dark .soft{color:#b9c2c8}
+.idea{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:clamp(28px,5vw,72px);align-items:center}
+.idea p{margin-top:16px}
+.belief{margin-top:22px}
+.belief div{display:flex;justify-content:space-between;gap:12px;font-weight:600}
+.track{position:relative;display:block!important;height:34px;background:#38424a;border-radius:4px;margin-top:6px}
+.track i{display:block;height:100%;border-radius:4px;background:#8d9aa3;transition:width .4s}
+.track i.popular{background:var(--hot)}
+.track u{position:absolute;left:30%;top:-5px;bottom:-5px;border-left:2px dashed #fff}
+.picks{display:flex;flex-wrap:wrap;gap:8px;margin:24px 0}
+.walk{display:grid;grid-template-columns:minmax(0,3fr) minmax(0,2fr);gap:clamp(24px,4vw,56px)}
+.walk ol{list-style:none}
+.walk li{display:grid;grid-template-columns:190px 1fr;gap:4px 18px;padding:12px 14px;border-top:1.5px solid var(--line)}
+.walk li.off{opacity:.42}
+.walk li.end{background:var(--hot);color:#101418;border-radius:6px;border-color:transparent}
+.out b{display:block;font-size:clamp(24px,3vw,34px);line-height:1.12;letter-spacing:-.02em;margin-bottom:12px}
+.res{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:40px clamp(28px,5vw,72px);margin-top:32px}
+.bar{display:grid;grid-template-columns:minmax(0,1fr) 76px;gap:10px;align-items:center;margin-top:8px}
+.bar span{display:block;font-size:14px;grid-column:1/-1;margin-bottom:-6px}
+.bar i{display:block;height:26px;border-radius:3px;background:var(--grey)}
+.bar b{font-variant-numeric:tabular-nums;font-size:18px}
+.bar.new i{background:var(--hot)}
+.res p{margin-top:10px}
+.cols{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:36px clamp(28px,5vw,72px);margin-top:28px}
+.cols ul{list-style:none}
+.cols li{padding:12px 0;border-top:1.5px solid var(--line)}
+dl{columns:2;column-gap:clamp(28px,5vw,72px);margin-top:24px}
+dl div{break-inside:avoid;padding:12px 0;border-top:1.5px solid var(--line)}
+dt{font-weight:700}
+.yellow{background:var(--hot);color:#101418}
+pre{overflow-x:auto;background:#101418;color:#f3f5f6;padding:16px;border-radius:6px;font-size:14px;margin:18px 0}
+.go{display:flex;flex-wrap:wrap;gap:6px 24px;font-weight:600}
+.go a{padding:10px 0}
+@media(max-width:760px){.idea,.walk,.res,.cols{grid-template-columns:minmax(0,1fr)}.walk li{grid-template-columns:1fr}dl{columns:1}.out{order:-1}}
+@media(max-width:480px){.slots{grid-template-columns:1fr;gap:6px}.tile{padding:8px 10px;font-size:14px}.last{min-height:4.5em}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body>
+<header class="band top"><div class="in">
+  <nav class="nav"><b>PosteriorCache</b><span><a href="#results">Results</a><a href="#words">Glossary</a><a href="https://github.com/PranavTheSanapala/PosteriorCache">Code on GitHub</a></span></nav>
+  <h1>A memory for AI apps that learns what is worth keeping</h1>
+  <p class="lead">Every question sent to an AI model costs money and takes time, even when someone asked the same thing a minute ago. PosteriorCache sits between an app and its model. It reuses answers when it can, and it learns which answers deserve a place in limited memory.</p>
+
+  <section class="race" aria-label="Live comparison of two memories">
+    <div class="now"><span>Incoming question</span><span id="in" class="tile">&nbsp;</span><span id="kind" class="soft"></span></div>
+    <div class="pair">
+      <div><h2 style="font-size:19px">Ordinary memory</h2><p class="small soft">Keeps every new answer, drops the one used longest ago.</p>
+        <div class="slots" id="s0"></div><div class="count"><span id="c0">0</span></div><p class="small">paid model calls</p><p class="small soft last" id="l0"></p></div>
+      <div class="ours"><h2 style="font-size:19px">PosteriorCache</h2><p class="small soft">Keeps an answer only if it is likely to be asked for again.</p>
+        <div class="slots" id="s1"></div><div class="count"><span id="c1">0</span></div><p class="small">paid model calls</p><p class="small soft last" id="l1"></p></div>
+    </div>
+    <p class="verdict" id="verdict"></p>
+    <div class="dials">
+      <button id="play" class="main">Pause</button><button id="step">Next question</button>
+      <label for="oneoff"><span id="oneoffv"></span><input type="range" id="oneoff" min="0" max="80" step="10" value="40"></label>
+      <label for="size"><span id="sizev"></span><input type="range" id="size" min="3" max="8" value="6"></label>
+    </div>
+    <p class="small soft" style="margin-top:14px">Yellow is a popular question. Grey is a one-off that nobody will ask again. This is a simulation in your browser with made-up questions, using the same keep-or-skip rule as the Python code. It has already run 300 questions so the learning has settled.</p>
+  </section>
+</div></header>
+
+<section class="band dark"><div class="in idea">
+  <div><h2>The idea: guess the odds of a repeat, then update the guess</h2>
+    <p>A normal cache treats every answer the same, so a flood of one-off questions pushes out the useful ones.</p>
+    <p>PosteriorCache starts out unsure about each type of traffic. Each time a question comes back, its odds go up. Each time one never returns, its odds go down. Answers below the cutoff are still delivered to the user. They just do not take up memory.</p>
+    <p>In statistics the updated guess is called the <b>posterior</b>, which is where the name comes from.</p></div>
+  <div><h3>What the demo above has learned so far</h3>
+    <div class="belief"><div><span>Popular questions</span><span id="p0"></span></div><div class="track"><i class="popular" id="b0"></i><u></u></div></div>
+    <div class="belief"><div><span>One-off questions</span><span id="p1"></span></div><div class="track"><i id="b1"></i><u></u></div></div>
+    <p class="small soft">Chance that a question of this type comes back within 40 seconds. The dashed line is the 30% cutoff.</p></div>
+</div></section>
+
+<section class="band"><div class="in">
+  <h2>Follow one question through the system</h2>
+  <p class="lead">Memory is the first of several ways the gateway avoids work or shortens the wait. Pick a situation to see where it gets handled. Every step after exact memory and shared answers is optional and switched on in settings.</p>
+  <div class="picks" id="picks" role="group" aria-label="Situation"></div>
+  <div class="walk"><ol id="walk"></ol><div class="out" id="out" aria-live="polite"></div></div>
+</div></section>
+
+<section class="band" id="results" style="padding-top:0"><div class="in">
+  <h2>What it changed, and how that was measured</h2>
+  <p class="lead">No result here comes from a live GPU. The simulator models a 7-billion-parameter AI model on one data-center GPU. The gateway tests run the real gateway code against a stand-in model. The numbers compare one strategy with another and do not promise production savings.</p>
+  <div class="res" id="res"></div>
+</div></section>
+
+<section class="band" style="padding-top:0"><div class="in cols">
+  <div><h2>What was built</h2><ul style="margin-top:20px">
+    <li><b>A gateway.</b> A server that apps talk to in place of the AI provider. It accepts OpenAI and Anthropic request formats, so an app only changes its web address.</li>
+    <li><b>A simulator.</b> A model of how an AI server spends its time, memory and money, used to test an idea before building it. No GPU needed.</li>
+    <li><b>The evidence.</b> Repeatable benchmark scripts, written-up results and more than 500 automated tests that run on every change.</li></ul></div>
+  <div><h2>What did not work</h2><ul style="margin-top:20px">
+    <li><b>Keeping the most-used items lost on chats.</b> It trailed the simple approach by up to 23 points, because finished conversations still look popular. <a href="https://github.com/PranavTheSanapala/PosteriorCache/blob/main/docs/results/session-policy-sweep.md">Details</a></li>
+    <li><b>Charging for slowing others down did not help.</b> Two routing rules built on that idea moved work to the expensive server, so they are off by default. <a href="https://github.com/PranavTheSanapala/PosteriorCache/blob/main/docs/results/cost-routing.md">Details</a></li>
+    <li><b>Better memory barely cut GPU time on real traffic.</b> Writing long answers dominates the work there, so the gain is shorter waits. <a href="https://github.com/PranavTheSanapala/PosteriorCache#replaying-a-real-production-trace">Details</a></li></ul></div>
+</div></section>
+
+<section class="band" id="words" style="padding-top:0"><div class="in">
+  <h2>The jargon, in plain words</h2>
+  <dl>
+    <div><dt>Inference</dt><dd>Running a trained AI model to get an answer. This project is about making inference cheaper and faster.</dd></div>
+    <div><dt>Token</dt><dd>A chunk of text, roughly three quarters of an English word. Models read, write and charge by the token.</dd></div>
+    <div><dt>Cache, hit and miss</dt><dd>A cache is a small, fast memory. A hit means the answer was there. A miss means doing the work.</dd></div>
+    <div><dt>Prefix (KV) cache</dt><dd>The model's notes on text it has already read. If two prompts start the same way, the second can skip rereading that part.</dd></div>
+    <div><dt>Throughput</dt><dd>How much work gets done per second across all users.</dd></div>
+    <div><dt>Latency and TTFT</dt><dd>Latency is how long one user waits. TTFT, time to first token, is the wait until the first word appears.</dd></div>
+    <div><dt>p50 and p99</dt><dd>p50 is the typical wait. p99 is the wait that only the slowest 1 in 100 requests exceed.</dd></div>
+    <div><dt>SLO</dt><dd>A promised speed, such as "chat replies within 4 seconds".</dd></div>
+    <div><dt>Beta posterior</dt><dd>A running estimate of a probability, built from counts of yes and no. It starts uncertain and sharpens with evidence.</dd></div>
+    <div><dt>Gateway</dt><dd>A server in the middle that every request passes through.</dd></div>
+  </dl>
+</div></section>
+
+<footer class="band yellow"><div class="in">
+  <h2>Try the real thing without a GPU</h2>
+  <pre><code>git clone https://github.com/PranavTheSanapala/PosteriorCache
+cd PosteriorCache
+pip install -e ".[gateway]"
+posteriorcache-demo</code></pre>
+  <p>It sends 200 support questions through the gateway and prints how many never reached the model.</p>
+  <div class="go" style="margin-top:12px"><a href="https://github.com/PranavTheSanapala/PosteriorCache">Source code</a><a href="https://github.com/PranavTheSanapala/PosteriorCache/blob/main/docs/report.md">Full results report</a><a href="https://github.com/PranavTheSanapala/PosteriorCache/blob/main/docs/research-notes.md">Research notes</a><a href="https://github.com/PranavTheSanapala/PosteriorCache/blob/main/src/posteriorcache/cache/posterior.py">The core algorithm</a></div>
+</div></footer>
+
+<!-- Every figure below is checked against the file it cites by tests/test_explainer.py. -->
+<script type="application/json" id="data">
+[
+ {"title":"More reuse on real chat traffic","how":"Replay of 3,000 requests from Alibaba's public Qwen chat log, on a simulated GPU","unit":"%","max":100,"rows":[["Ordinary memory",20.3],["PosteriorCache",25.0]],"note":"Share of prompt text that did not need rereading, with the same amount of memory.","src":"README.md","anchor":"#replaying-a-real-production-trace","proof":["| continuous + radix | 20.3 |","| radix + posterior admission | 25.0 |"]},
+ {"title":"Fewer paid model calls","how":"Real gateway, stand-in model, 3,000 requests with 40% one-offs","unit":"","max":2456,"rows":[["No memory",2456],["Ordinary memory",1937],["PosteriorCache",1713]],"note":"Both memories hold only 20 answers.","src":"README.md","anchor":"#gateway-load-test","proof":["| no cache | 2,456 |","| LRU (20 entries) | 1,937 |","| LRU + posterior (20 entries) | 1,713 |"]},
+ {"title":"Chat stays fast when demand is double capacity","how":"Real gateway, stand-in model","unit":"%","max":100,"rows":[["First come, first served",4],["Most urgent first",100]],"note":"Share of chat replies inside their 4-second promise. The cost: 9% of background jobs were turned away to retry later.","src":"docs/results/gateway-scheduling.md","proof":["| 2.0x | fifo | 4% |","| 2.0x | edf+shed | 100% | 0% | 72% | 9% |"]},
+ {"title":"A shorter wait for the first word","how":"Real gateway, four stand-in servers","unit":" ms","max":909,"rows":[["Take turns",909],["Send to the server that knows the prompt",581]],"note":"Typical wait, in simulated milliseconds, when many requests share 16 long instructions.","src":"docs/results/gateway-routing.md","proof":["| round_robin | 1,358,979 | 23% | 80/80/80/80 | 909 |","| cache_aware | 640,515 | 64% | 77/82/78/83 | 581 |"]},
+ {"title":"Cheaper answers from a small model first","how":"Simulated models where the small one costs a tenth as much","unit":"%","max":100,"rows":[["Always the large model",100],["Small first, large if unsure",41.9]],"note":"Relative cost. Quality stayed at 100% here because the test assumes a perfect check on the small model's answers.","src":"docs/results/model-cascade.md","proof":["| large | 100.0% | 100.0% | 1.210 |","| posterior | 41.9% | 100.0% |"]},
+ {"title":"One answer shared by a crowd","how":"Real gateway, stand-in model, bursts of 16 identical questions","unit":"","max":192,"rows":[["Memory alone",192],["Shared live answer",12]],"note":"Model calls. Memory alone cannot help, because every copy arrives before the first answer is finished.","src":"docs/results/gateway-fanout.md","proof":["| response cache | 192 |","| response cache + stream fan-out | 12 |"]}
+]
+</script>
+<script src="explainer-sim.js"></script>
+<script>
+{
+const $ = id => document.getElementById(id);
+const REPO = "https://github.com/PranavTheSanapala/PosteriorCache";
+let caches, slots, next, seen, timer;
+
+const chance = p => (p < 0.01 ? "under 1" : Math.round(p * 100)) + "%";
+const said = {
+  hit: () => "Already in memory. Answered at once, no model call.",
+  stored: () => "Not in memory. Called the model and kept the answer.",
+  skipped: p => `Called the model but did not keep the answer: ${chance(p)} chance of a repeat.`,
+};
+
+function advance() {
+  const q = next();
+  seen += 1;
+  return caches.map((cache, i) => {
+    const p = () => cache.model.probability(q.key, q.category);
+    const what = cache.request(q);
+    // Keep each answer in a fixed place on screen for as long as it is stored.
+    slots[i] = slots[i].map(k => (cache.entries.has(k) ? k : null));
+    if (what === "stored") slots[i][slots[i].indexOf(null)] = q.key;
+    return { q, what, text: said[what](p()) };
+  });
+}
+
+function draw(last) {
+  const { q } = last[0];
+  $("in").textContent = q.key;
+  $("in").className = "tile " + q.category;
+  $("kind").textContent = q.category === "popular" ? "popular question" : "one-off question";
+  caches.forEach((cache, i) => {
+    $("s" + i).innerHTML = slots[i].map(k => k
+      ? `<span class="tile ${cache.entries.get(k)} ${k === q.key && last[i].what === "hit" ? "hit" : ""}">${k}</span>`
+      : `<span class="tile empty">Empty</span>`).join("");
+    $("c" + i).textContent = cache.calls;
+    $("l" + i).textContent = last[i].text;
+  });
+  const [a, b] = caches.map(c => c.calls);
+  const cut = Math.round((1 - b / a) * 100);
+  $("verdict").textContent = `After ${seen} questions: ` + (cut > 0
+    ? `PosteriorCache made ${cut}% fewer model calls with the same memory.`
+    : "it is a tie. With so few one-offs there is nothing to filter out.");
+  ["popular", "oneoff"].forEach((c, i) => {
+    const known = caches[1].model.categories.has(c), p = caches[1].model.categoryMean(c);
+    $("p" + i).textContent = known ? chance(p) : "none seen yet";
+    $("b" + i).style.width = known ? p * 100 + "%" : "0";
+  });
+}
+
+function reset() {
+  const size = +$("size").value, oneOff = +$("oneoff").value;
+  $("sizev").textContent = `Memory holds ${size} answers`;
+  $("oneoffv").textContent = `${oneOff}% of traffic is one-off`;
+  caches = [new Cache(size, false), new Cache(size, true)];
+  slots = caches.map(() => Array(size).fill(null));
+  next = traffic(oneOff / 100, 3);
+  seen = 0;
+  let last;
+  for (let i = 0; i < 300; i++) last = advance();
+  draw(last);
+}
+
+function play(on) {
+  clearInterval(timer);
+  timer = on ? setInterval(() => document.hidden || draw(advance()), 1300) : 0;
+  $("play").textContent = on ? "Pause" : "Play";
+}
+$("play").onclick = () => play(!timer);
+$("step").onclick = () => { play(false); draw(advance()); };
+$("size").oninput = $("oneoff").oninput = reset;
+reset();
+play(!matchMedia("(prefers-reduced-motion:reduce)").matches);
+
+const steps = [
+  ["Exact memory", "Has this same question been answered already?"],
+  ["Similar question", "Is it a rewording of one already answered, and has that proved safe?"],
+  ["Shared answer", "Is the same question being answered right now?"],
+  ["Urgency line", "If the model is busy, who has the tightest deadline?"],
+  ["Small model first", "Can a cheaper model answer this confidently?"],
+  ["Pick a server", "Which GPU server has already read this prompt's opening?"],
+  ["Large model", "Do the full work, then decide whether to remember the answer."],
+];
+// [button, where it ends, steps that matter, headline, explanation]
+const cases = [
+  ["Asked before", 0, "Answered from memory", "No model call at all. The saved answer goes straight back, and the user is not billed for new model work."],
+  ["Asked in other words", 1, "Matched to a similar question", "\u201cHow do I reset my password\u201d and \u201creset my pasword\u201d deserve the same answer. \u201c5 km to miles\u201d and \u201c15 km to miles\u201d look just as close and do not. The gateway checks its matches against real answers and learns how strict to be for each type of question."],
+  ["Many people at once", 2, "One model call, many readers", "The first request goes to the model. Everyone else asking the same thing watches that same answer arrive."],
+  ["New and easy", 4, "Handled by the small model", "The small model's own confidence decides whether its answer is good enough. The gateway learns which topics it handles well and stops wasting tries on the others."],
+  ["New and hard", 6, "Sent to the large model", "Every shortcut was checked first. The request goes to the server that has already read the same instructions, which shortens the wait."],
+  ["Model is overloaded", 3, "Turned away quickly, with a time to retry", "Urgent chats go ahead of background jobs. A request that can no longer meet its deadline gets a fast \u201ctry again shortly\u201d so it does not waste model time."],
+];
+function show(n) {
+  $("picks").innerHTML = cases.map((c, i) => `<button data-n="${i}" aria-pressed="${i === n}">${c[0]}</button>`).join("");
+  const [, end, head, text] = cases[n];
+  $("walk").innerHTML = steps.map(([name, ask], i) =>
+    `<li class="${i === end ? "end" : i > end ? "off" : ""}"><b>${name}</b><span>${ask}</span></li>`).join("");
+  $("out").innerHTML = `<b>${head}</b><p>${text}</p>`;
+}
+$("picks").onclick = e => {
+  const n = e.target.dataset.n;
+  if (n !== undefined) { show(+n); $("picks").children[n].focus(); }
+};
+show(1);
+
+$("res").innerHTML = JSON.parse($("data").textContent).map(r => `<article><h3>${r.title}</h3>
+  <p class="small soft" style="margin-top:2px">${r.how}</p>
+  ${r.rows.map(([name, v], i) => `<div class="bar ${i === r.rows.length - 1 ? "new" : ""}"><span>${name}</span><i style="width:${v / r.max * 100}%"></i><b>${v.toLocaleString("en-US")}${r.unit}</b></div>`).join("")}
+  <p class="small">${r.note} <a href="${r.anchor ? REPO + r.anchor : REPO + "/blob/main/" + r.src}">Source</a></p></article>`).join("");
+}
+</script>
+</body>
+</html>
