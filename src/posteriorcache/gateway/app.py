@@ -127,7 +127,7 @@ from .streaming import (
     response_to_chunks,
     sse,
 )
-from .tenants import RateLimited, TenantLimiter, UnknownKey
+from .tenants import TENANT_HEADER, RateLimited, TenantLimiter, UnknownKey
 from .usage import (
     BILLED_HEADER,
     SAVED_HEADER,
@@ -413,6 +413,12 @@ def create_app(
     if batch_api:
 
         async def send_line(url: str, body: dict, headers: dict[str, str]):
+            if body.get("stream"):  # its events would not fit in a result line
+                error = {
+                    "message": "stream is not supported in a batch",
+                    "type": "invalid_request_error", "param": "stream", "code": "invalid_request",
+                }
+                return 400, {"error": error}, {}
             async with httpx.AsyncClient(
                 transport=httpx.ASGITransport(app=app), base_url="http://gateway"
             ) as client:
@@ -2009,7 +2015,7 @@ def register_usage_route(
 def register_batch_routes(app: FastAPI, store: BatchStore, tenants: TenantLimiter | None) -> None:
     """OpenAI Files + Batch API routes. With tenants, every file and batch
     belongs to the API key that created it and is invisible to others."""
-    forwarded = ("authorization", CATEGORY_HEADER)
+    forwarded = ("authorization", TENANT_HEADER, CATEGORY_HEADER)
 
     def owner(request: Request) -> str | None:
         return tenants.identify(request.headers) if tenants is not None else None
@@ -2047,8 +2053,10 @@ def register_batch_routes(app: FastAPI, store: BatchStore, tenants: TenantLimite
         return store.create_batch(spec, owner(request), headers)
 
     @app.get("/v1/batches")
-    async def list_batches(request: Request, limit: int = 20) -> dict[str, Any]:
-        return store.list_batches(owner(request), limit)
+    async def list_batches(
+        request: Request, limit: int = 20, after: str | None = None
+    ) -> dict[str, Any]:
+        return store.list_batches(owner(request), limit, after)
 
     @app.get("/v1/batches/{batch_id}")
     async def retrieve_batch(request: Request, batch_id: str) -> dict[str, Any]:

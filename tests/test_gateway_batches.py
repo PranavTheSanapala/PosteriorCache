@@ -200,3 +200,69 @@ def test_batches_of_embeddings_and_scores_share_the_per_item_caches(url, item, a
     assert errors[0]["custom_id"] == "c" and errors[0]["response"]["status_code"] == 400
     service = app.state.embeddings if url == "/v1/embeddings" else app.state.rerank
     assert service.stats()["hits"] == 2 and service.stats()["upstream_inputs"] == 3
+
+
+def test_a_line_that_asks_for_a_stream_is_refused_on_its_own():
+    streamed = json.loads(line("s", "hello"))
+    streamed["body"]["stream"] = True
+    backend = MockBackend(time_scale=0)
+    batch, out, errors = asyncio.run(
+        run_batch(create_app(backend), jsonl(json.dumps(streamed), line("a", "hello")))
+    )
+    assert [r["custom_id"] for r in out] == ["a"] and backend.calls == 1
+    assert errors[0]["response"]["status_code"] == 400
+    assert errors[0]["response"]["body"]["error"]["param"] == "stream"
+
+
+@pytest.mark.parametrize("newline", ["\n", "\r\n"], ids=["lf", "crlf"])
+def test_unescaped_line_separators_do_not_split_a_line(newline):
+    # JavaScript's JSON.stringify leaves U+2028 and U+0085 as they are.
+    prompt = "one\u2028two\u0085three"
+    raw = json.dumps(json.loads(line("a", prompt)), ensure_ascii=False)
+    requests, errors = parse_batch_file(newline.join([raw, line("b", "x"), ""]).encode(), URL)
+    assert errors == [] and len(requests) == 2
+    assert requests[0]["body"]["messages"][0]["content"] == prompt
+
+
+def test_lines_are_billed_to_the_tenant_named_in_the_header():
+    tenants = TenantLimiter()
+    app = create_app(MockBackend(time_scale=0), tenants=tenants)
+    asyncio.run(run_batch(app, jsonl(line("a", "hi")), headers={"X-PosteriorCache-Tenant": "alice"}))
+    assert set(tenants.usage) == {"alice"}
+
+
+def test_openai_sdk_pages_through_batches_to_the_end():
+    openai = pytest.importorskip("openai")
+    app = create_app(MockBackend(time_scale=0))
+    with TestClient(app) as http:
+        sdk = openai.OpenAI(api_key="x", base_url="http://testserver/v1", http_client=http)
+        f = sdk.files.create(file=("in.jsonl", jsonl(line("a", "hi"))), purpose="batch")
+        made = [
+            sdk.batches.create(input_file_id=f.id, endpoint=URL, completion_window="24h").id
+            for _ in range(5)
+        ]
+        seen = []
+        for batch in sdk.batches.list(limit=2):
+            seen.append(batch.id)
+            assert len(seen) <= 5, "the same page came back"
+        assert seen == made[::-1]
+        assert http.get("/v1/batches", params={"after": "batch_x"}).status_code == 404
+
+
+def test_a_running_batch_expires_after_its_window():
+    now = [1000.0]
+
+    async def send(url, body, headers):
+        now[0] += 10 * 3600  # each line takes ten hours
+        return 200, {"ok": True}, {}
+
+    async def scenario():
+        store = BatchStore(send, concurrency=1, clock=lambda: now[0])
+        f = store.add_file(jsonl(*(line(str(i), "x") for i in range(5))), "batch", "in", None)
+        b = store.create_batch({"input_file_id": f["id"], "endpoint": URL}, None, {})
+        await store.tasks[b["id"]]
+        return store.public(store.get_batch(b["id"], None))
+
+    batch = asyncio.run(scenario())
+    assert batch["status"] == "expired" and batch["expired_at"]
+    assert batch["request_counts"] == {"total": 5, "completed": 3, "failed": 0}

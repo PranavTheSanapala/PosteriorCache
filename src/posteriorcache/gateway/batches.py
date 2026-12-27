@@ -83,7 +83,8 @@ def parse_batch_file(content: bytes, endpoint: str) -> tuple[list[dict], list[di
     """Validate a batch input file. Returns (requests, errors); any error
     fails the whole batch, as OpenAI does."""
     requests, errors, seen = [], [], set()
-    lines = content.decode("utf-8", errors="replace").splitlines()
+    # Not splitlines(): JSON may hold U+2028 and other line separators unescaped.
+    lines = content.decode("utf-8", errors="replace").split("\n")
     for n, raw in enumerate(lines, start=1):
         if not raw.strip():
             continue
@@ -307,8 +308,13 @@ class BatchStore:
     def public(batch: dict[str, Any]) -> dict[str, Any]:
         return {k: v for k, v in batch.items() if not k.startswith("_")}
 
-    def list_batches(self, owner: str | None, limit: int = 20) -> dict[str, Any]:
+    def list_batches(
+        self, owner: str | None, limit: int = 20, after: str | None = None
+    ) -> dict[str, Any]:
+        """Newest first; ``after`` is the last id of the page before."""
         mine = [b for b in self.batches.values() if b["_owner"] == owner][::-1]
+        if after is not None:
+            mine = mine[mine.index(self.get_batch(after, owner)) + 1 :]
         data = [self.public(b) for b in mine[:limit]]
         return {
             "object": "list",
@@ -398,6 +404,9 @@ class BatchStore:
             async with sem:
                 if batch["status"] == "cancelling":
                     return
+                if self.clock() >= batch["expires_at"]:
+                    batch["_expired"] = True
+                    return
                 try:
                     status, body, reply_headers = await self._call(item, headers)
                 except Exception as exc:  # one bad line must not kill the batch
@@ -427,6 +436,7 @@ class BatchStore:
         self._finish(batch, results)
 
     def _finish(self, batch: dict, results: list[dict | None]) -> None:
+        """Write the result files and close the batch."""
         cancelled = batch["status"] == "cancelling"
         expired = batch.pop("_expired", False)
         if not cancelled and not expired:

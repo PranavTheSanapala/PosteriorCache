@@ -7,6 +7,12 @@ minor versions.
 
 ## Unreleased
 
+- Fixed: Batch API. `GET /v1/batches` ignored `after`, so an SDK paging through
+  more than one page never stopped; lines ran as the anonymous tenant when the
+  tenant is named by `X-PosteriorCache-Tenant`; a prompt with an unescaped U+2028
+  failed the whole file; a line with `stream: true` counted as completed with no
+  usable answer (now a 400 for that line); a batch still running after 24 hours
+  never expired.
 - New: `/v1/score` (also `/score`), vLLM's API for scoring pairs of texts, from the
   same cache as `/v1/rerank`. See
   [docs/results/rerank-cache.md](docs/results/rerank-cache.md#scores-without-a-ranking-v1score).
