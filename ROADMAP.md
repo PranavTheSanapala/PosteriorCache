@@ -24,7 +24,8 @@ Take the first open item. Split it if it is larger than one session.
 - [x] Run in front of real vLLM: disabled reasoning gave empty answers, and token counts were off by up to 4x. Both fixed
 - [x] Real-model tests in CI (`tests/real_server`, vLLM and Qwen3-0.6B on a CPU)
 - [x] First published numbers from a real model ([results](docs/results/real-model.md))
-- [ ] Semantic cache on real answers: rewordings of support questions against a real model, reporting wrong answers served as well as calls saved. Mock answers cannot be wrong, so today's error figures are simulated
+- [x] Semantic cache on real answers: 3,080 questions customers really asked, answered by Qwen3-1.7B ([results](docs/results/semantic-real.md)). At 0.85 it saves 4.5% of calls and 4.5% of what it serves is wrong; the learned threshold serves nothing
+- [ ] Semantic cache by meaning: embed questions with a real embedding model (`/v1/embeddings` of a server the user names) and repeat that measurement. If it does not clearly beat the text comparison, take the learned threshold out
 - [ ] Cache-aware routing over two real vLLM replicas, reading `cached_tokens` from the servers instead of our own estimate
 - [ ] Model cascade with two real models (Qwen3 0.6B and 1.7B), on questions with checkable answers
 - [ ] The same real-model suite against a second server (SGLang or llama.cpp)
