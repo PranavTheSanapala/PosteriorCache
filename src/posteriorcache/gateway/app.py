@@ -49,7 +49,7 @@ import asyncio
 import json
 import math
 import time
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Mapping, Sequence
 from contextlib import asynccontextmanager
 from functools import partial
 from typing import Annotated, Any
@@ -63,6 +63,7 @@ from fastapi.responses import (
     Response,
     StreamingResponse,
 )
+from starlette.datastructures import Headers
 
 from .. import __version__
 from .anthropic import (
@@ -78,7 +79,8 @@ from .anthropic import (
 )
 from .audio import cache_lifetime
 from .backends import Backend, ChatResponse, answer_count, list_models, prompt_tokens
-from .batches import BatchError, BatchStore
+from .batch_common import BatchError
+from .batches import BatchStore
 from .cache_control import CacheDirectives, parse_cache_control
 from .cascade import CascadeBackend, current_category
 from .completions import (
@@ -103,6 +105,8 @@ from .errors import (
 from .ledger import SpendCapExceeded, SpendLedger
 from .ledger_journal import LedgerJournal
 from .lint import lint_request
+from .message_batches import MAX_BYTES as MAX_BATCH_BYTES
+from .message_batches import MESSAGES_ENDPOINT, message_batch, message_batch_page, unsupported
 from .pdf_text import PdfReader, UnreadablePdf, read_pdfs
 from .reasoning import DIALECTS
 from .rerank import RerankService
@@ -235,6 +239,15 @@ class GatewayMetrics:
     @property
     def saved_dollars(self) -> float:
         return self.saved_tokens * self.dollars_per_mtok / 1e6
+
+
+def error_reply(request: Request, status: int, error: dict[str, Any]) -> JSONResponse:
+    """An error in the shape the called API uses. The other translated APIs
+    re-shape the chat route's errors themselves."""
+    body: dict[str, Any] = {"error": error}
+    if request.url.path.startswith(f"{MESSAGES_ENDPOINT}/batches"):
+        body = chat_error_to_message(status, body)
+    return JSONResponse(body, status_code=status)
 
 
 async def json_object(request: Request) -> dict[str, Any]:
@@ -413,6 +426,8 @@ def create_app(
     if batch_api:
 
         async def send_line(url: str, body: dict, headers: dict[str, str]):
+            if url == MESSAGES_ENDPOINT and (reason := unsupported(body)):
+                return 400, error_body(400, reason), {}
             if body.get("stream"):  # its events would not fit in a result line
                 error = {
                     "message": "stream is not supported in a batch",
@@ -833,7 +848,7 @@ def create_app(
     @app.exception_handler(BadRequest)
     async def bad_request(request: Request, exc: BadRequest) -> JSONResponse:
         error = {"message": str(exc), "type": "invalid_request_error", "code": exc.code}
-        return JSONResponse({"error": error}, status_code=400)
+        return error_reply(request, 400, error)
 
     @app.exception_handler(SpendCapExceeded)
     async def over_cap(request: Request, exc: SpendCapExceeded) -> JSONResponse:
@@ -856,7 +871,7 @@ def create_app(
     @app.exception_handler(UnknownKey)
     async def unauthorized(request: Request, exc: UnknownKey) -> JSONResponse:
         error = {"message": str(exc), "type": "invalid_request_error", "code": "invalid_api_key"}
-        return JSONResponse({"error": error}, status_code=401)
+        return error_reply(request, 401, error)
 
     def upstream_failed(exc: Exception) -> JSONResponse:
         """Every replica we tried failed: answer like an OpenAI server would
@@ -1492,6 +1507,7 @@ def create_app(
 
     if batches is not None:
         register_batch_routes(app, batches, tenants)
+        register_message_batch_routes(app, batches, tenants)
 
     @app.get("/healthz")
     async def healthz() -> dict[str, str]:
@@ -2016,10 +2032,15 @@ def register_usage_route(
         return JSONResponse(out)
 
 
+def batch_line_headers(headers: Mapping[str, str]) -> dict[str, str]:
+    """What every line of a batch keeps of the request that created it."""
+    kept = ("authorization", TENANT_HEADER, CATEGORY_HEADER)
+    return {h: headers[h] for h in kept if h in headers} | {PRIORITY_HEADER: "batch"}
+
+
 def register_batch_routes(app: FastAPI, store: BatchStore, tenants: TenantLimiter | None) -> None:
     """OpenAI Files + Batch API routes. With tenants, every file and batch
     belongs to the API key that created it and is invisible to others."""
-    forwarded = ("authorization", TENANT_HEADER, CATEGORY_HEADER)
 
     def owner(request: Request) -> str | None:
         return tenants.identify(request.headers) if tenants is not None else None
@@ -2027,7 +2048,7 @@ def register_batch_routes(app: FastAPI, store: BatchStore, tenants: TenantLimite
     @app.exception_handler(BatchError)
     async def batch_error(request: Request, exc: BatchError) -> JSONResponse:
         error = {"message": str(exc), "type": "invalid_request_error", "code": exc.code}
-        return JSONResponse({"error": error}, status_code=exc.status)
+        return error_reply(request, exc.status, error)
 
     @app.post("/v1/files")
     async def upload_file(
@@ -2052,9 +2073,7 @@ def register_batch_routes(app: FastAPI, store: BatchStore, tenants: TenantLimite
     @app.post("/v1/batches")
     async def create_batch(request: Request) -> dict[str, Any]:
         spec = await json_object(request)
-        headers = {h: request.headers[h] for h in forwarded if h in request.headers}
-        headers[PRIORITY_HEADER] = "batch"
-        return store.create_batch(spec, owner(request), headers)
+        return store.create_batch(spec, owner(request), batch_line_headers(request.headers))
 
     @app.get("/v1/batches")
     async def list_batches(
@@ -2069,3 +2088,55 @@ def register_batch_routes(app: FastAPI, store: BatchStore, tenants: TenantLimite
     @app.post("/v1/batches/{batch_id}/cancel")
     async def cancel_batch(request: Request, batch_id: str) -> dict[str, Any]:
         return store.cancel(batch_id, owner(request))
+
+
+def register_message_batch_routes(
+    app: FastAPI, store: BatchStore, tenants: TenantLimiter | None
+) -> None:
+    """Anthropic Message Batches routes, on the same store as the Batch API."""
+
+    def with_bearer(request: Request) -> Mapping[str, str]:
+        """The headers with ``x-api-key`` as the bearer token tenants use."""
+        key = request.headers.get("x-api-key")
+        if key and "authorization" not in request.headers:
+            return Headers({**request.headers, "authorization": f"Bearer {key}"})
+        return request.headers
+
+    def owner(request: Request) -> str | None:
+        return tenants.identify(with_bearer(request)) if tenants is not None else None
+
+    @app.post(f"{MESSAGES_ENDPOINT}/batches")
+    async def create_message_batch(request: Request) -> dict[str, Any]:
+        caller = owner(request)
+        if len(await request.body()) > MAX_BATCH_BYTES:
+            raise BatchError(413, "a batch may be at most 256 MB")
+        spec = await json_object(request)
+        batch = store.create_message_batch(spec, caller, batch_line_headers(with_bearer(request)))
+        return message_batch(batch, str(request.base_url))
+
+    @app.get(f"{MESSAGES_ENDPOINT}/batches")
+    async def list_message_batches(
+        request: Request, limit: int = 20,
+        before_id: str | None = None, after_id: str | None = None,
+    ) -> dict[str, Any]:
+        mine = store.batches_of(owner(request), messages=True)
+        return message_batch_page(mine, str(request.base_url), limit, before_id, after_id)
+
+    @app.get(f"{MESSAGES_ENDPOINT}/batches/{{batch_id}}")
+    async def retrieve_message_batch(request: Request, batch_id: str) -> dict[str, Any]:
+        batch = store.get_batch(batch_id, owner(request), messages=True)
+        return message_batch(batch, str(request.base_url))
+
+    @app.get(f"{MESSAGES_ENDPOINT}/batches/{{batch_id}}/results")
+    async def message_batch_results(request: Request, batch_id: str) -> Response:
+        return Response(store.message_results(batch_id, owner(request)), media_type="application/x-jsonl")
+
+    @app.post(f"{MESSAGES_ENDPOINT}/batches/{{batch_id}}/cancel")
+    async def cancel_message_batch(request: Request, batch_id: str) -> dict[str, Any]:
+        batch = store.cancel(batch_id, owner(request), messages=True)
+        return message_batch(batch, str(request.base_url))
+
+    @app.delete(f"{MESSAGES_ENDPOINT}/batches/{{batch_id}}")
+    async def delete_message_batch(request: Request, batch_id: str) -> dict[str, Any]:
+        store.delete_message_batch(batch_id, owner(request))
+        return {"id": batch_id, "message_batch_id": batch_id, "type": "message_batch_deleted"}
