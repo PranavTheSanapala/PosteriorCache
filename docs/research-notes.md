@@ -298,3 +298,7 @@ Ideas brief from Kalyan, Dec 14, 2026; sources above checked the same day.
 - For jina-reranker-v3 vLLM ([io_processor](https://github.com/vllm-project/vllm/blob/main/vllm/entrypoints/pooling/scoring/io_processor.py)) puts one query's documents in one prompt, but gives each pair of a list its own. Sending pairs that share a query as one query would change their scores.
 - SGLang's `/v1/score` ([decision models](https://lmsysorg.mintlify.app/docs/supported-models/decision_models.md)) and vLLM's [`/generative_scoring`](https://docs.vllm.ai/en/latest/serving/online_serving/generative_scoring/) score `label_token_ids` with a chat model instead.
 - vLLM's [batch runner](https://github.com/vllm-project/vllm/blob/main/examples/features/openai_batch/README.md) takes embeddings, score and rerank lines, not just chat.
+
+## Batches on the Messages API (2026-12-26)
+- Anthropic ([batch processing](https://platform.claude.com/docs/en/build-with-claude/batch-processing)) takes up to 100,000 requests or 256 MB in one call, checks each request's `params` only while it runs, and reports canceled and expired requests as results. `stream` and `max_tokens: 0` are refused, and counts stay at `processing` until the whole batch ends.
+- Our use: the same rules on the Batch API's store, so one queue, cache and journal serve both. Results stay until the batch is deleted, where Anthropic drops them after 29 days.

@@ -134,5 +134,6 @@ See [docs/research-notes.md](docs/research-notes.md) for the ideas behind these.
 - [x] Video: clips count by length and frame size in quotes and routing, and turns that only name earlier media go to the replica that has them ([docs](docs/video.md))
 - [x] `/v1/rerank` with a score cache per query and document: with popular queries over a changing knowledge base, 6x less modelled compute than no cache and 2.2x less than caching whole requests ([results](docs/results/rerank-cache.md))
 - [x] `/v1/score` on the same cache, so a pair scored for one API is free for the other, and Batch API lines for embeddings, reranking and scoring ([docs](docs/results/rerank-cache.md#scores-without-a-ranking-v1score))
+- [x] Batch jobs for every chat API: `/v1/responses` lines in the Batch API, and Anthropic Message Batches (`/v1/messages/batches`) on the same store, priority class and restart journal ([docs](docs/anthropic-api.md#message-batches))
 - [ ] Run the kit on a real GPU and publish the report (needs GPU access)
 - [ ] v1.0.0: tag and GitHub release once the release candidate has settled

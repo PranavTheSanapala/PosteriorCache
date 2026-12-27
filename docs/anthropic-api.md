@@ -224,6 +224,35 @@ Tenant API keys apply as on `/v1/messages`. `/stats` reports
 `gateway.count_tokens_previews` and `/metrics` exports
 `posteriorcache_count_tokens_total{preview=...}`.
 
+## Message batches
+
+`client.messages.batches` works unchanged: `create`, `retrieve`, `list`,
+`results`, `cancel` and `delete` under `/v1/messages/batches`.
+
+```python
+batch = client.messages.batches.create(requests=[
+    {"custom_id": "doc-1", "params": {"model": "m", "max_tokens": 256,
+     "messages": [{"role": "user", "content": "Summarise ..."}]}},
+])
+# later, once retrieve(batch.id).processing_status == "ended"
+for line in client.messages.batches.results(batch.id):
+    print(line.custom_id, line.result.type)
+```
+
+It runs on the same store as the OpenAI [Batch API](results/batch-api.md):
+
+- Requests run in the batch priority class, so with `--batch-reserve` live chat
+  keeps its deadlines. They use the response cache, so a repeated request is free.
+- `--batch-state-dir` keeps batches over a restart; only unfinished requests are
+  sent again. `--batch-concurrency` sets how many run at once, 0 turns the API off.
+- Every request has a result, in the order it was sent: `succeeded`, `errored`,
+  `canceled` or `expired` (not sent within 24 hours).
+- Problems with `custom_id` (1 to 64 letters, digits, hyphens or underscores, no
+  repeats) fail the call. Problems with `params` are in that request's result;
+  `stream: true` and `max_tokens: 0` are not allowed in a batch.
+- At most 100,000 requests or 256 MB. With API keys a batch is private to its
+  tenant, and `/v1/batches` does not show it.
+
 ## Limits
 
 * `top_k` has no chat-completions equivalent and is dropped.
@@ -242,5 +271,5 @@ Tenant API keys apply as on `/v1/messages`. `/stats` reports
   will bill differently. A PDF counts 3,818 tokens per page, for its text and a
   picture of it; the real figure depends on how full the pages are. With
   `--read-pdfs` its text is counted instead.
-* The Message Batches API is not translated (use the OpenAI-style
-  `/v1/batches`).
+* Results of [message batches](#message-batches) are kept until the batch is
+  deleted, not for 29 days, and without `--batch-state-dir` only in memory.

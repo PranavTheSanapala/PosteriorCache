@@ -222,7 +222,8 @@ or the large one gets faster
 
 **Anthropic clients too**: `POST /v1/messages` serves the Anthropic Messages API
 (tools, images, streaming events) by translating to chat completions, so both
-SDKs share one cache, one scheduler and one set of tenant keys
+SDKs share one cache, one scheduler and one set of tenant keys. Message Batches
+run in the idle capacity that live chat leaves
 ([docs/anthropic-api.md](docs/anthropic-api.md)).
 
 **OpenAI Responses API**: `POST /v1/responses` works on any chat-completions

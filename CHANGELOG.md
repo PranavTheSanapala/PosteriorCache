@@ -7,6 +7,9 @@ minor versions.
 
 ## Unreleased
 
+- New: Anthropic Message Batches (`/v1/messages/batches`), on the same store,
+  priority class and restart journal as the Batch API. See
+  [docs/anthropic-api.md](docs/anthropic-api.md#message-batches).
 - New: the Batch API takes `/v1/responses` lines. Their answers are only kept for
   `previous_response_id` when the line sets `store: true`.
 - Fixed: Batch API. `GET /v1/batches` ignored `after`, so an SDK paging through
