@@ -7,6 +7,11 @@ minor versions.
 
 ## Unreleased
 
+- Fixed: with `--reasoning-control vllm`, `thinking: disabled` did not stop older vLLM
+  releases from reasoning, and a short `max_tokens` came back as an empty message.
+  Found by running the gateway in front of vLLM 0.19.1.
+- New: `count_tokens` and quotes give the model server's own count when it has
+  vLLM's `/tokenize` endpoint, and say whether a number is exact or an estimate.
 - Changed: the project is now called Softmaxx; it was PosteriorCache. Nothing
   answers to the old name: the Python package is `softmaxx`, the commands are
   `softmaxx-*`, request and reply headers are `X-Softmaxx-*`, metrics are

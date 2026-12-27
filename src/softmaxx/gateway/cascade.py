@@ -648,6 +648,17 @@ class CascadeBackend:
                 log_failure("cascade: could not list models", exc)
         return list(dict.fromkeys(ids))
 
+    async def count_tokens(self, body: ChatRequest) -> int | None:
+        """Counted by the model the request names, or the large one for a cascaded
+        request, which is the one that sets its price."""
+        backend = self._pick_direct(body)
+        fn = getattr(backend, "count_tokens", None)
+        if fn is None:
+            return None
+        if self.alias is None or body.get("model") == self.alias:
+            body = self._with_model(body, self.large_model)
+        return await fn(body)
+
     async def _embed(self, body: dict) -> dict:
         return await self._pooled("embed", body)
 

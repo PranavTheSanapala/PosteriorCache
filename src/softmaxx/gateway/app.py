@@ -79,7 +79,7 @@ from .anthropic import (
     thinking_display,
 )
 from .audio import cache_lifetime
-from .backends import Backend, ChatResponse, answer_count, list_models, prompt_tokens
+from .backends import Backend, ChatResponse, answer_count, count_prompt, list_models, prompt_tokens
 from .batch_common import BatchError
 from .batches import MAX_FILE_PAGE, RETENTION_S, BatchStore, StoredFile
 from .cache_control import CacheDirectives, parse_cache_control
@@ -1262,7 +1262,9 @@ def create_app(
     @app.post("/v1/messages/count_tokens")
     async def count_message_tokens(request: Request) -> JSONResponse:
         """Anthropic ``messages.count_tokens``: ``{"input_tokens": n}`` for a
-        Messages request, tools included, without calling the backend.
+        Messages request, tools included, without running the model.
+        ``X-Softmaxx-Token-Count: exact|estimate`` says whether the model server
+        counted them.
 
         ``X-Softmaxx-Preview: hit|miss|bypass`` says whether the same
         request sent to ``/v1/messages`` now would be served from the exact
@@ -1298,7 +1300,9 @@ def create_app(
         headers = {"X-Softmaxx-Preview": preview}
         if age is not None:
             headers["Age"] = str(int(age))
-        return JSONResponse({"input_tokens": prompt_tokens(chat_body)}, headers=headers)
+        n_prompt, exact = await count_prompt(backend, chat_body)
+        headers["X-Softmaxx-Token-Count"] = "exact" if exact else "estimate"
+        return JSONResponse({"input_tokens": n_prompt}, headers=headers)
 
     def bad_quote(message: str) -> JSONResponse:
         error = {"message": message, "type": "invalid_request_error", "code": "invalid_request"}
@@ -1335,7 +1339,7 @@ def create_app(
             else:
                 preview = "miss"
         metrics.quote_preview[preview] += 1
-        n_prompt = prompt_tokens(body)
+        n_prompt, exact = await count_prompt(backend, body)
         bound = body.get("max_completion_tokens", body.get("max_tokens"))
         bound = int(bound) if isinstance(bound, (int, float)) else None
         answers = answer_count(body)  # the bound is per answer
@@ -1344,6 +1348,7 @@ def create_app(
             "model": body.get("model"),
             "cache": preview,
             "prompt_tokens": n_prompt,
+            "prompt_tokens_exact": exact,
             "max_completion_tokens": bound,
             "n": answers,
             "cost": None,

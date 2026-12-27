@@ -565,6 +565,14 @@ class ReplicaRouter:
             r.requests += 1
             return resp
 
+    async def count_tokens(self, body: ChatRequest) -> int | None:
+        """Asked of the least-loaded healthy replica that can count. Not a call to
+        the model, so it touches neither load nor health."""
+        able = [i for i, b in enumerate(self.backends) if self.healthy(i) and hasattr(b, "count_tokens")]
+        if not able:
+            return None
+        return await self.backends[self._least_loaded(able)].count_tokens(body)
+
     async def models(self) -> list[str]:
         """Union of the healthy replicas' model ids (unreachable ones skipped)."""
         ids: list[str] = []
