@@ -730,7 +730,7 @@ def create_app(
                 response_to_chunks(found[0]), "hit", body, request=request, age=found[1]
             )
         if semantic is not None and cc.semantic_lookup and not is_completion(body):
-            near = semantic.get(body, namespace, category)
+            near = await semantic.lookup(body, namespace, category)
             if near is not None:
                 return stream_reply(response_to_chunks(near[0]), "semantic", body, request=request)
 
@@ -985,7 +985,7 @@ def create_app(
         if found is not None:
             return reply(found[0], "hit", request, age=found[1])
         if semantic is not None and cc.semantic_lookup and not is_completion(body):
-            near = semantic.get(body, namespace, category)
+            near = await semantic.lookup(body, namespace, category)
             if near is not None:
                 return reply(near[0], "semantic", request)
 
@@ -1910,6 +1910,18 @@ def render_prometheus(
             "# HELP softmaxx_rerank_cache_entries Cached rerank scores.",
             "# TYPE softmaxx_rerank_cache_entries gauge",
             f"softmaxx_rerank_cache_entries {rs['entries']}",
+        ]
+    if semantic is not None and semantic.meaning is not None:
+        es = semantic.meaning.stats()
+        lines += [
+            "# HELP softmaxx_semantic_embedding_requests_total Questions embedded to compare them by meaning.",
+            "# TYPE softmaxx_semantic_embedding_requests_total counter",
+            f'softmaxx_semantic_embedding_requests_total{{result="ok"}} {es["calls"] - es["errors"]}',
+            f'softmaxx_semantic_embedding_requests_total{{result="error"}} {es["errors"]}',
+            f'softmaxx_semantic_embedding_requests_total{{result="skipped"}} {es["skipped"]}',
+            "# HELP softmaxx_semantic_embedding_seconds_total Time spent waiting for those embeddings.",
+            "# TYPE softmaxx_semantic_embedding_seconds_total counter",
+            f"softmaxx_semantic_embedding_seconds_total {es['seconds']}",
         ]
     if semantic is not None and semantic.verifier is not None:
         vs = semantic.verifier.stats()
