@@ -16,7 +16,11 @@ result are sent again, and a batch past its 24 h window ends ``expired`` with
 the results it has (as OpenAI does). The state files hold the forwarded
 ``Authorization`` header so resumed lines bill the same tenant; they are
 created with mode 0600. File contents then stay on disk and are read when needed,
-so finished batches cost no memory beyond their description.
+so finished batches cost no memory beyond their description. The header is
+forgotten when the batch ends.
+
+Uploads and results expire (after ``retention_s``, or sooner if the client asks
+for it) and are then deleted; see :meth:`BatchStore.expire`.
 
 The store also runs Anthropic's message batches; what differs about them is in
 :mod:`.message_batches`.
@@ -26,6 +30,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
+import math
 import os
 import secrets
 import time
@@ -37,6 +43,8 @@ from typing import Any
 
 from . import message_batches
 from .batch_common import TERMINAL, BatchError, line_failed
+
+logger = logging.getLogger(__name__)
 
 BATCH_ENDPOINTS = (
     "/v1/chat/completions",
@@ -50,6 +58,12 @@ COMPLETION_WINDOWS = ("24h",)
 # Files of batches whose client never uploads or downloads one by id.
 INTERNAL = "internal"
 MAX_LINES = 50_000
+DAY = 86_400
+RETENTION_S = 30 * DAY  # as OpenAI keeps batch files
+MESSAGE_RESULTS_S = 29 * DAY  # as Anthropic keeps results, from the batch's creation
+RECORD_S = 90 * DAY  # how long an ended batch is listed once its files are gone
+MIN_EXPIRY_S, MAX_EXPIRY_S = 3600, 30 * DAY  # what a client may ask for
+SWEEP_S = 600.0
 ACTIVE = ("validating", "in_progress", "finalizing", "cancelling")
 
 # (url, body, headers) -> (status, json body, response headers)
@@ -71,6 +85,7 @@ class StoredFile:
     # Where the content is: in memory, or on disk with a ``state_dir``.
     data: bytes | None = None
     path: Path | None = None
+    expires_at: int | None = None
 
     @property
     def content(self) -> bytes:
@@ -85,6 +100,7 @@ class StoredFile:
             "object": "file",
             "bytes": self.size,
             "created_at": self.created_at,
+            "expires_at": self.expires_at,
             "filename": self.filename,
             "purpose": self.purpose,
         }
@@ -130,6 +146,25 @@ def parse_batch_file(content: bytes, endpoint: str) -> tuple[list[dict], list[di
     return requests, errors
 
 
+def expiry_seconds(policy: Any, name: str) -> int | None:
+    """The seconds of a client's ``expires_after`` / ``output_expires_after``."""
+    if policy is None:
+        return None
+    if not isinstance(policy, dict) or policy.get("anchor") != "created_at":
+        raise BatchError(400, f"{name}.anchor must be 'created_at'")
+    seconds = policy.get("seconds")
+    if type(seconds) is not int or not MIN_EXPIRY_S <= seconds <= MAX_EXPIRY_S:
+        raise BatchError(
+            400, f"{name}.seconds must be a whole number from {MIN_EXPIRY_S} to {MAX_EXPIRY_S}"
+        )
+    return seconds
+
+
+def _ended_at(batch: dict[str, Any]) -> int:
+    ends = ("completed_at", "failed_at", "cancelled_at", "expired_at")
+    return next((batch[k] for k in ends if batch.get(k)), batch["created_at"])
+
+
 def _is_messages(batch: dict[str, Any]) -> bool:
     return batch["endpoint"] == message_batches.MESSAGES_ENDPOINT
 
@@ -144,7 +179,10 @@ class BatchStore:
 
     ``state_dir`` makes files and batches durable (see the module docstring):
     the constructor loads what is there, and :meth:`resume` (which needs a
-    running event loop) restarts the batches a previous process left active."""
+    running event loop) restarts the batches a previous process left active.
+
+    Files are deleted ``retention_s`` after they were made; None keeps them until
+    a client deletes them. A client can ask for less, not for more."""
 
     def __init__(
         self,
@@ -154,14 +192,21 @@ class BatchStore:
         max_retry_after: float = 5.0,
         clock: Callable[[], float] = time.time,
         state_dir: str | os.PathLike[str] | None = None,
+        retention_s: float | None = RETENTION_S,
     ):
         if concurrency < 1:
             raise ValueError("concurrency must be >= 1")
+        if retention_s is not None and retention_s <= 0:
+            raise ValueError("retention_s must be > 0, or None to keep files")
         self.send = send
         self.concurrency = concurrency
         self.max_retries = max_retries
         self.max_retry_after = max_retry_after
         self.clock = clock
+        self.retention_s = retention_s
+        self.expired_files = 0
+        self._next_expiry = 0.0  # when expire() next has something to do
+        self._sweeper: asyncio.Task | None = None
         self.files: dict[str, StoredFile] = {}
         self.batches: dict[str, dict[str, Any]] = {}
         self.tasks: dict[str, asyncio.Task] = {}
@@ -190,7 +235,7 @@ class BatchStore:
         """Write the description of a file whose content is on disk."""
         assert f.path is not None
         meta = {"id": f.id, "purpose": f.purpose, "filename": f.filename,
-                "owner": f.owner, "created_at": f.created_at}
+                "owner": f.owner, "created_at": f.created_at, "expires_at": f.expires_at}
         self._write(f.path.with_suffix(".json"), json.dumps(meta).encode())
 
     def _save_batch(self, batch: dict[str, Any]) -> None:
@@ -232,10 +277,15 @@ class BatchStore:
                 size = path.stat().st_size
             except (OSError, ValueError):
                 continue
-            self.files[meta["id"]] = StoredFile(
+            f = self.files[meta["id"]] = StoredFile(
                 meta["id"], meta["purpose"], meta["filename"], meta["owner"],
-                size, meta["created_at"], path=path,
+                size, meta["created_at"], path=path, expires_at=meta.get("expires_at"),
             )
+            if f.expires_at is None and self.retention_s is not None:
+                # Kept without a limit until now: it gets a full period from here,
+                # so that turning expiry on deletes nothing at once.
+                f.expires_at = int(self.clock() + self.retention_s)
+                self._save_file(f)
         loaded = []
         for path in (self.state_dir / "batches").glob("*batch_*.json"):
             try:
@@ -244,6 +294,47 @@ class BatchStore:
                 continue
         for batch in sorted(loaded, key=lambda b: (b["created_at"], b["id"])):
             self.batches[batch["id"]] = batch
+            if batch["status"] in TERMINAL and batch.pop("_headers", None):
+                self._save_batch(batch)
+        self._remove_leftovers()
+
+    def _remove_leftovers(self) -> None:
+        """Delete what a crash left behind: half-written files, and contents or
+        journals that belong to nothing. Recent ones may be another process's
+        work in progress (a rolling restart), so they wait for the next start."""
+        assert self.state_dir is not None
+        for path in [*(self.state_dir / "files").iterdir(), *(self.state_dir / "batches").iterdir()]:
+            name = path.name
+            if name.endswith(".done.jsonl"):
+                partner = path.with_name(name.removesuffix(".done.jsonl") + ".json")
+            elif name.endswith(".bin"):
+                partner = path.with_suffix(".json")
+            elif name.endswith(".json") and path.parent.name == "files":
+                partner = path.with_suffix(".bin")
+            elif not name.endswith(".tmp"):
+                continue
+            else:
+                partner = None
+            try:
+                if partner is not None and partner.exists():
+                    continue
+                if time.time() - path.stat().st_mtime > 3600:
+                    path.unlink()
+            except OSError:
+                continue
+
+    async def start(self) -> list[str]:
+        """:meth:`resume`, and from then on delete expired files on time even
+        when no client calls."""
+        resumed = await self.resume()
+        if self._sweeper is None:
+            self._sweeper = asyncio.create_task(self._sweep())
+        return resumed
+
+    async def _sweep(self) -> None:
+        while True:
+            self.expire()
+            await asyncio.sleep(SWEEP_S)
 
     async def resume(self) -> list[str]:
         """Restart batches a previous process left unfinished. Returns their ids.
@@ -270,6 +361,7 @@ class BatchStore:
             if source is None:
                 now = int(self.clock())
                 errors = [{"code": "input_file_missing", "message": "input file was lost"}]
+                batch.pop("_headers", None)
                 batch.update(status="failed", failed_at=now, errors={"object": "list", "data": errors})
                 self._save_batch(batch)
             elif batch["status"] == "cancelling" or self.clock() >= batch["expires_at"]:
@@ -284,15 +376,80 @@ class BatchStore:
                 )
         return resumed
 
+    # -- expiry -----------------------------------------------------------
+    def expire(self) -> None:
+        """Delete files past their ``expires_at``, and forget batches that ended
+        long ago and have no files left.
+
+        Every call that reads files or batches runs this first, so nobody sees
+        an expired file; it returns at once unless something is due. The input
+        of a batch that still runs stays on disk until the batch has ended, as a
+        restart needs it."""
+        now = self.clock()
+        if now < self._next_expiry:
+            return
+        in_use = {b["input_file_id"] for b in self.batches.values() if b["status"] in ACTIVE}
+        due = [math.inf]
+        dropped: dict[str, int] = {}
+        for f in list(self.files.values()):
+            if f.expires_at is None or f.id in in_use:
+                continue
+            if now < f.expires_at:
+                due.append(f.expires_at)
+                continue
+            dropped[f.id] = f.expires_at
+            self.expired_files += 1
+            self._try(self._drop_file, f.id)
+        for batch in list(self.batches.values()):
+            if batch["status"] not in TERMINAL:
+                continue
+            output = batch["output_file_id"]
+            if (
+                _is_messages(batch)
+                and output is not None and output not in self.files
+                and "_archived_at" not in batch
+            ):
+                batch["_archived_at"] = dropped.get(output, int(now))
+                self._try(self._save_batch, batch)
+            files = (batch[k] for k in ("input_file_id", "output_file_id", "error_file_id"))
+            if self.retention_s is None or any(i in self.files for i in files):
+                continue
+            forget_at = _ended_at(batch) + RECORD_S
+            if now < forget_at:
+                due.append(forget_at)
+            else:
+                self._try(self._forget_batch, batch["id"])
+        self._next_expiry = min(due)
+
+    @staticmethod
+    def _try(change: Callable[[Any], None], what: Any) -> None:
+        """A disk that is full or read-only must not fail the call that happened
+        to run :meth:`expire`; what stays on disk is tried again after a restart."""
+        try:
+            change(what)
+        except OSError as exc:
+            logger.warning("batch files: %s", exc)
+
     # -- files ------------------------------------------------------------
-    def add_file(self, content: bytes, purpose: str, filename: str, owner: str | None) -> dict:
+    def add_file(
+        self, content: bytes, purpose: str, filename: str, owner: str | None,
+        expires_after: dict[str, Any] | None = None,
+    ) -> dict:
         if purpose not in ("batch", "batch_output"):
             raise BatchError(400, f"purpose {purpose!r} is not supported; use 'batch'")
-        return self._add_file(content, purpose, filename, owner).as_dict()
+        seconds = expiry_seconds(expires_after, "expires_after")
+        return self._add_file(content, purpose, filename, owner, seconds).as_dict()
 
-    def _add_file(self, content: bytes, purpose: str, filename: str, owner: str | None) -> StoredFile:
+    def _add_file(
+        self, content: bytes, purpose: str, filename: str, owner: str | None,
+        keep_s: float | None = None,
+    ) -> StoredFile:
+        """``keep_s`` is how long the client wants the file kept, if it said so."""
+        now = int(self.clock())
+        limits = [s for s in (keep_s, self.retention_s) if s is not None]
         f = StoredFile(
-            _id("file-"), purpose, filename, owner, len(content), int(self.clock()), data=content
+            _id("file-"), purpose, filename, owner, len(content), now, data=content,
+            expires_at=int(now + min(limits)) if limits else None,
         )
         if self.state_dir is not None:
             f.path = self.state_dir / "files" / f"{f.id}.bin"
@@ -300,11 +457,15 @@ class BatchStore:
             self._save_file(f)
             f.data = None
         self.files[f.id] = f
+        if f.expires_at is not None:
+            self._next_expiry = min(self._next_expiry, f.expires_at)
         return f
 
     def get_file(self, file_id: str, owner: str | None) -> StoredFile:
+        self.expire()
         f = self.files.get(file_id)
-        if f is None or f.owner != owner or f.purpose == INTERNAL:
+        gone = f is None or (f.expires_at is not None and self.clock() >= f.expires_at)
+        if gone or f.owner != owner or f.purpose == INTERNAL:
             raise BatchError(404, f"No such File object: {file_id}", "file_not_found")
         return f
 
@@ -315,6 +476,7 @@ class BatchStore:
 
     def _drop_file(self, file_id: str) -> None:
         self.files.pop(file_id, None)
+        self._next_expiry = 0.0  # its batch may have no files left now
         if self.state_dir is not None:
             for suffix in (".bin", ".json"):
                 (self.state_dir / "files" / f"{file_id}{suffix}").unlink(missing_ok=True)
@@ -325,6 +487,7 @@ class BatchStore:
     ) -> dict[str, Any]:
         """``messages`` picks the API the batch must have come from: message
         batches and OpenAI batches do not see each other."""
+        self.expire()
         b = self.batches.get(batch_id)
         if b is None or b["_owner"] != owner or _is_messages(b) != messages:
             raise BatchError(404, f"No such Batch object: {batch_id}", "batch_not_found")
@@ -336,6 +499,7 @@ class BatchStore:
 
     def batches_of(self, owner: str | None, messages: bool = False) -> list[dict[str, Any]]:
         """The owner's batches of one API, newest first."""
+        self.expire()
         found = (b for b in self.batches.values() if b["_owner"] == owner)
         return [b for b in found if _is_messages(b) == messages][::-1]
 
@@ -364,12 +528,15 @@ class BatchStore:
         window = spec.get("completion_window", "24h")
         if window not in COMPLETION_WINDOWS:
             raise BatchError(400, "completion_window must be '24h'")
+        keep_s = expiry_seconds(spec.get("output_expires_after"), "output_expires_after")
         source = self.get_file(str(spec.get("input_file_id")), owner)
         if source.purpose != "batch":
             raise BatchError(400, "input file must have purpose 'batch'")
         requests, errors = parse_batch_file(source.content, endpoint)
         return self.public(
-            self._start(source, endpoint, requests, errors, owner, headers, spec.get("metadata"))
+            self._start(
+                source, endpoint, requests, errors, owner, headers, spec.get("metadata"), keep_s
+            )
         )
 
     def create_message_batch(
@@ -386,6 +553,7 @@ class BatchStore:
     def _start(
         self, source: StoredFile, endpoint: str, requests: list[dict], errors: list[dict],
         owner: str | None, headers: dict[str, str], metadata: Any,
+        keep_s: int | None = None,
     ) -> dict[str, Any]:
         now = int(self.clock())
         messages = endpoint == message_batches.MESSAGES_ENDPOINT
@@ -412,8 +580,10 @@ class BatchStore:
             "metadata": metadata,
             "_owner": owner,
             "_headers": headers,
+            "_keep_output_s": keep_s,
         }
         if errors:
+            del batch["_headers"]
             batch.update(status="failed", failed_at=now, errors={"object": "list", "data": errors})
         else:
             batch["request_counts"]["total"] = len(requests)
@@ -434,6 +604,8 @@ class BatchStore:
         """The results file of a message batch that has ended."""
         batch = self.get_batch(batch_id, owner, messages=True)
         found = self.files.get(batch["output_file_id"])
+        if found is None and batch.get("_archived_at"):
+            raise BatchError(404, f"The results of {batch_id} have expired")
         if found is None:
             raise BatchError(404, f"{batch_id} has no results: its status is {batch['status']}")
         return found
@@ -443,12 +615,15 @@ class BatchStore:
         batch = self.get_batch(batch_id, owner, messages=True)
         if batch["status"] not in TERMINAL:
             raise BatchError(400, f"{batch_id} is still processing; cancel it first")
-        del self.batches[batch_id]
-        if self.state_dir is not None:  # first, so that a crash leaves no batch without files
-            (self.state_dir / "batches" / f"{batch_id}.json").unlink(missing_ok=True)
+        self._forget_batch(batch_id)  # first, so that a crash leaves no batch without files
         for file_id in (batch["input_file_id"], batch["output_file_id"]):
             if file_id is not None:
                 self._drop_file(file_id)
+
+    def _forget_batch(self, batch_id: str) -> None:
+        del self.batches[batch_id]
+        if self.state_dir is not None:
+            (self.state_dir / "batches" / f"{batch_id}.json").unlink(missing_ok=True)
 
     async def _call(self, item: dict, headers: dict[str, str]) -> tuple[int, Any, dict]:
         for _ in range(self.max_retries + 1):
@@ -512,10 +687,13 @@ class BatchStore:
         expired = batch.pop("_expired", False)
         if not cancelled and not expired:
             batch.update(status="finalizing", finalizing_at=int(self.clock()))
-        purpose = "batch_output"
+        purpose, keep_s = "batch_output", batch.get("_keep_output_s")
         ok, bad = [], []
         if _is_messages(batch):  # one file with every request in it
             purpose = INTERNAL
+            keep_s = batch["created_at"] + MESSAGE_RESULTS_S - self.clock()
+            if self.retention_s is None:
+                keep_s = None
             for item, r in zip(requests, results, strict=True):
                 ok.append(json.dumps(message_batches.result_line(item["custom_id"], r, cancelled)))
         else:
@@ -529,7 +707,7 @@ class BatchStore:
             if lines:
                 content = ("\n".join(lines) + "\n").encode()
                 name = f"{batch['id']}_{key.split('_')[0]}.jsonl"
-                batch[key] = self._add_file(content, purpose, name, owner).id
+                batch[key] = self._add_file(content, purpose, name, owner, keep_s).id
         now = int(self.clock())
         if cancelled:
             batch.update(status="cancelled", cancelled_at=now)
@@ -537,12 +715,20 @@ class BatchStore:
             batch.update(status="expired", expired_at=now)
         else:
             batch.update(status="completed", completed_at=now)
+        batch.pop("_headers", None)
         self._save_batch(batch)
         if self.state_dir is not None:
             self._journal_path(batch["id"]).unlink(missing_ok=True)
+        if _is_messages(batch):  # nobody can download the requests
+            self._drop_file(batch["input_file_id"])
+        self._next_expiry = 0.0  # the input is no longer in use
         self.tasks.pop(batch["id"], None)
 
     async def aclose(self) -> None:
+        if self._sweeper is not None:
+            self._sweeper.cancel()
+            await asyncio.gather(self._sweeper, return_exceptions=True)
+            self._sweeper = None
         for task in list(self.tasks.values()):
             task.cancel()
         await asyncio.gather(*self.tasks.values(), return_exceptions=True)
@@ -552,6 +738,8 @@ class BatchStore:
         return {
             "files": len(self.files),
             "file_bytes": sum(f.size for f in self.files.values()),
+            "expired_files": self.expired_files,
+            "retention_s": self.retention_s,
             "batches": dict(by_status),
             "lines": dict(self.lines_by_status),
             "retries": self.retries,

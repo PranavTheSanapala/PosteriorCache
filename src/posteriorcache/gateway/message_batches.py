@@ -112,8 +112,8 @@ def message_batch(batch: dict[str, Any], base_url: str) -> dict[str, Any]:
         "expires_at": _when(batch["expires_at"]),
         "ended_at": _when(end),
         "cancel_initiated_at": _when(batch["cancelling_at"]),
-        "archived_at": None,
-        "results_url": results if batch["output_file_id"] else None,
+        "archived_at": _when(batch.get("_archived_at")),
+        "results_url": results if batch["output_file_id"] and not batch.get("_archived_at") else None,
     }
 
 

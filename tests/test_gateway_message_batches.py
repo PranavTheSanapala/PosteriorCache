@@ -190,7 +190,7 @@ def test_a_batch_survives_a_restart_and_expires(tmp_path):
 
     batch_id = asyncio.run(scenario())
     assert sent == ["q0", "q1"]
-    store = store_with(None, state_dir=tmp_path)  # and once more after it ended
+    store = store_with(None, state_dir=tmp_path, clock=lambda: now[0])  # and once more after it ended
     assert kinds(store, batch_id) == ["succeeded", "succeeded", "expired", "expired"]
     store.delete_message_batch(batch_id, None)
     assert [p for p in tmp_path.rglob("*") if p.is_file()] == []

@@ -81,7 +81,7 @@ from .anthropic import (
 from .audio import cache_lifetime
 from .backends import Backend, ChatResponse, answer_count, list_models, prompt_tokens
 from .batch_common import BatchError
-from .batches import BatchStore, StoredFile
+from .batches import RETENTION_S, BatchStore, StoredFile
 from .cache_control import CacheDirectives, parse_cache_control
 from .cascade import CascadeBackend, current_category
 from .completions import (
@@ -300,6 +300,7 @@ def create_app(
     batch_api: bool = True,
     batch_concurrency: int = 16,
     batch_state_dir: str | None = None,
+    batch_retention_s: float | None = RETENTION_S,
     embeddings: EmbeddingService | None = None,
     rerank: RerankService | None = None,
     honest_usage: bool = True,
@@ -338,6 +339,7 @@ def create_app(
     ``batch``-priority request, at most ``batch_concurrency`` at a time.
     ``batch_state_dir`` makes files and batches durable: unfinished batches are
     resumed when the app starts, re-sending only lines without a result.
+    Uploads and results are deleted after ``batch_retention_s`` (None = never).
 
     ``/v1/embeddings`` is served when the backend has ``embed()``: each input
     is cached on its own (:mod:`.embeddings`), so only inputs nobody has
@@ -401,7 +403,7 @@ def create_app(
         if snapshot is not None:
             await snapshot.start()
         if batches is not None:
-            await batches.resume()
+            await batches.start()
         try:
             yield
         finally:
@@ -449,7 +451,10 @@ def create_app(
                 payload = {"error": {"message": r.text, "type": "server_error"}}
             return r.status_code, payload, dict(r.headers)
 
-        batches = BatchStore(send_line, concurrency=batch_concurrency, state_dir=batch_state_dir)
+        batches = BatchStore(
+            send_line, concurrency=batch_concurrency, state_dir=batch_state_dir,
+            retention_s=batch_retention_s,
+        )
     app.state.batches = batches
     if embeddings is None and hasattr(backend, "embed"):
         embeddings = EmbeddingService(backend.embed)
@@ -1828,6 +1833,9 @@ def render_prometheus(
             "# HELP posteriorcache_batch_file_bytes Size of those files.",
             "# TYPE posteriorcache_batch_file_bytes gauge",
             f"posteriorcache_batch_file_bytes {bs['file_bytes']}",
+            "# HELP posteriorcache_batch_files_expired_total Files deleted at the end of their time.",
+            "# TYPE posteriorcache_batch_files_expired_total counter",
+            f"posteriorcache_batch_files_expired_total {bs['expired_files']}",
         ]
         lines += [
             "# HELP posteriorcache_batch_lines_total Batch lines sent, by upstream status.",
@@ -2068,10 +2076,15 @@ def register_batch_routes(app: FastAPI, store: BatchStore, tenants: TenantLimite
 
     @app.post("/v1/files")
     async def upload_file(
-        request: Request, file: Annotated[UploadFile, File()], purpose: Annotated[str, Form()]
+        request: Request, file: Annotated[UploadFile, File()], purpose: Annotated[str, Form()],
+        anchor: Annotated[str | None, Form(alias="expires_after[anchor]")] = None,
+        seconds: Annotated[int | None, Form(alias="expires_after[seconds]")] = None,
     ) -> dict[str, Any]:
         content = await file.read()
-        return store.add_file(content, purpose, file.filename or "upload.jsonl", owner(request))
+        asked = anchor is not None or seconds is not None
+        expires_after = {"anchor": anchor, "seconds": seconds} if asked else None
+        name = file.filename or "upload.jsonl"
+        return store.add_file(content, purpose, name, owner(request), expires_after)
 
     @app.get("/v1/files/{file_id}")
     async def retrieve_file(request: Request, file_id: str) -> dict[str, Any]:

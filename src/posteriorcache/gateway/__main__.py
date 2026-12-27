@@ -334,6 +334,14 @@ def build_parser() -> argparse.ArgumentParser:
         "batches resume after a restart (default: in memory)",
     )
     p.add_argument(
+        "--batch-file-days",
+        type=float,
+        default=30,
+        metavar="DAYS",
+        help="delete uploaded batch files and batch results after this many days "
+        "(default 30; 0 = keep them until a client deletes them)",
+    )
+    p.add_argument(
         "--served-models",
         help="comma-separated model ids for GET /v1/models (default: ask the upstream)",
     )
@@ -739,6 +747,7 @@ def build_app(args: argparse.Namespace):
         batch_api=args.batch_concurrency > 0,
         batch_concurrency=max(1, args.batch_concurrency),
         batch_state_dir=args.batch_state_dir,
+        batch_retention_s=args.batch_file_days * 86_400 or None,
         embeddings=(
             EmbeddingService(backend.embed, EmbeddingCache(args.embedding_cache_size))
             if hasattr(backend, "embed")
