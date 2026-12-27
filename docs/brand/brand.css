@@ -1,0 +1,53 @@
+/* Shared look of Waitstate and Softmaxx. Plain CSS, no build step. */
+@font-face { font-family: 'Anybody'; src: url(fonts/anybody-latin-wdth-normal.woff2) format('woff2'); font-weight: 100 900; font-stretch: 50% 150%; font-display: swap; }
+@font-face { font-family: 'Instrument Sans'; src: url(fonts/instrument-sans-latin-400-normal.woff2) format('woff2'); font-weight: 400; font-display: swap; }
+@font-face { font-family: 'Instrument Sans'; src: url(fonts/instrument-sans-latin-600-normal.woff2) format('woff2'); font-weight: 600; font-display: swap; }
+
+:root {
+  color-scheme: light dark;
+  --black: #0c0a0b;
+  --red: #ff2a1f;
+  --page: light-dark(#ffffff, #0c0a0b);
+  --ink: light-dark(#0c0a0b, #ffffff);
+  --line: light-dark(#dedbdc, #343031);
+  --soft: color-mix(in srgb, var(--ink) 70%, transparent);
+  --warn: light-dark(#b8140b, #ff8178);
+  /* Chart series, in this order. Checked for colour-blind readers in both themes. */
+  --series-1: light-dark(#e8261c, #f4473c);
+  --series-2: light-dark(#257de0, #338ced);
+  --series-3: light-dark(#00a37f, #00a888);
+}
+:root[data-theme='light'] { color-scheme: light; }
+:root[data-theme='dark'] { color-scheme: dark; }
+
+body { margin: 0; background: var(--page); color: var(--ink); font: 16px/1.55 'Instrument Sans', ui-sans-serif, system-ui, sans-serif; }
+
+h1, h2, h3, .big { font-family: 'Anybody', 'Arial Narrow', Impact, sans-serif; font-weight: 900; font-stretch: 58%; line-height: .96; letter-spacing: .012em; text-wrap: balance; }
+h1 { font-size: clamp(46px, 8.6vw, 124px); }
+h2 { font-size: clamp(40px, 5vw, 72px); }
+.wide { font-stretch: 150%; letter-spacing: -.02em; } /* one word per headline */
+@media (max-width: 480px) { h1 .wide { font-stretch: 112%; } }
+
+/* Red and black blocks look the same in both themes. */
+.on-red { --page: var(--red); --ink: var(--black); --soft: color-mix(in srgb, var(--black) 90%, transparent); background: var(--red); color: var(--black); }
+.on-black { --page: #0c0a0b; --ink: #fff; --line: #3a3637; --soft: color-mix(in srgb, #fff 72%, transparent); color-scheme: dark; background: #0c0a0b; color: #fff; }
+.panel { box-shadow: 0 24px 60px -12px rgb(0 0 0 / .55); }
+.soft { color: var(--soft); }
+
+.grain { position: relative; isolation: isolate; }
+.grain::before {
+  content: ''; position: absolute; inset: 0; z-index: -1; pointer-events: none; opacity: .3; mix-blend-mode: multiply;
+  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='220' height='220'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 .55 0'/%3E%3C/filter%3E%3Crect width='220' height='220' filter='url(%23n)'/%3E%3C/svg%3E");
+}
+
+.slats { background: repeating-linear-gradient(90deg, currentColor 0 7px, transparent 7px 10px); }
+.btn { min-height: 44px; padding: 8px 16px; font: inherit; font-weight: 600; border: 2px solid var(--ink); background: transparent; color: var(--ink); cursor: pointer; }
+.btn:hover, .btn.solid { background: var(--ink); color: var(--page); }
+.btn.solid:hover { background: transparent; color: var(--ink); }
+:focus-visible { outline: 3px solid var(--series-2); outline-offset: 2px; }
+
+input[type='range'] { appearance: none; width: 100%; height: 44px; margin: 0; background: none; cursor: pointer; }
+input[type='range']::-webkit-slider-runnable-track { height: 16px; background: repeating-linear-gradient(90deg, var(--soft) 0 3px, transparent 3px 8px); }
+input[type='range']::-moz-range-track { height: 16px; background: repeating-linear-gradient(90deg, var(--soft) 0 3px, transparent 3px 8px); }
+input[type='range']::-webkit-slider-thumb { appearance: none; box-sizing: border-box; width: 14px; height: 32px; margin-top: -8px; background: var(--red); border: 2px solid var(--ink); }
+input[type='range']::-moz-range-thumb { box-sizing: border-box; width: 14px; height: 32px; border-radius: 0; background: var(--red); border: 2px solid var(--ink); }

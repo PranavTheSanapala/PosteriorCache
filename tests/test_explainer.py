@@ -60,7 +60,7 @@ def test_results_match_the_files_they_cite():
 
 
 def test_links_into_the_repo_exist():
-    paths = re.findall(r"Softmax/blob/main/([\w./-]+)", PAGE)
+    paths = re.findall(r"softmaxx/blob/main/([\w./-]+)", PAGE)
     assert paths
     assert [p for p in paths if not (ROOT / p).exists()] == []
     ids = set(re.findall(r'id="([\w-]+)"', PAGE))
