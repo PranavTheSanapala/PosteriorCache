@@ -267,3 +267,47 @@ def test_cli_batch_file_days(days, seconds):
 
     app = build_app(parse_args(["--batch-file-days", days] if days else []))
     assert app.state.batches.retention_s == seconds
+
+
+def test_files_are_listed_for_their_owner(tmp_path, clock):
+    store = BatchStore(answer, state_dir=tmp_path, clock=clock)
+    made = []
+    for i in range(4):
+        policy = {"anchor": "created_at", "seconds": 3600} if i == 0 else None
+        made.append(store.add_file(b"x", "batch", f"{i}", "alice", policy)["id"])
+        clock.now += 1
+    store.add_file(b"x", "batch", "b", "bob")
+    output = store.add_file(b"x", "batch_output", "o", "alice")["id"]
+
+    def ids(store, **query):
+        return [f["id"] for f in store.list_files("alice", **query)["data"]]
+
+    for reader in (store, BatchStore(answer, state_dir=tmp_path, clock=clock)):
+        assert ids(reader) == [output, *made[::-1]]
+        assert ids(reader, order="asc", purpose="batch") == made
+        assert ids(reader, purpose="batch_output") == [output]
+        assert ids(reader, after=made[2], limit=1) == [made[1]]
+        assert reader.list_files("alice", limit=1)["has_more"]
+        for bad in ({"order": "up"}, {"limit": 0}, {"after": "file-x"}):
+            with pytest.raises(BatchError):
+                reader.list_files("alice", **bad)
+    clock.now += 3600
+    assert made[0] not in ids(store) and len(ids(store)) == 4
+
+
+def test_the_official_sdk_pages_through_files():
+    app = create_app(MockBackend(time_scale=0), batch_concurrency=1)
+    params = {"model": "m", "max_tokens": 5, "messages": [{"role": "user", "content": "hi"}]}
+    with TestClient(app) as http:
+        sdk = openai.OpenAI(api_key="x", base_url="http://testserver/v1", http_client=http)
+        made = [sdk.files.create(file=("in", jsonl()), purpose="batch").id for _ in range(5)]
+        batch = {"requests": [{"custom_id": "a", "params": params}]}
+        assert http.post("/v1/messages/batches", json=batch).status_code == 200
+        seen = []
+        for f in sdk.files.list(limit=2):  # not the message batch's own files
+            seen.append(f.id)
+            assert len(seen) <= 5, "the same page came back"
+        assert seen == made[::-1]
+        for file_id in seen:
+            assert sdk.files.delete(file_id).deleted
+        assert sdk.files.list().data == []

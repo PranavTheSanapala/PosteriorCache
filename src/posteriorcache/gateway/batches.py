@@ -64,6 +64,7 @@ MESSAGE_RESULTS_S = 29 * DAY  # as Anthropic keeps results, from the batch's cre
 RECORD_S = 90 * DAY  # how long an ended batch is listed once its files are gone
 MIN_EXPIRY_S, MAX_EXPIRY_S = 3600, 30 * DAY  # what a client may ask for
 SWEEP_S = 600.0
+MAX_FILE_PAGE = 10_000
 ACTIVE = ("validating", "in_progress", "finalizing", "cancelling")
 
 # (url, body, headers) -> (status, json body, response headers)
@@ -74,7 +75,7 @@ def _id(prefix: str) -> str:
     return f"{prefix}{secrets.token_hex(12)}"
 
 
-@dataclass
+@dataclass(eq=False)
 class StoredFile:
     id: str
     purpose: str
@@ -270,17 +271,20 @@ class BatchStore:
 
     def _load(self) -> None:
         assert self.state_dir is not None
-        for meta_path in sorted((self.state_dir / "files").glob("*.json")):
+        found = []
+        for meta_path in (self.state_dir / "files").glob("*.json"):
             try:
                 meta = json.loads(meta_path.read_text())
                 path = meta_path.with_suffix(".bin")
                 size = path.stat().st_size
             except (OSError, ValueError):
                 continue
-            f = self.files[meta["id"]] = StoredFile(
+            found.append(StoredFile(
                 meta["id"], meta["purpose"], meta["filename"], meta["owner"],
                 size, meta["created_at"], path=path, expires_at=meta.get("expires_at"),
-            )
+            ))
+        for f in sorted(found, key=lambda f: (f.created_at, f.id)):
+            self.files[f.id] = f
             if f.expires_at is None and self.retention_s is not None:
                 # Kept without a limit until now: it gets a full period from here,
                 # so that turning expiry on deletes nothing at once.
@@ -468,6 +472,37 @@ class BatchStore:
         if gone or f.owner != owner or f.purpose == INTERNAL:
             raise BatchError(404, f"No such File object: {file_id}", "file_not_found")
         return f
+
+    def list_files(
+        self, owner: str | None, purpose: str | None = None, limit: int = MAX_FILE_PAGE,
+        after: str | None = None, order: str = "desc",
+    ) -> dict[str, Any]:
+        """The owner's files, newest first unless ``order`` is ``asc``."""
+        if order not in ("asc", "desc"):
+            raise BatchError(400, "order must be 'asc' or 'desc'")
+        if not 1 <= limit <= MAX_FILE_PAGE:
+            raise BatchError(400, f"limit must be between 1 and {MAX_FILE_PAGE}")
+        self.expire()
+        now = self.clock()
+        mine = [
+            f for f in self.files.values()
+            if f.owner == owner and f.purpose != INTERNAL
+            and (f.expires_at is None or now < f.expires_at)
+        ]
+        if order == "desc":
+            mine.reverse()
+        if after is not None:
+            mine = mine[mine.index(self.get_file(after, owner)) + 1 :]
+        if purpose is not None:
+            mine = [f for f in mine if f.purpose == purpose]
+        data = [f.as_dict() for f in mine[:limit]]
+        return {
+            "object": "list",
+            "data": data,
+            "first_id": data[0]["id"] if data else None,
+            "last_id": data[-1]["id"] if data else None,
+            "has_more": len(mine) > limit,
+        }
 
     def delete_file(self, file_id: str, owner: str | None) -> dict:
         self.get_file(file_id, owner)

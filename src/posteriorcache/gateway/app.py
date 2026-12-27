@@ -81,7 +81,7 @@ from .anthropic import (
 from .audio import cache_lifetime
 from .backends import Backend, ChatResponse, answer_count, list_models, prompt_tokens
 from .batch_common import BatchError
-from .batches import RETENTION_S, BatchStore, StoredFile
+from .batches import MAX_FILE_PAGE, RETENTION_S, BatchStore, StoredFile
 from .cache_control import CacheDirectives, parse_cache_control
 from .cascade import CascadeBackend, current_category
 from .completions import (
@@ -2085,6 +2085,13 @@ def register_batch_routes(app: FastAPI, store: BatchStore, tenants: TenantLimite
         expires_after = {"anchor": anchor, "seconds": seconds} if asked else None
         name = file.filename or "upload.jsonl"
         return store.add_file(content, purpose, name, owner(request), expires_after)
+
+    @app.get("/v1/files")
+    async def list_files(
+        request: Request, purpose: str | None = None, limit: int = MAX_FILE_PAGE,
+        after: str | None = None, order: str = "desc",
+    ) -> dict[str, Any]:
+        return store.list_files(owner(request), purpose, limit, after, order)
 
     @app.get("/v1/files/{file_id}")
     async def retrieve_file(request: Request, file_id: str) -> dict[str, Any]:
