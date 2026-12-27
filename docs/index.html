@@ -3,37 +3,37 @@
 <head>
 <meta charset="utf-8">
 <title>Softmaxx explained</title>
-<meta name="claude:search" content="Interactive explainer for Softmaxx, an open-source gateway that makes AI chatbots cheaper by remembering answers worth reusing. A wall of slats reacts to a temperature slider, two memories race on the same live traffic, a reader can follow one question through the system, and measured results link to their sources. Signal red with heavy condensed type.">
+<meta name="claude:search" content="Interactive explainer for Softmaxx, an open-source gateway that makes AI chatbots cheaper by remembering answers worth reusing. A wall of slats reacts to a temperature slider, two memories race on the same live traffic, a reader can follow one question through the system, and measured results link to their sources. Cobalt blue with one warm light color.">
 <meta name="description" content="Softmaxx sits between an app and its AI model and learns which answers are worth remembering. See it work, live, in one minute.">
 <meta property="og:title" content="Softmaxx: a memory for AI apps that learns what to keep">
 <meta property="og:description" content="Watch two caches race on the same traffic, then follow one question through the system.">
 <meta property="og:image" content="https://pranavthesanapala.github.io/softmaxx/brand/social.png">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='-8 -8 64 64'%3E%3Cpath fill='%23ff2a1f' d='M-8-8h64v64H-8z'/%3E%3Cpath fill='%230c0a0b' d='M0 45h8v3H0zM10 42h8v6h-8zM20 36h8v12h-8zM30 24h8v24h-8zM40 0h8v48h-8z'/%3E%3C/svg%3E">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='-8 -8 64 64'%3E%3Cpath fill='%232f4bff' d='M-8-8h64v64H-8z'/%3E%3Cpath fill='%23ffffff' d='M0 45h8v3H0zM10 42h8v6h-8zM20 36h8v12h-8zM30 24h8v24h-8zM40 0h8v48h-8z'/%3E%3C/svg%3E">
 <!-- brand/ is the look shared with Waitstate. Page-only styles are below. -->
 <link rel="stylesheet" href="brand/brand.css">
 <style>
-*{box-sizing:border-box;min-width:0}
-html{scroll-padding-top:24px}
+*{min-width:0}
 body{overflow-x:clip}
 h1,h2,h3,p,ol,ul,dl,dd{margin:0;padding:0}
-h1{max-width:11ch;font-size:clamp(50px,7.8vw,112px)}
-h2{max-width:17ch}
-h3{font-size:27px;line-height:1.05}
+h1{max-width:11ch;font-size:clamp(42px,6.6vw,88px)}
+h2{max-width:20ch}
 p{max-width:64ch}
 a{color:inherit;text-underline-offset:3px}
 a:hover{text-decoration-thickness:3px}
-.on-red :focus-visible,.on-red:focus-visible{outline-color:#fff}
 .band{padding:clamp(56px,7vw,112px) max(5vw,16px)}
 .in{max-width:1280px;margin:auto}
 .lead{font-size:18px;margin-top:20px}
+.soft{color:var(--soft)}
+.btn{font-family:inherit;font-size:16px}
+.btn-solid{color:var(--page)}
 .small{font-size:14px;line-height:1.5}
 .mark{width:26px;height:26px;flex:none}
 
 .hero{overflow:clip;padding:20px max(5vw,16px) clamp(40px,6vw,88px)}
 .nav{display:flex;flex-wrap:wrap;gap:0 24px;justify-content:space-between;align-items:center}
-.nav .big{display:flex;gap:10px;align-items:flex-end;font-size:32px;line-height:.8}
+.nav .big{display:flex;gap:10px;align-items:flex-end;font-size:28px;line-height:.86}
 .nav a{display:inline-block;padding:10px 0;margin-left:20px;font-weight:600}
 .nav a:first-child{margin-left:0}
 .star{position:relative;margin:0 calc(-1*max(5vw,16px));padding:clamp(28px,4vw,56px) max(5vw,16px) 128px;min-height:clamp(560px,51vw,760px)}
@@ -41,25 +41,25 @@ a:hover{text-decoration-thickness:3px}
 .say{position:relative;max-width:1280px;margin:auto;pointer-events:none}
 .say>*{pointer-events:auto;width:fit-content}
 .say .lead{max-width:min(44ch,46vw)}
-.pick{position:absolute;transform:translateX(-50%);white-space:nowrap;font-size:22px;pointer-events:none}
-.pick.win{background:#fff;color:#0c0a0b;padding:5px 9px 7px}
+.pick{position:absolute;transform:translateX(-50%);white-space:nowrap;font-size:18px;pointer-events:none}
+.pick.win{background:var(--lit);color:var(--panel);padding:7px 12px;border-radius:9px;font-size:22px}
 .heat{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,7fr);gap:10px clamp(24px,5vw,72px);align-items:center;max-width:1280px;margin:20px auto 0}
 .heat label{font-weight:600}
 
-.race{max-width:1280px;margin:clamp(28px,4vw,52px) auto 0;padding:clamp(20px,3.4vw,48px)}
+.race{max-width:1280px;margin:clamp(28px,4vw,52px) auto 0;padding:clamp(20px,3.4vw,48px);border-radius:14px}
 .now{display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center;min-height:44px}
-.now b{padding:6px 12px}
-.popular{background:#fff;color:#0c0a0b}
-.oneoff{background:var(--red);color:#0c0a0b}
+.now b{padding:6px 12px;border-radius:9px;font-weight:600}
+.popular{background:var(--lit);color:var(--panel)}
+.oneoff{background:var(--waste);color:var(--panel)}
 .pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:clamp(20px,5vw,80px);margin-top:20px}
-.slots{display:flex;gap:5px;align-items:flex-end;height:190px;margin:18px 0 20px;border-bottom:2px solid #fff}
-.slots span{flex:1;height:158px;display:flex;align-items:center;justify-content:flex-start;padding:10px 0;writing-mode:vertical-rl;transform:rotate(180deg);font-weight:600;font-size:15px;line-height:1;white-space:nowrap}
+.slots{display:flex;gap:5px;align-items:flex-end;height:190px;margin:18px 0 20px;border-bottom:2px solid var(--line)}
+.slots span{flex:1;height:158px;display:flex;align-items:center;justify-content:flex-start;padding:10px 0;writing-mode:vertical-rl;transform:rotate(180deg);font-weight:600;font-size:15px;line-height:1;white-space:nowrap;border-radius:0 0 4px 4px;transition:height .35s cubic-bezier(.2,.8,.2,1)}
 .slots .hit{height:188px}
-.slots .empty{height:20px;background:#3a3637}
-.count{font-size:clamp(60px,9vw,128px);line-height:.8;font-variant-numeric:tabular-nums}
+.slots .empty{height:20px;background:var(--line)}
+.count{font-size:clamp(52px,7vw,96px)}
 .last{min-height:3em;margin-top:8px}
 .race h2{max-width:none}
-.verdict{font-size:clamp(25px,3vw,38px);line-height:1.04;max-width:30ch;margin-top:26px}
+.verdict{font-size:clamp(21px,2.2vw,29px);line-height:1.2;max-width:34ch;margin-top:26px}
 .dials{display:flex;flex-wrap:wrap;gap:14px 28px;align-items:end;margin-top:24px}
 .dials label{flex:1 1 210px;font-weight:600}
 
@@ -67,34 +67,35 @@ a:hover{text-decoration-thickness:3px}
 .idea p{margin-top:16px}
 .belief{margin-top:26px}
 .belief div:first-child{display:flex;justify-content:space-between;align-items:end;gap:12px;font-weight:600}
-.belief .big{font-size:42px}
+.belief .big{font-size:34px}
 .track{position:relative;height:56px;margin-top:8px;border-bottom:2px solid var(--ink)}
 .track i,.bar i{display:block;height:100%;color:var(--ink)}
-.track i.win,.bar.new i{color:var(--red)}
+.track i.win,.bar.new i{color:var(--accent)}
 .track u{position:absolute;left:30%;top:-6px;bottom:-6px;width:3px;background:var(--ink);outline:3px solid var(--page)}
 
 .picks{display:flex;flex-wrap:wrap;gap:8px;margin:32px 0}
 .walk{display:grid;grid-template-columns:minmax(0,3fr) minmax(0,2fr);gap:clamp(28px,5vw,72px)}
 .walk ol{list-style:none}
-.walk li{display:grid;grid-template-columns:190px 1fr;gap:2px 18px;padding:13px 16px;border-top:2px solid var(--line)}
-.walk li.off{color:var(--soft);border-top-style:dotted}
-.walk li.end{background:var(--red);color:var(--black);border-color:var(--red);padding-block:20px}
-.out .big{font-size:clamp(34px,4vw,54px);margin-bottom:16px}
+.walk li{display:grid;grid-template-columns:190px 1fr;gap:2px 18px;padding:13px 16px;border-top:1px solid var(--line)}
+.walk li.off{color:var(--soft)}
+.walk li.end+li{border-color:transparent}
+.walk li.end{background:var(--brand);color:#fff;border-color:transparent;border-radius:9px;padding-block:20px}
+.out .big{font-size:clamp(27px,3vw,38px);margin-bottom:16px}
 
 .res{margin-top:44px}
 .bar{display:grid;grid-template-columns:minmax(0,1fr) 92px;gap:6px 12px;align-items:end;margin-top:12px}
 .bar span{grid-column:1/-1;font-size:15px}
-.bar i{height:38px;color:var(--soft)}
-.bar b{font-size:32px;line-height:.85}
+.bar i{height:32px;color:var(--soft)}
+.bar b{font-size:25px}
 .res p{margin-top:12px}
 .res h3+p{margin-top:4px}
 .plain{list-style:none;margin-top:24px}
-.plain li{padding:14px 0;border-top:2px solid var(--line)}
+.plain li{padding:14px 0;border-top:1px solid var(--line)}
 dl{columns:2;column-gap:clamp(32px,6vw,96px);margin-top:32px}
-dl div{break-inside:avoid;padding:14px 0;border-top:2px solid var(--line)}
+dl div{break-inside:avoid;padding:14px 0;border-top:1px solid var(--line)}
 dt{font-weight:600}
 dd{color:var(--soft)}
-pre{overflow-x:auto;padding:22px;font-size:15px;line-height:1.7;margin:28px 0 20px}
+pre{overflow-x:auto;padding:22px;border-radius:14px;font-size:15px;line-height:1.7;margin:28px 0 20px}
 .go{display:flex;flex-wrap:wrap;gap:4px 26px;font-weight:600;margin-top:16px}
 .go a{padding:10px 0}
 
@@ -108,31 +109,30 @@ pre{overflow-x:auto;padding:22px;font-size:15px;line-height:1.7;margin:28px 0 20
 dl{columns:1}
 .walk li{grid-template-columns:1fr}
 .race{margin-inline:-8px}
-.pair h3{font-size:22px}.pair h3+p{min-height:6em}
+.pair h3{font-size:18px}.pair h3+p{min-height:6em}
 .slots{gap:3px}.slots span{font-size:14px}
 .last{min-height:6em}
-h2 .wide{font-stretch:112%}
 }
 </style>
 </head>
 <body>
-<header class="on-red grain hero">
+<header class="on-brand hero">
   <nav class="nav"><span class="big"><svg class="mark" viewBox="0 0 48 48" aria-hidden="true"><path fill="currentColor" d="M0 45h8v3H0zM10 42h8v6h-8zM20 36h8v12h-8zM30 24h8v24h-8zM40 0h8v48h-8z"/></svg>Softmaxx</span><span><a href="#results">Results</a><a href="#words">Glossary</a><a href="https://github.com/PranavTheSanapala/softmaxx">Code on GitHub</a></span></nav>
   <div class="star">
     <canvas id="wall" role="img" aria-label="A wall of slats. Each slat is a possible next word, and its height is how likely the model is to pick it."></canvas>
     <div class="say">
-      <h1>Remember what gets asked <span class="wide">again</span></h1>
+      <h1>Remember what gets asked again</h1>
       <p class="lead soft">Every question sent to an AI model costs money and time, even one it answered a minute ago. Softmaxx sits between an app and its model, reuses answers when it can, and learns which ones are worth keeping in limited memory.</p>
     </div>
     <div id="names" aria-hidden="true"></div>
   </div>
   <div class="heat">
     <label for="temp"><span id="tempv"></span><input type="range" id="temp" min="0" max="2" step="0.1" value="1"></label>
-    <p><b>“How do I reset my …”</b> Each slat is a possible next word, and white is the model's top choice. <span id="tempsay"></span> <span class="soft">Scores are made up; the math is the real softmax formula.</span></p>
+    <p><b>“How do I reset my …”</b> Each slat is a possible next word, and the lit one is the model's top choice. <span id="tempsay"></span> <span class="soft">Scores are made up; the math is the real softmax formula.</span></p>
   </div>
 
-  <section class="race on-black panel" aria-label="Live comparison of two memories">
-    <h2>Same questions, two <span class="wide">memories</span></h2>
+  <section class="race on-panel lift" aria-label="Live comparison of two memories">
+    <h2>Same questions, two memories</h2>
     <div class="now" style="margin-top:28px"><span>Incoming question</span><b id="in">&nbsp;</b><span id="kind" class="soft"></span></div>
     <div class="pair">
       <div><h3>Ordinary memory</h3><p class="small soft">Keeps every new answer, drops the one used longest ago.</p>
@@ -142,16 +142,16 @@ h2 .wide{font-stretch:112%}
     </div>
     <p class="big verdict" id="verdict"></p>
     <div class="dials">
-      <button id="play" class="btn solid">Pause</button><button id="step" class="btn">Next question</button>
+      <button id="play" class="btn btn-solid">Pause</button><button id="step" class="btn">Next question</button>
       <label for="oneoff"><span id="oneoffv"></span><input type="range" id="oneoff" min="0" max="80" step="10" value="40"></label>
       <label for="size"><span id="sizev"></span><input type="range" id="size" min="3" max="8" value="6"></label>
     </div>
-    <p class="small soft" style="margin-top:18px">White is a popular question. Red is a one-off that nobody will ask again. A taller slat was just reused. This is a simulation in your browser with made-up questions, using the same keep-or-skip rule as the Python code. It has already run 300 questions so the learning has settled.</p>
+    <p class="small soft" style="margin-top:18px">A warm slat is a popular question. A grey-blue one is a one-off that nobody will ask again. A taller slat was just reused. This is a simulation in your browser with made-up questions, using the same keep-or-skip rule as the Python code. It has already run 300 questions so the learning has settled.</p>
   </section>
 </header>
 
 <section class="band"><div class="in two idea">
-  <div><h2>Guess the odds of a repeat, then <span class="wide">update</span></h2>
+  <div><h2>Guess the odds of a repeat, then update</h2>
     <p>A normal cache treats every answer the same, so a flood of one-off questions pushes out the useful ones.</p>
     <p>Softmaxx starts out unsure about each type of traffic. Each time a question comes back, its odds go up. Each time one never returns, its odds go down. Answers below the cutoff are still delivered to the user. They just do not take up memory.</p>
     <p>In statistics the updated guess is called the <b>posterior</b>, a word you will see across the code and results.</p></div>
@@ -162,14 +162,14 @@ h2 .wide{font-stretch:112%}
 </div></section>
 
 <section class="band"><div class="in">
-  <h2>Follow one <span class="wide">question</span> through the system</h2>
+  <h2>Follow one question through the system</h2>
   <p class="lead">Memory is the first of several ways the gateway avoids work or shortens the wait. Pick a situation to see where it gets handled. Every step after exact memory and shared answers is optional and switched on in settings.</p>
   <div class="picks" id="picks" role="group" aria-label="Situation"></div>
   <div class="walk"><ol id="walk"></ol><div class="out" id="out" aria-live="polite"></div></div>
 </div></section>
 
 <section class="band" id="results" style="padding-top:0"><div class="in">
-  <h2>What it <span class="wide">changed</span>, and how that was measured</h2>
+  <h2>What it changed, and how that was measured</h2>
   <p class="lead">No result here comes from a live GPU. The simulator models a 7-billion-parameter AI model on one data-center GPU. The gateway tests run the real gateway code against a stand-in model. The numbers compare one strategy with another and do not promise production savings.</p>
   <div class="res two" id="res"></div>
 </div></section>
@@ -186,7 +186,7 @@ h2 .wide{font-stretch:112%}
 </div></section>
 
 <section class="band" id="words" style="padding-top:0"><div class="in">
-  <h2>The jargon in <span class="wide">plain</span> words</h2>
+  <h2>The jargon in plain words</h2>
   <dl>
     <div><dt>Inference</dt><dd>Running a trained AI model to get an answer. This project is about making inference cheaper and faster.</dd></div>
     <div><dt>Token</dt><dd>A chunk of text, roughly three quarters of an English word. Models read, write and charge by the token.</dd></div>
@@ -201,9 +201,9 @@ h2 .wide{font-stretch:112%}
   </dl>
 </div></section>
 
-<footer class="band on-red grain"><div class="in">
-  <h2>Try the <span class="wide">real</span> thing without a GPU</h2>
-  <pre class="on-black panel"><code>git clone https://github.com/PranavTheSanapala/softmaxx
+<footer class="band on-brand"><div class="in">
+  <h2>Try the real thing without a GPU</h2>
+  <pre class="on-panel lift"><code>git clone https://github.com/PranavTheSanapala/softmaxx
 cd softmaxx
 pip install -e ".[gateway]"
 softmaxx-demo</code></pre>
@@ -361,7 +361,7 @@ const cases = [
   ["Model is overloaded", 3, "Turned away quickly, with a time to retry", "Urgent chats go ahead of background jobs. A request that can no longer meet its deadline gets a fast \u201ctry again shortly\u201d so it does not waste model time."],
 ];
 function show(n) {
-  $("picks").innerHTML = cases.map((c, i) => `<button data-n="${i}" class="btn ${i === n ? "solid" : ""}" aria-pressed="${i === n}">${c[0]}</button>`).join("");
+  $("picks").innerHTML = cases.map((c, i) => `<button data-n="${i}" class="btn ${i === n ? "btn-solid" : ""}" aria-pressed="${i === n}">${c[0]}</button>`).join("");
   const [, end, head, text] = cases[n];
   $("walk").innerHTML = steps.map(([name, ask], i) =>
     `<li class="${i === end ? "end" : i > end ? "off" : ""}"><b>${name}</b><span>${ask}</span></li>`).join("");

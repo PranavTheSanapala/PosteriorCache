@@ -2,6 +2,9 @@
  * The slat wall: the picture Waitstate and Softmaxx share. Framework-free.
  * The page decides how tall each slat is and how much of it is lit; the wall
  * handles drawing, the sweep, the pointer, resizing and reduced motion.
+ *
+ * Colours come from CSS variables on the canvas or above it: --slat for the slats
+ * and --slat-lit for the lit part.
  */
 
 const PITCH = 15
@@ -20,6 +23,9 @@ export function createWall(canvas, first) {
   let phase = 0
   let pointer = null
   let push = 0
+  let lastPointer = 0
+  let slat = '#000'
+  let litColor = '#fff'
 
   const count = () => Math.max(1, Math.round(width / PITCH))
 
@@ -54,23 +60,35 @@ export function createWall(canvas, first) {
       const w = Math.max(1, pitch - GAP)
       const lit = Math.min(1, Math.max(0, view.lit(i, n)))
 
-      ctx.fillStyle = '#0c0a0b'
-      ctx.fillRect(x, top, w, h)
-      // Machined edge: a lighter left face gives the slats thickness.
-      ctx.fillStyle = 'rgb(255 255 255 / .17)'
-      ctx.fillRect(x, top, 1.5, h)
-      ctx.fillRect(x, top, w, 1.5)
+      const r = Math.min(3, w / 2)
+      ctx.fillStyle = slat
+      ctx.beginPath()
+      ctx.roundRect(x, top, w, h, [r, r, 0, 0])
+      ctx.fill()
+      // A lighter left face gives the slats thickness.
+      ctx.fillStyle = 'rgb(255 255 255 / .16)'
+      ctx.fillRect(x, top + r, 1.5, h)
       if (lit > 0) {
-        ctx.fillStyle = '#ffffff'
-        ctx.fillRect(x, top, w * lit, h)
+        ctx.fillStyle = litColor
+        ctx.beginPath()
+        ctx.roundRect(x, top, w * lit, h, [r, lit > 0.9 ? r : 0, 0, 0])
+        ctx.fill()
       }
     }
   }
 
-  let lastPointer = 0
   const loop = (now) => {
     draw(now, false)
     frame = requestAnimationFrame(loop)
+  }
+  const paint = () => {
+    const style = getComputedStyle(canvas)
+    const base = style.getPropertyValue('--slat').trim() || '#000'
+    litColor = style.getPropertyValue('--slat-lit').trim() || '#fff'
+    // Slats fade towards the floor, so the wall has some air in it.
+    slat = ctx.createLinearGradient(0, 0, 0, height)
+    slat.addColorStop(0, base)
+    slat.addColorStop(1, `color-mix(in srgb, ${base} 62%, transparent)`)
   }
   const start = () => {
     cancelAnimationFrame(frame)
@@ -87,7 +105,10 @@ export function createWall(canvas, first) {
     canvas.height = Math.round(height * ratio)
     ctx.setTransform(ratio, 0, 0, ratio, 0, 0)
     shown = []
-    if (width > 0) start()
+    if (width > 0) {
+      paint()
+      start()
+    }
   })
   resize.observe(canvas)
 
@@ -104,6 +125,13 @@ export function createWall(canvas, first) {
   canvas.addEventListener('pointermove', move)
   canvas.addEventListener('pointerleave', leave)
   still.addEventListener('change', start)
+  const dark = matchMedia('(prefers-color-scheme: dark)')
+  const retheme = () => {
+    if (width === 0) return
+    paint()
+    start()
+  }
+  dark.addEventListener('change', retheme)
 
   return {
     update(next) {
@@ -117,6 +145,7 @@ export function createWall(canvas, first) {
       canvas.removeEventListener('pointermove', move)
       canvas.removeEventListener('pointerleave', leave)
       still.removeEventListener('change', start)
+      dark.removeEventListener('change', retheme)
     },
   }
 }
