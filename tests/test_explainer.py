@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from softmax.gateway.response_cache import ResponseCache
+from softmaxx.gateway.response_cache import ResponseCache
 
 ROOT = Path(__file__).resolve().parent.parent
 PAGE = (ROOT / "docs" / "index.html").read_text(encoding="utf-8")
@@ -60,7 +60,7 @@ def test_results_match_the_files_they_cite():
 
 
 def test_links_into_the_repo_exist():
-    paths = re.findall(r"Softmax/blob/main/([\w./-]+)", PAGE)
+    paths = re.findall(r"softmaxx/blob/main/([\w./-]+)", PAGE)
     assert paths
     assert [p for p in paths if not (ROOT / p).exists()] == []
     ids = set(re.findall(r'id="([\w-]+)"', PAGE))

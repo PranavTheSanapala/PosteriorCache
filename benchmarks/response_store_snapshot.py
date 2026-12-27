@@ -18,7 +18,7 @@ import random
 import tempfile
 import time
 
-from softmax.gateway.responses import ResponseStore, chat_to_response
+from softmaxx.gateway.responses import ResponseStore, chat_to_response
 
 WORDS = [f"{a}{b}" for a in ("ka", "lo", "mi", "ren", "sto", "vu") for b in ("na", "ter", "sip", "dor", "el")]
 

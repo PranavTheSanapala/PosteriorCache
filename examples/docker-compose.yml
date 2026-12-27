@@ -1,15 +1,15 @@
 # Full local stack: gateway (mock backend, 2 replicas) + Prometheus + a demo client.
 #   docker compose -f examples/docker-compose.yml up --build
 #   gateway:    http://localhost:8080/v1/chat/completions  (/stats, /metrics)
-#   prometheus: http://localhost:9090  (try: rate(softmax_requests_total[1m]))
-# Point it at a real server instead with SOFTMAX_UPSTREAM=http://host:8000/v1.
+#   prometheus: http://localhost:9090  (try: rate(softmaxx_requests_total[1m]))
+# Point it at a real server instead with SOFTMAXX_UPSTREAM=http://host:8000/v1.
 services:
   gateway:
     build: ..
     environment:
-      SOFTMAX_UPSTREAM: ${SOFTMAX_UPSTREAM:-mock}
+      SOFTMAXX_UPSTREAM: ${SOFTMAXX_UPSTREAM:-mock}
     command:
-      - softmax-gateway
+      - softmaxx-gateway
       - --host=0.0.0.0
       - --port=8080
       - --mock-replicas=2
@@ -42,7 +42,7 @@ services:
 
   demo:
     build: ..
-    command: ["softmax-demo", "--url=http://gateway:8080", "--requests=500"]
+    command: ["softmaxx-demo", "--url=http://gateway:8080", "--requests=500"]
     depends_on:
       gateway:
         condition: service_healthy

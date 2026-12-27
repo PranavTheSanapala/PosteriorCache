@@ -225,7 +225,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument("--gpu-price", type=float, default=2.0, help="$ per GPU-hour")
     p.add_argument(
-        "--cost-model", help="cost model JSON from softmax-calibrate (default: built-in)"
+        "--cost-model", help="cost model JSON from softmaxx-calibrate (default: built-in)"
     )
     p.add_argument("--seed", type=int, default=0)
     return p

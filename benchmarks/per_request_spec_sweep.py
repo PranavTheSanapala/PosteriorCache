@@ -11,12 +11,12 @@ from __future__ import annotations
 
 import random
 
-from softmax.costmodel import CostModel
-from softmax.metrics import percentile, summarize
-from softmax.schedulers import ContinuousBatcher
-from softmax.simulator import EngineStats, simulate
-from softmax.speculative import AdaptiveSpeculation, PerRequestSpeculation
-from softmax.workload import poisson_workload
+from softmaxx.costmodel import CostModel
+from softmaxx.metrics import percentile, summarize
+from softmaxx.schedulers import ContinuousBatcher
+from softmaxx.simulator import EngineStats, simulate
+from softmaxx.speculative import AdaptiveSpeculation, PerRequestSpeculation
+from softmaxx.workload import poisson_workload
 
 ALPHA = {"code": 0.9, "chat": 0.65, "creative": 0.3}
 RATES = (2, 10, 30, 60)

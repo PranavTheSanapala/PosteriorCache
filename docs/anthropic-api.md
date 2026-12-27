@@ -45,13 +45,13 @@ vice versa (covered by `tests/test_gateway_anthropic.py`).
 `content_block_start/delta/stop` with `text_delta`, `thinking_delta`,
 `signature_delta` or `input_json_delta`,
 `message_delta` with stop reason and usage, `message_stop`). Cache hits are
-replayed as events too. Gateway headers (`X-Softmax`, `Age`,
+replayed as events too. Gateway headers (`X-Softmaxx`, `Age`,
 `Retry-After`) pass through, and errors use Anthropic's shape
 (`{"type": "error", "error": {"type": "rate_limit_error", ...}}`, with load
 shedding reported as `overloaded_error`).
 
 `/stats` reports `gateway.requests_by_api` and `/metrics` exports
-`softmax_api_requests_total{api="openai"|"anthropic"|"responses"}`.
+`softmaxx_api_requests_total{api="openai"|"anthropic"|"responses"}`.
 
 ## Documents
 
@@ -100,7 +100,7 @@ the Docker image has it).
   that crashes the reader ends only that process. Its text is kept in memory for the next question.
   With `--cache-scope tenant` tenants do not share it.
 * `count_tokens`, quotes and all caches see the text. `/stats` (`pdfs`) and
-  `softmax_pdfs_total` count what was read, reused and refused.
+  `softmaxx_pdfs_total` count what was read, reused and refused.
 
 Time added to a request, for generated PDFs with 50 lines of text a page, on the
 4-core development container:
@@ -208,7 +208,7 @@ turns and tool schemas, counted with the same estimator the gateway uses for
 usage (`prompt_tokens`, about 4 characters per token), so it matches the
 `usage.input_tokens` the request later reports. It never calls the backend.
 
-The reply also carries `X-Softmax-Preview`:
+The reply also carries `X-Softmaxx-Preview`:
 
 | value    | meaning                                                            |
 |----------|--------------------------------------------------------------------|
@@ -222,7 +222,7 @@ counts as a hit or as reuse evidence for posterior admission. A client can use
 it to budget a batch before sending, or to route uncached work elsewhere.
 Tenant API keys apply as on `/v1/messages`. `/stats` reports
 `gateway.count_tokens_previews` and `/metrics` exports
-`softmax_count_tokens_total{preview=...}`.
+`softmaxx_count_tokens_total{preview=...}`.
 
 ## Message batches
 

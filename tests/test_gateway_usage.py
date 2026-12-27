@@ -3,10 +3,10 @@ import json
 import pytest
 from fastapi.testclient import TestClient
 
-from softmax.gateway.app import create_app
-from softmax.gateway.backends import MockBackend
-from softmax.gateway.ledger import SpendLedger
-from softmax.gateway.response_cache import ResponseCache
+from softmaxx.gateway.app import create_app
+from softmaxx.gateway.backends import MockBackend
+from softmaxx.gateway.ledger import SpendLedger
+from softmaxx.gateway.response_cache import ResponseCache
 
 
 def body(text="hi", **extra):
@@ -18,7 +18,7 @@ def stream_usage(client, payload) -> tuple[str, dict]:
     payload = {**payload, "stream": True, "stream_options": {"include_usage": True}}
     with client.stream("POST", "/v1/chat/completions", json=payload) as r:
         lines = [ln for ln in r.iter_lines() if ln.startswith("data: {")]
-        outcome = r.headers["x-softmax"]
+        outcome = r.headers["x-softmaxx"]
     chunks = [json.loads(ln[len("data: "):]) for ln in lines]
     return outcome, next(c["usage"] for c in chunks if c.get("usage"))
 
@@ -29,32 +29,32 @@ def test_hit_bills_nothing_and_cache_keeps_original_usage():
     miss = client.post("/v1/chat/completions", json=body())
     hit = client.post("/v1/chat/completions", json=body())
     mu, hu = miss.json()["usage"], hit.json()["usage"]
-    assert mu["softmax"]["billed_tokens"] == mu["total_tokens"]
+    assert mu["softmaxx"]["billed_tokens"] == mu["total_tokens"]
     assert "prompt_tokens_details" not in mu
     assert hu["prompt_tokens_details"]["cached_tokens"] == hu["prompt_tokens"]
-    assert hu["softmax"] == {
+    assert hu["softmaxx"] == {
         "source": "hit", "billed_tokens": 0, "saved_tokens": hu["total_tokens"],
         "billed_dollars": 0.0, "saved_dollars": hu["total_tokens"] / 1e6,
     }
-    assert hit.headers["x-softmax-billed-tokens"] == "0"
-    assert int(hit.headers["x-softmax-saved-tokens"]) == hu["total_tokens"]
-    assert miss.headers["x-softmax-saved-tokens"] == "0"
+    assert hit.headers["x-softmaxx-billed-tokens"] == "0"
+    assert int(hit.headers["x-softmaxx-saved-tokens"]) == hu["total_tokens"]
+    assert miss.headers["x-softmaxx-saved-tokens"] == "0"
     # The stored entry is the backend's response, not the rewritten one.
     ((_, stored, _, _),) = cache._entries.values()
-    assert "softmax" not in stored["usage"]
+    assert "softmaxx" not in stored["usage"]
 
 
 def test_streamed_hit_reports_cached_usage():
     client = TestClient(create_app(MockBackend(time_scale=0)))
     outcome, usage = stream_usage(client, body("stream me"))
-    assert outcome == "miss" and usage["softmax"]["saved_tokens"] == 0
+    assert outcome == "miss" and usage["softmaxx"]["saved_tokens"] == 0
     outcome, usage = stream_usage(client, body("stream me"))
     assert outcome == "hit"
-    assert usage["softmax"]["billed_tokens"] == 0
+    assert usage["softmaxx"]["billed_tokens"] == 0
     assert usage["prompt_tokens_details"]["cached_tokens"] == usage["prompt_tokens"]
     # A third (plain) request still hits an entry without the extension baked in.
     third = client.post("/v1/chat/completions", json=body("stream me")).json()["usage"]
-    assert third["softmax"]["source"] == "hit"
+    assert third["softmaxx"]["source"] == "hit"
 
 
 def test_anthropic_hit_reports_cache_read_tokens():
@@ -72,16 +72,16 @@ def test_raw_usage_replays_original():
     miss = client.post("/v1/chat/completions", json=body())
     hit = client.post("/v1/chat/completions", json=body())
     assert hit.json() == miss.json()
-    assert "x-softmax-billed-tokens" not in hit.headers
+    assert "x-softmaxx-billed-tokens" not in hit.headers
 
 
 def test_cli_raw_usage_flag():
-    from softmax.gateway.__main__ import build_app, build_parser
+    from softmaxx.gateway.__main__ import build_app, build_parser
 
     client = TestClient(build_app(build_parser().parse_args(["--raw-usage"])))
     client.post("/v1/chat/completions", json=body())
     hit = client.post("/v1/chat/completions", json=body())
-    assert "softmax" not in hit.json()["usage"]
+    assert "softmaxx" not in hit.json()["usage"]
 
 
 @pytest.mark.parametrize("options", [None, {}, {"include_usage": False}])

@@ -1,11 +1,11 @@
 import math
 from collections import deque
 
-from softmax.costmodel import CostModel
-from softmax.metrics import slo_attainment
-from softmax.schedulers import ContinuousBatcher, SLOAwareBatcher
-from softmax.simulator import simulate
-from softmax.workload import Request, poisson_workload
+from softmaxx.costmodel import CostModel
+from softmaxx.metrics import slo_attainment
+from softmaxx.schedulers import ContinuousBatcher, SLOAwareBatcher
+from softmaxx.simulator import simulate
+from softmaxx.workload import Request, poisson_workload
 
 
 def req(i, arrival, category="default"):

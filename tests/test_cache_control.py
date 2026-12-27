@@ -2,8 +2,8 @@ import json
 
 import pytest
 
-from softmax.gateway.cache_control import DEFAULT, CacheDirectives, parse_cache_control
-from softmax.gateway.response_cache import ResponseCache
+from softmaxx.gateway.cache_control import DEFAULT, CacheDirectives, parse_cache_control
+from softmaxx.gateway.response_cache import ResponseCache
 
 
 class Clock:
@@ -29,10 +29,10 @@ def resp(text="a"):
         ({"cache-control": "max-age=0"}, CacheDirectives(no_cache=True, max_age=0.0)),
         ({"cache-control": "max-age=soon, private"}, DEFAULT),
         ({"pragma": "no-cache"}, CacheDirectives(no_cache=True)),
-        ({"x-softmax-ttl": "120"}, CacheDirectives(ttl=120.0)),
-        ({"x-softmax-ttl": "-5"}, DEFAULT),
+        ({"x-softmaxx-ttl": "120"}, CacheDirectives(ttl=120.0)),
+        ({"x-softmaxx-ttl": "-5"}, DEFAULT),
         (
-            {"cache-control": "no-cache, no-store", "x-softmax-ttl": "5"},
+            {"cache-control": "no-cache, no-store", "x-softmaxx-ttl": "5"},
             CacheDirectives(no_cache=True, no_store=True, ttl=5.0),
         ),
     ],

@@ -5,7 +5,7 @@ slots and a FIFO queue, like one GPU server. Traffic is 70% interactive chat
 (100-token prompt, 32 output tokens, 4 s deadline) and 30% batch
 summarisation (2,000-token prompt, 256 output tokens, 60 s deadline), sent
 with `temperature > 0` so nothing is served from cache. Each request carries
-its budget in `X-Softmax-Deadline-Ms`; "in SLO" means the end-to-end
+its budget in `X-Softmaxx-Deadline-Ms`; "in SLO" means the end-to-end
 latency met it. Latencies are the cost model's, scaled by 0.02 to run fast.
 
 | load | policy | interactive in SLO | interactive shed | batch in SLO | batch shed | goodput |

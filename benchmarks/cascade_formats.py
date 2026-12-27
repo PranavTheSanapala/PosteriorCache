@@ -16,7 +16,7 @@ from __future__ import annotations
 import asyncio
 import random
 
-from softmax.gateway.cascade import CascadeBackend, current_category
+from softmaxx.gateway.cascade import CascadeBackend, current_category
 
 COMPLIANCE = {  # schema collection: share of the small model's JSON that matches
     "GlaiveAI": 0.90,

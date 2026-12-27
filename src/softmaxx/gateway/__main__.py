@@ -1,4 +1,4 @@
-"""Run the gateway: ``softmax-gateway --upstream http://localhost:8000/v1``."""
+"""Run the gateway: ``softmaxx-gateway --upstream http://localhost:8000/v1``."""
 
 from __future__ import annotations
 
@@ -60,7 +60,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--config", help="TOML file with gateway settings; flags override it")
     p.add_argument(
         "--upstream",
-        default=os.environ.get("SOFTMAX_UPSTREAM", "mock"),
+        default=os.environ.get("SOFTMAXX_UPSTREAM", "mock"),
         help="OpenAI-compatible base URL (e.g. http://localhost:8000/v1), or 'mock'; "
         "a comma-separated list puts the replica router in front of several servers",
     )
@@ -469,7 +469,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--batch-reserve",
         type=int,
         default=0,
-        help="with --max-concurrency: backend slots that X-Softmax-Priority: batch "
+        help="with --max-concurrency: backend slots that X-Softmaxx-Priority: batch "
         "requests may never use, kept free for interactive traffic",
     )
     p.add_argument(
@@ -482,7 +482,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--slo-ms",
         type=float,
         default=None,
-        help="default deadline budget when no X-Softmax-Deadline-Ms header is sent",
+        help="default deadline budget when no X-Softmaxx-Deadline-Ms header is sent",
     )
     p.add_argument("--mock-time-scale", type=float, default=1.0)
     p.add_argument(
@@ -612,7 +612,7 @@ def build_app(args: argparse.Namespace):
             for scale in scales
         ]
     else:
-        key = os.environ.get("SOFTMAX_API_KEY")
+        key = os.environ.get("SOFTMAXX_API_KEY")
         urls = [u.strip() for u in args.upstream.split(",") if u.strip()]
         backends = [OpenAICompatibleBackend(u, key, args.upstream_timeout) for u in urls]
     backend = (
@@ -648,7 +648,7 @@ def build_app(args: argparse.Namespace):
         else:
             small = OpenAICompatibleBackend(
                 args.cascade_small,
-                os.environ.get("SOFTMAX_SMALL_API_KEY"),
+                os.environ.get("SOFTMAXX_SMALL_API_KEY"),
                 args.cascade_small_timeout or args.upstream_timeout,
             )
         backend = CascadeBackend(

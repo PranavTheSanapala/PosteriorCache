@@ -7,7 +7,7 @@ replica is a small continuous-batching simulator: every decode step gives all
 running requests one token, a step takes `0.4 ms x (1 + batch/16)` on the fast
 replica, and calls beyond a batch of 32 queue. 2,000 Poisson arrivals ask for
 16, 64 or 256 tokens, and each carries a deadline proportional to its size,
-passed to the router the way the gateway does (`X-Softmax-Deadline-Ms`
+passed to the router the way the gateway does (`X-Softmaxx-Deadline-Ms`
 or `--slo-ms`). Cost is price x completion tokens, relative to sending
 everything to the fast replica.
 
@@ -149,7 +149,7 @@ stay off by default.
 
 ## How it works
 
-`LatencyModel` (`src/softmax/gateway/costroute.py`) fits, per replica,
+`LatencyModel` (`src/softmaxx/gateway/costroute.py`) fits, per replica,
 `latency = a*max_tokens + b*max_tokens*calls + c*tokens_in_flight`, where
 `calls` is the mean concurrency the call ran under (measured by the router)
 by least squares over exponentially decayed sums (decay 0.98), with an active
@@ -165,11 +165,11 @@ are 1.0 ms idle), so at a 2 ms deadline it sent most traffic to the fast
 replica and cost more than least-loaded.
 
 `/stats` shows each replica's price and learned seconds per token;
-`/metrics` adds `softmax_routed_total{route="in_slo"|"slo_fallback"|"protected"}`,
-`softmax_router_cost_total` and
-`softmax_router_delay_inflicted_seconds_total`. Try it without GPUs:
+`/metrics` adds `softmaxx_routed_total{route="in_slo"|"slo_fallback"|"protected"}`,
+`softmaxx_router_cost_total` and
+`softmaxx_router_delay_inflicted_seconds_total`. Try it without GPUs:
 
 ```bash
-softmax-gateway --mock-replicas 3 --mock-replica-scales 1,2.5,2.5 \
+softmaxx-gateway --mock-replicas 3 --mock-replica-scales 1,2.5,2.5 \
   --route cost_slo --replica-prices 3,1,1 --slo-ms 2000
 ```

@@ -7,11 +7,11 @@ minor versions.
 
 ## Unreleased
 
-- Changed: the project is now called Softmax; it was PosteriorCache. Nothing
-  answers to the old name: the Python package is `softmax`, the commands are
-  `softmax-*`, request and reply headers are `X-Softmax-*`, metrics are
-  `softmax_*`, the usage block in replies is `softmax`, and the Docker variable is
-  `SOFTMAX_UPSTREAM`.
+- Changed: the project is now called Softmaxx; it was PosteriorCache. Nothing
+  answers to the old name: the Python package is `softmaxx`, the commands are
+  `softmaxx-*`, request and reply headers are `X-Softmaxx-*`, metrics are
+  `softmaxx_*`, the usage block in replies is `softmaxx`, and the Docker variable is
+  `SOFTMAXX_UPSTREAM`.
 - Changed: uploaded batch files and batch results are deleted after 30 days
   (`--batch-file-days`, 0 keeps them), and message batch results 29 days after the
   batch was made. They used to stay until a client deleted them. After an upgrade,
@@ -28,7 +28,7 @@ minor versions.
   `previous_response_id` when the line sets `store: true`.
 - Fixed: Batch API. `GET /v1/batches` ignored `after`, so an SDK paging through
   more than one page never stopped; lines ran as the anonymous tenant when the
-  tenant is named by `X-Softmax-Tenant`; a prompt with an unescaped U+2028
+  tenant is named by `X-Softmaxx-Tenant`; a prompt with an unescaped U+2028
   failed the whole file; a line with `stream: true` counted as completed with no
   usable answer (now a 400 for that line); a batch still running after 24 hours
   never expired.
@@ -80,14 +80,14 @@ minor versions.
 - Fixed: `--route cache_aware` did not see images, so conversations about
   different images looked alike and one about a large image looked short. It now
   sends follow-up questions to the replica that has already read the image.
-- New: `softmax-compare` measures a running model server with and without
+- New: `softmaxx-compare` measures a running model server with and without
   the gateway and writes a report. See
   [docs/gpu-benchmark.md](docs/gpu-benchmark.md).
 - New: `POST /v1/completions` (raw prompts, token ids, `suffix`, `echo`,
   `logprobs`), for model servers that serve it, also as a batch endpoint. Each
   prompt of a list is cached on its own. See
   [docs/completions-api.md](docs/completions-api.md).
-- Fixed: `softmax-loadgen` ignored a reasoning model's thinking when
+- Fixed: `softmaxx-loadgen` ignored a reasoning model's thinking when
   timing the first token, counted streams that broke midway as successes, ran at
   most 100 requests at once, and failed when `--base-url` ended in `/v1`. It also
   prints the first failure, and takes `--temperature` and `--ignore-eos`.
@@ -186,16 +186,16 @@ minor versions.
   the first was not cached at all.
 - New flag: `--cascade-small-timeout`, how long a request waits for the small
   model (default: `--upstream-timeout`).
-- New metrics: `softmax_batch_promoted_total`,
-  `softmax_cascade_format_rejected_total`,
-  `softmax_cascade_small_errors_total`,
-  `softmax_cascade_large_early_total`,
-  `softmax_cascade_large_timed_total`,
-  `softmax_cascade_small_late_total`,
-  `softmax_cascade_small_too_slow_total`,
-  `softmax_cascade_small_paused_total`,
-  `softmax_cascade_small_healthy` and
-  `softmax_snapshot_restored_cascade`.
+- New metrics: `softmaxx_batch_promoted_total`,
+  `softmaxx_cascade_format_rejected_total`,
+  `softmaxx_cascade_small_errors_total`,
+  `softmaxx_cascade_large_early_total`,
+  `softmaxx_cascade_large_timed_total`,
+  `softmaxx_cascade_small_late_total`,
+  `softmaxx_cascade_small_too_slow_total`,
+  `softmaxx_cascade_small_paused_total`,
+  `softmaxx_cascade_small_healthy` and
+  `softmaxx_snapshot_restored_cascade`.
 - CI runs `ruff check` with a pinned version; `pip install -e ".[dev]"` installs it.
 
 ## 1.0.0rc1 (2026-12-22)
@@ -226,15 +226,15 @@ testing and documentation.
 
 - Batching, chunked prefill, paged KV memory, prefill/decode disaggregation,
   speculative decoding and autoscaling, on an analytical cost model that
-  `softmax-calibrate` can fit to a real GPU.
+  `softmaxx-calibrate` can fit to a real GPU.
 - Prefix caches (radix, block-hash, two-tier, tenant-fair) with LRU, LFU and
   posterior policies, and replay of the Alibaba Qwen Bailian trace.
 
 ### Packaging
 
 - Every command has `--version`, and a running gateway reports its version in
-  `/stats` and as `softmax_build_info` in `/metrics`.
-- `softmax-gateway`, `-demo` and `-loadgen` name the install command when
+  `/stats` and as `softmaxx_build_info` in `/metrics`.
+- `softmaxx-gateway`, `-demo` and `-loadgen` name the install command when
   the `gateway` extra is missing, instead of failing with a traceback.
 - CI installs the built wheel in clean environments and runs every command.
 

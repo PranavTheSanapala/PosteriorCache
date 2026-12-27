@@ -1,4 +1,4 @@
-from softmax.gateway.lint import lint_request
+from softmaxx.gateway.lint import lint_request
 
 
 def rules(body):

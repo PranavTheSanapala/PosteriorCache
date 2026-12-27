@@ -10,14 +10,14 @@ Request path:
    decides whether it is worth keeping.
 
 Optionally, a semantic cache answers near-duplicate prompts after an exact
-miss. Every response carries an ``X-Softmax`` header: hit, semantic,
+miss. Every response carries an ``X-Softmaxx`` header: hit, semantic,
 miss, coalesced, bypass or shed.
 
 With ``scheduler`` set, backend calls (never cache hits) pass through a
 deadline-ordered admission queue. A request's deadline is its arrival time
-plus the ``X-Softmax-Deadline-Ms`` header, or the gateway's default
+plus the ``X-Softmaxx-Deadline-Ms`` header, or the gateway's default
 SLO; requests that cannot make it are shed with a 429. Requests sent with
-``X-Softmax-Priority: batch`` are offline work: they get no default
+``X-Softmaxx-Priority: batch`` are offline work: they get no default
 deadline, wait behind every interactive request and never use the scheduler's
 reserved slots (``batch_reserve``), so they only fill idle backend capacity.
 
@@ -33,13 +33,13 @@ before the first byte (so overload is still a clean 429) and held until the
 stream ends. Time to first token is recorded per outcome.
 
 With ``tenants`` set, each request is first attributed to a tenant (API key or
-``X-Softmax-Tenant``) and drawn from its request bucket; requests bound
+``X-Softmaxx-Tenant``) and drawn from its request bucket; requests bound
 for the backend also need token budget left. Over-limit requests get a 429
-(``X-Softmax: throttled``) with Retry-After, unknown keys a 401. Only
+(``X-Softmaxx: throttled``) with Retry-After, unknown keys a 401. Only
 backend tokens are charged, so cached answers do not consume a tenant's budget.
 
 Clients can steer the cache per request with ``Cache-Control`` (``no-cache``,
-``no-store``, ``max-age=N``) and ``X-Softmax-TTL``; see
+``no-store``, ``max-age=N``) and ``X-Softmaxx-TTL``; see
 :mod:`.cache_control`. Cache hits carry an ``Age`` header in seconds.
 """
 
@@ -143,9 +143,9 @@ from .usage import (
     wants_usage,
 )
 
-CATEGORY_HEADER = "x-softmax-category"
-DEADLINE_HEADER = "x-softmax-deadline-ms"
-PRIORITY_HEADER = "x-softmax-priority"
+CATEGORY_HEADER = "x-softmaxx-category"
+DEADLINE_HEADER = "x-softmaxx-deadline-ms"
+PRIORITY_HEADER = "x-softmaxx-priority"
 
 
 PROMPTS_AT_ONCE = 64  # of one /v1/completions request, upstream together
@@ -350,8 +350,8 @@ def create_app(
 
     ``honest_usage`` rewrites the ``usage`` of answers served without a backend
     call (hit, semantic, coalesced): the prompt is reported as cached tokens and
-    a ``softmax`` extension gives billed vs saved tokens (:mod:`.usage`),
-    with ``X-Softmax-Billed-Tokens``/``-Saved-Tokens`` headers on JSON
+    a ``softmaxx`` extension gives billed vs saved tokens (:mod:`.usage`),
+    with ``X-Softmaxx-Billed-Tokens``/``-Saved-Tokens`` headers on JSON
     replies. ``False`` replays the original usage untouched.
 
     ``ledger`` books every answer's billed and saved dollars per tenant, model
@@ -414,7 +414,7 @@ def create_app(
             if journal is not None:
                 await journal.stop()
 
-    app = FastAPI(title="Softmax gateway", version=__version__, lifespan=lifespan)
+    app = FastAPI(title="Softmaxx gateway", version=__version__, lifespan=lifespan)
     drain = DrainState()
     app.state.drain = drain
     metrics = GatewayMetrics(dollars_per_mtok)
@@ -519,7 +519,7 @@ def create_app(
             semantic.put(body, response, namespace)
 
     def reply_headers(outcome: str, age: float | None) -> dict[str, str]:
-        headers = {"X-Softmax": outcome}
+        headers = {"X-Softmaxx": outcome}
         if age is not None:
             headers["Age"] = str(int(age))
         return headers
@@ -826,7 +826,7 @@ def create_app(
         return JSONResponse(
             {"error": error},
             status_code=429,
-            headers={"X-Softmax": "shed", "Retry-After": "1"},
+            headers={"X-Softmaxx": "shed", "Retry-After": "1"},
         )
 
     @app.exception_handler(RateLimited)
@@ -841,7 +841,7 @@ def create_app(
             {"error": error},
             status_code=429,
             headers={
-                "X-Softmax": "throttled",
+                "X-Softmaxx": "throttled",
                 "Retry-After": str(max(1, math.ceil(exc.retry_after))),
             },
         )
@@ -869,7 +869,7 @@ def create_app(
             {"error": error},
             status_code=429,
             headers={
-                "X-Softmax": "throttled",
+                "X-Softmaxx": "throttled",
                 "Retry-After": str(max(1, math.ceil(exc.retry_after))),
             },
         )
@@ -888,7 +888,7 @@ def create_app(
         return JSONResponse(
             {"error": failure.error},
             status_code=failure.status,
-            headers={"X-Softmax": "upstream_error"} | failure.headers,
+            headers={"X-Softmaxx": "upstream_error"} | failure.headers,
         )
 
     def upstream_broke(exc: Exception) -> dict[str, Any]:
@@ -913,7 +913,7 @@ def create_app(
     async def time_requests(request: Request, call_next):
         start = time.perf_counter()
         response = await call_next(request)
-        outcome = response.headers.get("X-Softmax")
+        outcome = response.headers.get("X-Softmaxx")
         if outcome is not None:
             metrics.latency.setdefault(outcome, LatencyHistogram()).observe(
                 time.perf_counter() - start
@@ -1123,8 +1123,8 @@ def create_app(
         headers = passthrough_headers(responses[0])
         if len(responses) == 1:
             return headers
-        if len({r.headers["X-Softmax"] for r in responses}) > 1:
-            headers["x-softmax"] = "partial"
+        if len({r.headers["X-Softmaxx"] for r in responses}) > 1:
+            headers["x-softmaxx"] = "partial"
         for name, combine in (("age", max), (BILLED_HEADER, sum), (SAVED_HEADER, sum)):
             values = [int(r.headers[name]) for r in responses if name in r.headers]
             if values:
@@ -1264,7 +1264,7 @@ def create_app(
         """Anthropic ``messages.count_tokens``: ``{"input_tokens": n}`` for a
         Messages request, tools included, without calling the backend.
 
-        ``X-Softmax-Preview: hit|miss|bypass`` says whether the same
+        ``X-Softmaxx-Preview: hit|miss|bypass`` says whether the same
         request sent to ``/v1/messages`` now would be served from the exact
         cache (``Age`` on a hit), i.e. cost no backend tokens. The preview is
         read-only, so it never counts as reuse evidence."""
@@ -1295,7 +1295,7 @@ def create_app(
             age = cache.peek(cache_key(chat_body, inner)[0], max_age=cc.max_age)
             preview = "miss" if age is None else "hit"
         metrics.count_preview[preview] += 1
-        headers = {"X-Softmax-Preview": preview}
+        headers = {"X-Softmaxx-Preview": preview}
         if age is not None:
             headers["Age"] = str(int(age))
         return JSONResponse({"input_tokens": prompt_tokens(chat_body)}, headers=headers)
@@ -1356,7 +1356,7 @@ def create_app(
                 None if bound is None else bound * answers,
                 cached=preview in ("hit", "coalesced"),
             )
-        headers = {"X-Softmax-Preview": preview}
+        headers = {"X-Softmaxx-Preview": preview}
         if age is not None:
             headers["Age"] = str(int(age))
         return JSONResponse(out, headers=headers)
@@ -1370,8 +1370,8 @@ def create_app(
         """Answer a request whose items are cached one by one. ``serve(body,
         namespace, use_cache, upstream=, admit=, join=)`` is the service and
         ``call`` the backend method that computes missing items. The reply says
-        ``X-Softmax: hit|coalesced|partial|miss|bypass`` and
-        ``X-Softmax-Inputs-Cached: <served without upstream>/<inputs>``."""
+        ``X-Softmaxx: hit|coalesced|partial|miss|bypass`` and
+        ``X-Softmaxx-Inputs-Cached: <served without upstream>/<inputs>``."""
         request.state.arrival = scheduler.clock() if scheduler is not None else 0.0
         priority = request.headers.get(PRIORITY_HEADER, "interactive").strip().lower()
         if priority not in PRIORITIES:
@@ -1407,7 +1407,7 @@ def create_app(
             usage = {"prompt_tokens": out.upstream_tokens, "total_tokens": out.upstream_tokens}
             ledger.record(owner_of(request), body.get("model"), label, usage)
         headers = reply_headers(label, None)
-        headers["X-Softmax-Inputs-Cached"] = f"{out.inputs - out.upstream}/{out.inputs}"
+        headers["X-Softmaxx-Inputs-Cached"] = f"{out.inputs - out.upstream}/{out.inputs}"
         return JSONResponse(resp, headers=headers)
 
     async def _timed_call(call, body: dict) -> dict:
@@ -1485,7 +1485,7 @@ def create_app(
         return await list_models(backend)
 
     def model_card(model_id: str) -> dict[str, Any]:
-        return {"id": model_id, "object": "model", "created": 0, "owned_by": "softmax"}
+        return {"id": model_id, "object": "model", "created": 0, "owned_by": "softmaxx"}
 
     @app.get("/v1/models", response_model=None)
     async def list_served_models() -> dict[str, Any] | JSONResponse:
@@ -1587,415 +1587,415 @@ def render_prometheus(
 ) -> str:
     """Metrics in the Prometheus text exposition format."""
     lines = [
-        "# HELP softmax_build_info Always 1, labelled with the running version.",
-        "# TYPE softmax_build_info gauge",
-        f'softmax_build_info{{version="{__version__}"}} 1',
-        "# HELP softmax_requests_total Chat completion requests by cache outcome.",
-        "# TYPE softmax_requests_total counter",
+        "# HELP softmaxx_build_info Always 1, labelled with the running version.",
+        "# TYPE softmaxx_build_info gauge",
+        f'softmaxx_build_info{{version="{__version__}"}} 1',
+        "# HELP softmaxx_requests_total Chat completion requests by cache outcome.",
+        "# TYPE softmaxx_requests_total counter",
     ]
     for outcome, n in metrics.by_outcome.items():
-        lines.append(f'softmax_requests_total{{outcome="{outcome}"}} {n}')
+        lines.append(f'softmaxx_requests_total{{outcome="{outcome}"}} {n}')
     lines += [
-        "# HELP softmax_priority_requests_total Chat completion requests by priority class.",
-        "# TYPE softmax_priority_requests_total counter",
+        "# HELP softmaxx_priority_requests_total Chat completion requests by priority class.",
+        "# TYPE softmaxx_priority_requests_total counter",
     ]
     for priority, n in metrics.by_priority.items():
-        lines.append(f'softmax_priority_requests_total{{priority="{priority}"}} {n}')
+        lines.append(f'softmaxx_priority_requests_total{{priority="{priority}"}} {n}')
     lines += [
-        "# HELP softmax_api_requests_total Requests by client API (openai chat, anthropic messages, openai responses).",
-        "# TYPE softmax_api_requests_total counter",
-        *(f'softmax_api_requests_total{{api="{api}"}} {n}' for api, n in metrics.by_api.items()),
-        "# HELP softmax_count_tokens_total Token-count calls by cache preview.",
-        "# TYPE softmax_count_tokens_total counter",
-        *(f'softmax_count_tokens_total{{preview="{k}"}} {n}' for k, n in metrics.count_preview.items()),
-        "# HELP softmax_quotes_total Chat cost quotes by cache preview.",
-        "# TYPE softmax_quotes_total counter",
-        *(f'softmax_quotes_total{{preview="{k}"}} {n}' for k, n in metrics.quote_preview.items()),
+        "# HELP softmaxx_api_requests_total Requests by client API (openai chat, anthropic messages, openai responses).",
+        "# TYPE softmaxx_api_requests_total counter",
+        *(f'softmaxx_api_requests_total{{api="{api}"}} {n}' for api, n in metrics.by_api.items()),
+        "# HELP softmaxx_count_tokens_total Token-count calls by cache preview.",
+        "# TYPE softmaxx_count_tokens_total counter",
+        *(f'softmaxx_count_tokens_total{{preview="{k}"}} {n}' for k, n in metrics.count_preview.items()),
+        "# HELP softmaxx_quotes_total Chat cost quotes by cache preview.",
+        "# TYPE softmaxx_quotes_total counter",
+        *(f'softmaxx_quotes_total{{preview="{k}"}} {n}' for k, n in metrics.quote_preview.items()),
     ]
     c = cache.stats()
     lines += [
-        "# HELP softmax_backend_calls_total Requests forwarded to the backend.",
-        "# TYPE softmax_backend_calls_total counter",
-        f"softmax_backend_calls_total {metrics.backend_calls}",
-        "# HELP softmax_backend_seconds_total Time spent waiting on the backend.",
-        "# TYPE softmax_backend_seconds_total counter",
-        f"softmax_backend_seconds_total {metrics.backend_seconds:.6f}",
-        "# HELP softmax_saved_tokens_total Tokens served without a backend call.",
-        "# TYPE softmax_saved_tokens_total counter",
-        f"softmax_saved_tokens_total {metrics.saved_tokens}",
-        "# HELP softmax_cache_entries Responses currently cached.",
-        "# TYPE softmax_cache_entries gauge",
-        f"softmax_cache_entries {c['entries']}",
-        "# HELP softmax_admission_rejected_total Responses the admission policy skipped.",
-        "# TYPE softmax_admission_rejected_total counter",
-        f"softmax_admission_rejected_total {c['rejected']}",
-        "# HELP softmax_cache_evicted_total Cached responses evicted for space.",
-        "# TYPE softmax_cache_evicted_total counter",
-        f"softmax_cache_evicted_total {c['evicted']}",
-        "# HELP softmax_cache_owner_entries Cached responses per owning tenant.",
-        "# TYPE softmax_cache_owner_entries gauge",
-        *(f'softmax_cache_owner_entries{{owner="{o}"}} {n}' for o, n in c["owners"].items()),
-        "# HELP softmax_lint_findings_total Cache-busting prompt layouts seen.",
-        "# TYPE softmax_lint_findings_total counter",
-        f"softmax_lint_findings_total {metrics.lint_findings}",
-        "# HELP softmax_cache_control_total Requests carrying each cache directive.",
-        "# TYPE softmax_cache_control_total counter",
+        "# HELP softmaxx_backend_calls_total Requests forwarded to the backend.",
+        "# TYPE softmaxx_backend_calls_total counter",
+        f"softmaxx_backend_calls_total {metrics.backend_calls}",
+        "# HELP softmaxx_backend_seconds_total Time spent waiting on the backend.",
+        "# TYPE softmaxx_backend_seconds_total counter",
+        f"softmaxx_backend_seconds_total {metrics.backend_seconds:.6f}",
+        "# HELP softmaxx_saved_tokens_total Tokens served without a backend call.",
+        "# TYPE softmaxx_saved_tokens_total counter",
+        f"softmaxx_saved_tokens_total {metrics.saved_tokens}",
+        "# HELP softmaxx_cache_entries Responses currently cached.",
+        "# TYPE softmaxx_cache_entries gauge",
+        f"softmaxx_cache_entries {c['entries']}",
+        "# HELP softmaxx_admission_rejected_total Responses the admission policy skipped.",
+        "# TYPE softmaxx_admission_rejected_total counter",
+        f"softmaxx_admission_rejected_total {c['rejected']}",
+        "# HELP softmaxx_cache_evicted_total Cached responses evicted for space.",
+        "# TYPE softmaxx_cache_evicted_total counter",
+        f"softmaxx_cache_evicted_total {c['evicted']}",
+        "# HELP softmaxx_cache_owner_entries Cached responses per owning tenant.",
+        "# TYPE softmaxx_cache_owner_entries gauge",
+        *(f'softmaxx_cache_owner_entries{{owner="{o}"}} {n}' for o, n in c["owners"].items()),
+        "# HELP softmaxx_lint_findings_total Cache-busting prompt layouts seen.",
+        "# TYPE softmaxx_lint_findings_total counter",
+        f"softmaxx_lint_findings_total {metrics.lint_findings}",
+        "# HELP softmaxx_cache_control_total Requests carrying each cache directive.",
+        "# TYPE softmaxx_cache_control_total counter",
         *(
-            f'softmax_cache_control_total{{directive="{d}"}} {n}'
+            f'softmaxx_cache_control_total{{directive="{d}"}} {n}'
             for d, n in metrics.cache_control.items()
         ),
-        "# HELP softmax_cache_stale_total Cached answers refused as older than max-age.",
-        "# TYPE softmax_cache_stale_total counter",
-        f"softmax_cache_stale_total {c['stale']}",
-        "# HELP softmax_saved_dollars_total Estimated backend spend avoided.",
-        "# TYPE softmax_saved_dollars_total counter",
-        f"softmax_saved_dollars_total {metrics.saved_dollars:.6f}",
+        "# HELP softmaxx_cache_stale_total Cached answers refused as older than max-age.",
+        "# TYPE softmaxx_cache_stale_total counter",
+        f"softmaxx_cache_stale_total {c['stale']}",
+        "# HELP softmaxx_saved_dollars_total Estimated backend spend avoided.",
+        "# TYPE softmaxx_saved_dollars_total counter",
+        f"softmaxx_saved_dollars_total {metrics.saved_dollars:.6f}",
     ]
     if scheduler is not None:
         st = scheduler.stats()
         lines += [
-            "# HELP softmax_upstream_active Backend calls in flight.",
-            "# TYPE softmax_upstream_active gauge",
-            f"softmax_upstream_active {st['active']}",
-            "# HELP softmax_queue_depth Requests waiting for a backend slot.",
-            "# TYPE softmax_queue_depth gauge",
-            f"softmax_queue_depth {st['queue_depth']}",
-            "# HELP softmax_shed_total Requests refused by the scheduler.",
-            "# TYPE softmax_shed_total counter",
-            f'softmax_shed_total{{reason="queue_full"}} {st["shed_queue_full"]}',
-            f'softmax_shed_total{{reason="deadline"}} {st["shed_deadline"]}',
-            "# HELP softmax_queue_wait_seconds_total Time requests spent queued.",
-            "# TYPE softmax_queue_wait_seconds_total counter",
-            f"softmax_queue_wait_seconds_total {st['queue_wait_seconds']:.6f}",
-            "# HELP softmax_batch_active Batch-priority backend calls in flight.",
-            "# TYPE softmax_batch_active gauge",
-            f"softmax_batch_active {st['active_batch']}",
-            "# HELP softmax_batch_queue_depth Batch requests waiting for spare capacity.",
-            "# TYPE softmax_batch_queue_depth gauge",
-            f"softmax_batch_queue_depth {st['batch_queue_depth']}",
-            "# HELP softmax_batch_promoted_total Queued batch calls an interactive request joined.",
-            "# TYPE softmax_batch_promoted_total counter",
-            f"softmax_batch_promoted_total {st['promoted']}",
+            "# HELP softmaxx_upstream_active Backend calls in flight.",
+            "# TYPE softmaxx_upstream_active gauge",
+            f"softmaxx_upstream_active {st['active']}",
+            "# HELP softmaxx_queue_depth Requests waiting for a backend slot.",
+            "# TYPE softmaxx_queue_depth gauge",
+            f"softmaxx_queue_depth {st['queue_depth']}",
+            "# HELP softmaxx_shed_total Requests refused by the scheduler.",
+            "# TYPE softmaxx_shed_total counter",
+            f'softmaxx_shed_total{{reason="queue_full"}} {st["shed_queue_full"]}',
+            f'softmaxx_shed_total{{reason="deadline"}} {st["shed_deadline"]}',
+            "# HELP softmaxx_queue_wait_seconds_total Time requests spent queued.",
+            "# TYPE softmaxx_queue_wait_seconds_total counter",
+            f"softmaxx_queue_wait_seconds_total {st['queue_wait_seconds']:.6f}",
+            "# HELP softmaxx_batch_active Batch-priority backend calls in flight.",
+            "# TYPE softmaxx_batch_active gauge",
+            f"softmaxx_batch_active {st['active_batch']}",
+            "# HELP softmaxx_batch_queue_depth Batch requests waiting for spare capacity.",
+            "# TYPE softmaxx_batch_queue_depth gauge",
+            f"softmaxx_batch_queue_depth {st['batch_queue_depth']}",
+            "# HELP softmaxx_batch_promoted_total Queued batch calls an interactive request joined.",
+            "# TYPE softmaxx_batch_promoted_total counter",
+            f"softmaxx_batch_promoted_total {st['promoted']}",
         ]
     if router is not None:  # a ReplicaRouter's stats() method
         rs = router()
         lines += [
-            "# HELP softmax_routed_total Backend calls per replica and route kind.",
-            "# TYPE softmax_routed_total counter",
-            f'softmax_routed_total{{route="affinity"}} {rs["affinity_routes"]}',
-            f'softmax_routed_total{{route="balanced"}} {rs["balanced_routes"]}',
-            f'softmax_routed_total{{route="in_slo"}} {rs.get("slo_routes", 0)}',
-            f'softmax_routed_total{{route="slo_fallback"}} {rs.get("fallback_routes", 0)}',
-            f'softmax_routed_total{{route="protected"}} {rs.get("protected_routes", 0)}',
-            f'softmax_routed_total{{route="explore"}} {rs.get("explore_routes", 0)}',
-            "# HELP softmax_router_cost_total Price x completion tokens of answered calls.",
-            "# TYPE softmax_router_cost_total counter",
-            f"softmax_router_cost_total {rs.get('cost', 0.0)}",
-            "# HELP softmax_router_delay_inflicted_seconds_total Predicted delay "
+            "# HELP softmaxx_routed_total Backend calls per replica and route kind.",
+            "# TYPE softmaxx_routed_total counter",
+            f'softmaxx_routed_total{{route="affinity"}} {rs["affinity_routes"]}',
+            f'softmaxx_routed_total{{route="balanced"}} {rs["balanced_routes"]}',
+            f'softmaxx_routed_total{{route="in_slo"}} {rs.get("slo_routes", 0)}',
+            f'softmaxx_routed_total{{route="slo_fallback"}} {rs.get("fallback_routes", 0)}',
+            f'softmaxx_routed_total{{route="protected"}} {rs.get("protected_routes", 0)}',
+            f'softmaxx_routed_total{{route="explore"}} {rs.get("explore_routes", 0)}',
+            "# HELP softmaxx_router_cost_total Price x completion tokens of answered calls.",
+            "# TYPE softmaxx_router_cost_total counter",
+            f"softmaxx_router_cost_total {rs.get('cost', 0.0)}",
+            "# HELP softmaxx_router_delay_inflicted_seconds_total Predicted delay "
             "routed calls added to calls already in flight.",
-            "# TYPE softmax_router_delay_inflicted_seconds_total counter",
-            "softmax_router_delay_inflicted_seconds_total "
+            "# TYPE softmaxx_router_delay_inflicted_seconds_total counter",
+            "softmaxx_router_delay_inflicted_seconds_total "
             f"{rs.get('delay_inflicted_s', 0.0)}",
-            "# HELP softmax_replica_requests_total Backend calls sent to each replica.",
-            "# TYPE softmax_replica_requests_total counter",
+            "# HELP softmaxx_replica_requests_total Backend calls sent to each replica.",
+            "# TYPE softmaxx_replica_requests_total counter",
         ] + [
-            f'softmax_replica_requests_total{{replica="{i}"}} {r["requests"]}'
+            f'softmaxx_replica_requests_total{{replica="{i}"}} {r["requests"]}'
             for i, r in enumerate(rs["replicas"])
         ]
         lines += [
-            "# HELP softmax_replica_healthy 1 if the replica takes traffic, 0 if ejected.",
-            "# TYPE softmax_replica_healthy gauge",
+            "# HELP softmaxx_replica_healthy 1 if the replica takes traffic, 0 if ejected.",
+            "# TYPE softmaxx_replica_healthy gauge",
         ] + [
-            f'softmax_replica_healthy{{replica="{i}"}} {int(r["healthy"])}'
+            f'softmaxx_replica_healthy{{replica="{i}"}} {int(r["healthy"])}'
             for i, r in enumerate(rs["replicas"])
         ]
         lines += [
-            "# HELP softmax_replica_failures_total Failed backend calls per replica.",
-            "# TYPE softmax_replica_failures_total counter",
+            "# HELP softmaxx_replica_failures_total Failed backend calls per replica.",
+            "# TYPE softmaxx_replica_failures_total counter",
         ] + [
-            f'softmax_replica_failures_total{{replica="{i}"}} {r["failures"]}'
+            f'softmaxx_replica_failures_total{{replica="{i}"}} {r["failures"]}'
             for i, r in enumerate(rs["replicas"])
         ]
         lines += [
-            "# HELP softmax_router_retries_total Calls retried on another replica.",
-            "# TYPE softmax_router_retries_total counter",
-            f"softmax_router_retries_total {rs['retries']}",
-            "# HELP softmax_router_failed_total Requests that failed on every try.",
-            "# TYPE softmax_router_failed_total counter",
-            f"softmax_router_failed_total {rs['failed_requests']}",
+            "# HELP softmaxx_router_retries_total Calls retried on another replica.",
+            "# TYPE softmaxx_router_retries_total counter",
+            f"softmaxx_router_retries_total {rs['retries']}",
+            "# HELP softmaxx_router_failed_total Requests that failed on every try.",
+            "# TYPE softmaxx_router_failed_total counter",
+            f"softmaxx_router_failed_total {rs['failed_requests']}",
         ]
         if rs.get("hedging"):
             hs = rs["hedging"]
             lines += [
-                "# HELP softmax_hedges_total Hedged copies of slow calls, by outcome.",
-                "# TYPE softmax_hedges_total counter",
-                f'softmax_hedges_total{{outcome="won"}} {hs["hedge_wins"]}',
-                f'softmax_hedges_total{{outcome="lost"}} {hs["hedges"] - hs["hedge_wins"]}',
-                f'softmax_hedges_total{{outcome="over_budget"}} {hs["denied"]}',
+                "# HELP softmaxx_hedges_total Hedged copies of slow calls, by outcome.",
+                "# TYPE softmaxx_hedges_total counter",
+                f'softmaxx_hedges_total{{outcome="won"}} {hs["hedge_wins"]}',
+                f'softmaxx_hedges_total{{outcome="lost"}} {hs["hedges"] - hs["hedge_wins"]}',
+                f'softmaxx_hedges_total{{outcome="over_budget"}} {hs["denied"]}',
             ]
     if tenants is not None:
         rows = tenants.stats()
         lines += [
-            "# HELP softmax_tenant_requests_total Requests admitted per tenant.",
-            "# TYPE softmax_tenant_requests_total counter",
-        ] + [f'softmax_tenant_requests_total{{tenant="{t}"}} {r["requests"]}' for t, r in rows.items()]
+            "# HELP softmaxx_tenant_requests_total Requests admitted per tenant.",
+            "# TYPE softmaxx_tenant_requests_total counter",
+        ] + [f'softmaxx_tenant_requests_total{{tenant="{t}"}} {r["requests"]}' for t, r in rows.items()]
         lines += [
-            "# HELP softmax_tenant_throttled_total Requests refused by tenant limits.",
-            "# TYPE softmax_tenant_throttled_total counter",
-        ] + [f'softmax_tenant_throttled_total{{tenant="{t}"}} {r["throttled"]}' for t, r in rows.items()]
+            "# HELP softmaxx_tenant_throttled_total Requests refused by tenant limits.",
+            "# TYPE softmaxx_tenant_throttled_total counter",
+        ] + [f'softmaxx_tenant_throttled_total{{tenant="{t}"}} {r["throttled"]}' for t, r in rows.items()]
         lines += [
-            "# HELP softmax_tenant_tokens_total Tokens per tenant, by who paid for them.",
-            "# TYPE softmax_tenant_tokens_total counter",
+            "# HELP softmaxx_tenant_tokens_total Tokens per tenant, by who paid for them.",
+            "# TYPE softmaxx_tenant_tokens_total counter",
         ]
         for t, r in rows.items():
             lines += [
-                f'softmax_tenant_tokens_total{{tenant="{t}",source="backend"}} {r["backend_tokens"]}',
-                f'softmax_tenant_tokens_total{{tenant="{t}",source="cache"}} {r["saved_tokens"]}',
+                f'softmaxx_tenant_tokens_total{{tenant="{t}",source="backend"}} {r["backend_tokens"]}',
+                f'softmaxx_tenant_tokens_total{{tenant="{t}",source="cache"}} {r["saved_tokens"]}',
             ]
     if ledger is not None:
         lines += [
-            "# HELP softmax_tenant_dollars_total Dollars per tenant: billed by the backend or saved by caches.",
-            "# TYPE softmax_tenant_dollars_total counter",
+            "# HELP softmaxx_tenant_dollars_total Dollars per tenant: billed by the backend or saved by caches.",
+            "# TYPE softmaxx_tenant_dollars_total counter",
         ]
         for t in ledger.tenants():
             tot = ledger.totals(t)
             lines += [
-                f'softmax_tenant_dollars_total{{tenant="{t}",kind="billed"}} {tot["billed_dollars"]}',
-                f'softmax_tenant_dollars_total{{tenant="{t}",kind="saved"}} {tot["saved_dollars"]}',
+                f'softmaxx_tenant_dollars_total{{tenant="{t}",kind="billed"}} {tot["billed_dollars"]}',
+                f'softmaxx_tenant_dollars_total{{tenant="{t}",kind="saved"}} {tot["saved_dollars"]}',
             ]
         lines += [
-            "# HELP softmax_spend_cap_refused_total Backend-bound requests refused by a dollar cap.",
-            "# TYPE softmax_spend_cap_refused_total counter",
-            f"softmax_spend_cap_refused_total {ledger.refused}",
+            "# HELP softmaxx_spend_cap_refused_total Backend-bound requests refused by a dollar cap.",
+            "# TYPE softmaxx_spend_cap_refused_total counter",
+            f"softmaxx_spend_cap_refused_total {ledger.refused}",
         ]
     if journal is not None:
         lines += [
-            "# HELP softmax_ledger_journal_flushes_total Appends of changed spend rows to the ledger journal.",
-            "# TYPE softmax_ledger_journal_flushes_total counter",
-            f"softmax_ledger_journal_flushes_total {journal.flushes}",
-            "# HELP softmax_ledger_journal_failures_total Ledger or journal writes that failed (retried).",
-            "# TYPE softmax_ledger_journal_failures_total counter",
-            f"softmax_ledger_journal_failures_total {journal.failures}",
-            "# HELP softmax_ledger_rows Spend rows held (per hour, or per day once folded).",
-            "# TYPE softmax_ledger_rows gauge",
-            f"softmax_ledger_rows {len(journal.ledger.rows)}",
+            "# HELP softmaxx_ledger_journal_flushes_total Appends of changed spend rows to the ledger journal.",
+            "# TYPE softmaxx_ledger_journal_flushes_total counter",
+            f"softmaxx_ledger_journal_flushes_total {journal.flushes}",
+            "# HELP softmaxx_ledger_journal_failures_total Ledger or journal writes that failed (retried).",
+            "# TYPE softmaxx_ledger_journal_failures_total counter",
+            f"softmaxx_ledger_journal_failures_total {journal.failures}",
+            "# HELP softmaxx_ledger_rows Spend rows held (per hour, or per day once folded).",
+            "# TYPE softmaxx_ledger_rows gauge",
+            f"softmaxx_ledger_rows {len(journal.ledger.rows)}",
         ]
     lines += [
-        "# HELP softmax_streams_total Streaming (SSE) responses, and those cut short.",
-        "# TYPE softmax_streams_total counter",
-        f'softmax_streams_total{{state="started"}} {metrics.streams}',
-        f'softmax_streams_total{{state="aborted"}} {metrics.streams_aborted}',
-        "# HELP softmax_aborted_stream_billed_tokens_total Backend tokens billed for streams the client left early.",
-        "# TYPE softmax_aborted_stream_billed_tokens_total counter",
-        f"softmax_aborted_stream_billed_tokens_total {metrics.aborted_billed_tokens}",
-        "# HELP softmax_orphaned_streams_total Shared streamed misses every client left, by fate.",
-        "# TYPE softmax_orphaned_streams_total counter",
-        *(f'softmax_orphaned_streams_total{{action="{k}"}} {v}' for k, v in metrics.orphans.items()),
+        "# HELP softmaxx_streams_total Streaming (SSE) responses, and those cut short.",
+        "# TYPE softmaxx_streams_total counter",
+        f'softmaxx_streams_total{{state="started"}} {metrics.streams}',
+        f'softmaxx_streams_total{{state="aborted"}} {metrics.streams_aborted}',
+        "# HELP softmaxx_aborted_stream_billed_tokens_total Backend tokens billed for streams the client left early.",
+        "# TYPE softmaxx_aborted_stream_billed_tokens_total counter",
+        f"softmaxx_aborted_stream_billed_tokens_total {metrics.aborted_billed_tokens}",
+        "# HELP softmaxx_orphaned_streams_total Shared streamed misses every client left, by fate.",
+        "# TYPE softmaxx_orphaned_streams_total counter",
+        *(f'softmaxx_orphaned_streams_total{{action="{k}"}} {v}' for k, v in metrics.orphans.items()),
     ]
     if snapshot is not None:
         lines += [
-            "# HELP softmax_snapshot_restored_entries Cache entries restored at startup.",
-            "# TYPE softmax_snapshot_restored_entries gauge",
-            f"softmax_snapshot_restored_entries {snapshot.restored}",
-            "# HELP softmax_snapshot_saves_total Cache snapshots written, and failures.",
-            "# TYPE softmax_snapshot_saves_total counter",
-            f'softmax_snapshot_saves_total{{result="ok"}} {snapshot.saves}',
-            f'softmax_snapshot_saves_total{{result="failed"}} {snapshot.failures}',
-            "# HELP softmax_snapshot_restored_embeddings Embedding vectors restored at startup.",
-            "# TYPE softmax_snapshot_restored_embeddings gauge",
-            f"softmax_snapshot_restored_embeddings {snapshot.embeddings_restored}",
-            "# HELP softmax_snapshot_restored_rerank Rerank scores restored at startup.",
-            "# TYPE softmax_snapshot_restored_rerank gauge",
-            f"softmax_snapshot_restored_rerank {snapshot.rerank_restored}",
-            "# HELP softmax_snapshot_restored_semantic Semantic cache entries and verifier bins restored at startup.",
-            "# TYPE softmax_snapshot_restored_semantic gauge",
-            f'softmax_snapshot_restored_semantic{{kind="entries"}} {snapshot.semantic_restored}',
-            "softmax_snapshot_restored_semantic{kind=\"verifier_bins\"} "
+            "# HELP softmaxx_snapshot_restored_entries Cache entries restored at startup.",
+            "# TYPE softmaxx_snapshot_restored_entries gauge",
+            f"softmaxx_snapshot_restored_entries {snapshot.restored}",
+            "# HELP softmaxx_snapshot_saves_total Cache snapshots written, and failures.",
+            "# TYPE softmaxx_snapshot_saves_total counter",
+            f'softmaxx_snapshot_saves_total{{result="ok"}} {snapshot.saves}',
+            f'softmaxx_snapshot_saves_total{{result="failed"}} {snapshot.failures}',
+            "# HELP softmaxx_snapshot_restored_embeddings Embedding vectors restored at startup.",
+            "# TYPE softmaxx_snapshot_restored_embeddings gauge",
+            f"softmaxx_snapshot_restored_embeddings {snapshot.embeddings_restored}",
+            "# HELP softmaxx_snapshot_restored_rerank Rerank scores restored at startup.",
+            "# TYPE softmaxx_snapshot_restored_rerank gauge",
+            f"softmaxx_snapshot_restored_rerank {snapshot.rerank_restored}",
+            "# HELP softmaxx_snapshot_restored_semantic Semantic cache entries and verifier bins restored at startup.",
+            "# TYPE softmaxx_snapshot_restored_semantic gauge",
+            f'softmaxx_snapshot_restored_semantic{{kind="entries"}} {snapshot.semantic_restored}',
+            "softmaxx_snapshot_restored_semantic{kind=\"verifier_bins\"} "
             f"{snapshot.semantic.verifier_bins_restored if snapshot.semantic is not None else 0}",
-            "# HELP softmax_snapshot_restored_responses Stored /v1/responses conversations restored at startup.",
-            "# TYPE softmax_snapshot_restored_responses gauge",
-            f"softmax_snapshot_restored_responses {snapshot.responses_restored}",
-            "# HELP softmax_snapshot_restored_cascade Categories whose small-model record was restored at startup.",
-            "# TYPE softmax_snapshot_restored_cascade gauge",
-            f"softmax_snapshot_restored_cascade {snapshot.cascade_restored}",
+            "# HELP softmaxx_snapshot_restored_responses Stored /v1/responses conversations restored at startup.",
+            "# TYPE softmaxx_snapshot_restored_responses gauge",
+            f"softmaxx_snapshot_restored_responses {snapshot.responses_restored}",
+            "# HELP softmaxx_snapshot_restored_cascade Categories whose small-model record was restored at startup.",
+            "# TYPE softmaxx_snapshot_restored_cascade gauge",
+            f"softmaxx_snapshot_restored_cascade {snapshot.cascade_restored}",
         ]
     if batches is not None:
         bs = batches.stats()
         lines += [
-            "# HELP softmax_batches Batch API batches by status.",
-            "# TYPE softmax_batches gauge",
+            "# HELP softmaxx_batches Batch API batches by status.",
+            "# TYPE softmaxx_batches gauge",
         ]
-        lines += [f'softmax_batches{{status="{k}"}} {v}' for k, v in sorted(bs["batches"].items())]
+        lines += [f'softmaxx_batches{{status="{k}"}} {v}' for k, v in sorted(bs["batches"].items())]
         lines += [
-            "# HELP softmax_batch_files Files the Batch API keeps: uploads, requests and results.",
-            "# TYPE softmax_batch_files gauge",
-            f"softmax_batch_files {bs['files']}",
-            "# HELP softmax_batch_file_bytes Size of those files.",
-            "# TYPE softmax_batch_file_bytes gauge",
-            f"softmax_batch_file_bytes {bs['file_bytes']}",
-            "# HELP softmax_batch_files_expired_total Files deleted at the end of their time.",
-            "# TYPE softmax_batch_files_expired_total counter",
-            f"softmax_batch_files_expired_total {bs['expired_files']}",
+            "# HELP softmaxx_batch_files Files the Batch API keeps: uploads, requests and results.",
+            "# TYPE softmaxx_batch_files gauge",
+            f"softmaxx_batch_files {bs['files']}",
+            "# HELP softmaxx_batch_file_bytes Size of those files.",
+            "# TYPE softmaxx_batch_file_bytes gauge",
+            f"softmaxx_batch_file_bytes {bs['file_bytes']}",
+            "# HELP softmaxx_batch_files_expired_total Files deleted at the end of their time.",
+            "# TYPE softmaxx_batch_files_expired_total counter",
+            f"softmaxx_batch_files_expired_total {bs['expired_files']}",
         ]
         lines += [
-            "# HELP softmax_batch_lines_total Batch lines sent, by upstream status.",
-            "# TYPE softmax_batch_lines_total counter",
+            "# HELP softmaxx_batch_lines_total Batch lines sent, by upstream status.",
+            "# TYPE softmaxx_batch_lines_total counter",
         ]
-        lines += [f'softmax_batch_lines_total{{status="{k}"}} {v}' for k, v in sorted(bs["lines"].items())]
+        lines += [f'softmaxx_batch_lines_total{{status="{k}"}} {v}' for k, v in sorted(bs["lines"].items())]
         lines += [
-            "# HELP softmax_batch_resumed_lines_total Batch lines after a restart: resent or kept from the journal.",
-            "# TYPE softmax_batch_resumed_lines_total counter",
-            f'softmax_batch_resumed_lines_total{{action="resent"}} {bs["resumed_lines"]}',
-            f'softmax_batch_resumed_lines_total{{action="kept"}} {bs["skipped_lines"]}',
+            "# HELP softmaxx_batch_resumed_lines_total Batch lines after a restart: resent or kept from the journal.",
+            "# TYPE softmaxx_batch_resumed_lines_total counter",
+            f'softmaxx_batch_resumed_lines_total{{action="resent"}} {bs["resumed_lines"]}',
+            f'softmaxx_batch_resumed_lines_total{{action="kept"}} {bs["skipped_lines"]}',
         ]
     if embeddings is not None:
         es = embeddings.stats()
         lines += [
-            "# HELP softmax_embedding_inputs_total Embedding inputs by how they were served.",
-            "# TYPE softmax_embedding_inputs_total counter",
+            "# HELP softmaxx_embedding_inputs_total Embedding inputs by how they were served.",
+            "# TYPE softmaxx_embedding_inputs_total counter",
         ]
         for k in ("hits", "coalesced", "duplicates", "upstream_inputs"):
-            lines.append(f'softmax_embedding_inputs_total{{outcome="{k.removesuffix("_inputs")}"}} {es[k]}')
+            lines.append(f'softmaxx_embedding_inputs_total{{outcome="{k.removesuffix("_inputs")}"}} {es[k]}')
         lines += [
-            "# HELP softmax_embedding_upstream_calls_total Upstream embedding calls.",
-            "# TYPE softmax_embedding_upstream_calls_total counter",
-            f"softmax_embedding_upstream_calls_total {es['upstream_calls']}",
-            "# HELP softmax_embedding_cache_entries Cached embedding vectors.",
-            "# TYPE softmax_embedding_cache_entries gauge",
-            f"softmax_embedding_cache_entries {es['entries']}",
+            "# HELP softmaxx_embedding_upstream_calls_total Upstream embedding calls.",
+            "# TYPE softmaxx_embedding_upstream_calls_total counter",
+            f"softmaxx_embedding_upstream_calls_total {es['upstream_calls']}",
+            "# HELP softmaxx_embedding_cache_entries Cached embedding vectors.",
+            "# TYPE softmaxx_embedding_cache_entries gauge",
+            f"softmaxx_embedding_cache_entries {es['entries']}",
         ]
     if rerank is not None:
         rs = rerank.stats()
         lines += [
-            "# HELP softmax_rerank_requests_total Requests for scores by API.",
-            "# TYPE softmax_rerank_requests_total counter",
-            f'softmax_rerank_requests_total{{api="rerank"}} {rs["requests"] - rs["score_requests"]}',
-            f'softmax_rerank_requests_total{{api="score"}} {rs["score_requests"]}',
-            "# HELP softmax_rerank_documents_total Documents to rank or score by how it was done.",
-            "# TYPE softmax_rerank_documents_total counter",
+            "# HELP softmaxx_rerank_requests_total Requests for scores by API.",
+            "# TYPE softmaxx_rerank_requests_total counter",
+            f'softmaxx_rerank_requests_total{{api="rerank"}} {rs["requests"] - rs["score_requests"]}',
+            f'softmaxx_rerank_requests_total{{api="score"}} {rs["score_requests"]}',
+            "# HELP softmaxx_rerank_documents_total Documents to rank or score by how it was done.",
+            "# TYPE softmaxx_rerank_documents_total counter",
         ]
         for k in ("hits", "coalesced", "duplicates", "upstream_inputs"):
-            lines.append(f'softmax_rerank_documents_total{{outcome="{k.removesuffix("_inputs")}"}} {rs[k]}')
+            lines.append(f'softmaxx_rerank_documents_total{{outcome="{k.removesuffix("_inputs")}"}} {rs[k]}')
         lines += [
-            "# HELP softmax_rerank_upstream_calls_total Upstream rerank calls.",
-            "# TYPE softmax_rerank_upstream_calls_total counter",
-            f"softmax_rerank_upstream_calls_total {rs['upstream_calls']}",
-            "# HELP softmax_rerank_cache_entries Cached rerank scores.",
-            "# TYPE softmax_rerank_cache_entries gauge",
-            f"softmax_rerank_cache_entries {rs['entries']}",
+            "# HELP softmaxx_rerank_upstream_calls_total Upstream rerank calls.",
+            "# TYPE softmaxx_rerank_upstream_calls_total counter",
+            f"softmaxx_rerank_upstream_calls_total {rs['upstream_calls']}",
+            "# HELP softmaxx_rerank_cache_entries Cached rerank scores.",
+            "# TYPE softmaxx_rerank_cache_entries gauge",
+            f"softmaxx_rerank_cache_entries {rs['entries']}",
         ]
     if semantic is not None and semantic.verifier is not None:
         vs = semantic.verifier.stats()
         lines += [
-            "# HELP softmax_semantic_decisions_total Verified semantic candidates by decision.",
-            "# TYPE softmax_semantic_decisions_total counter",
+            "# HELP softmaxx_semantic_decisions_total Verified semantic candidates by decision.",
+            "# TYPE softmaxx_semantic_decisions_total counter",
         ]
         lines += [
-            f'softmax_semantic_decisions_total{{decision="{d}"}} {n}'
+            f'softmaxx_semantic_decisions_total{{decision="{d}"}} {n}'
             for d, n in vs["decisions"].items()
         ]
         lines += [
-            "# HELP softmax_semantic_labels_total Candidates labelled by a backend answer.",
-            "# TYPE softmax_semantic_labels_total counter",
+            "# HELP softmaxx_semantic_labels_total Candidates labelled by a backend answer.",
+            "# TYPE softmaxx_semantic_labels_total counter",
         ]
-        lines += [f'softmax_semantic_labels_total{{label="{k}"}} {n}' for k, n in vs["labels"].items()]
+        lines += [f'softmaxx_semantic_labels_total{{label="{k}"}} {n}' for k, n in vs["labels"].items()]
         lines += [
-            "# HELP softmax_semantic_judge_info Judge that labels verified semantic candidates.",
-            "# TYPE softmax_semantic_judge_info gauge",
-            f'softmax_semantic_judge_info{{judge="{vs["judge"]}"}} 1',
-        ]
-        lines += [
-            "# HELP softmax_semantic_threshold Lowest similarity served per category.",
-            "# TYPE softmax_semantic_threshold gauge",
+            "# HELP softmaxx_semantic_judge_info Judge that labels verified semantic candidates.",
+            "# TYPE softmaxx_semantic_judge_info gauge",
+            f'softmaxx_semantic_judge_info{{judge="{vs["judge"]}"}} 1',
         ]
         lines += [
-            f'softmax_semantic_threshold{{category="{c}"}} {t}'
+            "# HELP softmaxx_semantic_threshold Lowest similarity served per category.",
+            "# TYPE softmaxx_semantic_threshold gauge",
+        ]
+        lines += [
+            f'softmaxx_semantic_threshold{{category="{c}"}} {t}'
             for c, t in vs["thresholds"].items() if t is not None
         ]
     if cascade is not None:  # a CascadeBackend's cascade_stats() method
         cs = cascade()
         lines += [
-            "# HELP softmax_cascade_total Cascaded requests by how they were answered.",
-            "# TYPE softmax_cascade_total counter",
-            f'softmax_cascade_total{{route="small_accepted"}} {cs["small_accepted"]}',
-            f'softmax_cascade_total{{route="escalated"}} {cs["escalated"]}',
-            f'softmax_cascade_total{{route="direct_large"}} {cs["direct_large"]}',
-            "# HELP softmax_cascade_format_rejected_total Small replies escalated only for "
+            "# HELP softmaxx_cascade_total Cascaded requests by how they were answered.",
+            "# TYPE softmaxx_cascade_total counter",
+            f'softmaxx_cascade_total{{route="small_accepted"}} {cs["small_accepted"]}',
+            f'softmaxx_cascade_total{{route="escalated"}} {cs["escalated"]}',
+            f'softmaxx_cascade_total{{route="direct_large"}} {cs["direct_large"]}',
+            "# HELP softmaxx_cascade_format_rejected_total Small replies escalated only for "
             "breaking the request's JSON format or tool schemas.",
-            "# TYPE softmax_cascade_format_rejected_total counter",
-            f'softmax_cascade_format_rejected_total {cs["format_rejected"]}',
-            "# HELP softmax_cascade_small_errors_total Small calls the large model took "
+            "# TYPE softmaxx_cascade_format_rejected_total counter",
+            f'softmaxx_cascade_format_rejected_total {cs["format_rejected"]}',
+            "# HELP softmaxx_cascade_small_errors_total Small calls the large model took "
             "over: request refused by the small server, the server failed, or it was silent until "
             "the large model had answered.",
-            "# TYPE softmax_cascade_small_errors_total counter",
-            f'softmax_cascade_small_errors_total{{kind="refused"}} {cs["small_refused"]}',
-            f'softmax_cascade_small_errors_total{{kind="failed"}} {cs["small_failed"]}',
-            f'softmax_cascade_small_errors_total{{kind="overtaken"}} {cs["small_overtaken"]}',
-            "# HELP softmax_cascade_large_early_total Large calls started while the small "
+            "# TYPE softmaxx_cascade_small_errors_total counter",
+            f'softmaxx_cascade_small_errors_total{{kind="refused"}} {cs["small_refused"]}',
+            f'softmaxx_cascade_small_errors_total{{kind="failed"}} {cs["small_failed"]}',
+            f'softmaxx_cascade_small_errors_total{{kind="overtaken"}} {cs["small_overtaken"]}',
+            "# HELP softmaxx_cascade_large_early_total Large calls started while the small "
             "model was still silent.",
-            "# TYPE softmax_cascade_large_early_total counter",
-            f'softmax_cascade_large_early_total {cs["large_early"]}',
-            "# HELP softmax_cascade_large_timed_total Large calls made only to learn how long "
+            "# TYPE softmaxx_cascade_large_early_total counter",
+            f'softmaxx_cascade_large_early_total {cs["large_early"]}',
+            "# HELP softmaxx_cascade_large_timed_total Large calls made only to learn how long "
             "the large model takes.",
-            "# TYPE softmax_cascade_large_timed_total counter",
-            f'softmax_cascade_large_timed_total {cs["large_timed"]}',
-            "# HELP softmax_cascade_small_late_total Overtaken small calls left running that "
+            "# TYPE softmaxx_cascade_large_timed_total counter",
+            f'softmaxx_cascade_large_timed_total {cs["large_timed"]}',
+            "# HELP softmaxx_cascade_small_late_total Overtaken small calls left running that "
             "did answer: the small model is slow, not silent.",
-            "# TYPE softmax_cascade_small_late_total counter",
-            f'softmax_cascade_small_late_total {cs["small_late"]}',
-            "# HELP softmax_cascade_small_too_slow_total Small replies that were used although "
+            "# TYPE softmaxx_cascade_small_late_total counter",
+            f'softmaxx_cascade_small_late_total {cs["small_late"]}',
+            "# HELP softmaxx_cascade_small_too_slow_total Small replies that were used although "
             "they took longer than --cascade-max-slowdown allows.",
-            "# TYPE softmax_cascade_small_too_slow_total counter",
-            f'softmax_cascade_small_too_slow_total {cs["small_too_slow"]}',
-            "# HELP softmax_cascade_small_paused_total Requests sent straight to the large "
+            "# TYPE softmaxx_cascade_small_too_slow_total counter",
+            f'softmaxx_cascade_small_too_slow_total {cs["small_too_slow"]}',
+            "# HELP softmaxx_cascade_small_paused_total Requests sent straight to the large "
             "model because the small one's server was failing.",
-            "# TYPE softmax_cascade_small_paused_total counter",
-            f'softmax_cascade_small_paused_total {cs["small_paused"]}',
-            "# HELP softmax_cascade_small_healthy 0 while the small model is paused.",
-            "# TYPE softmax_cascade_small_healthy gauge",
-            f'softmax_cascade_small_healthy {int(cs["small_healthy"])}',
-            "# HELP softmax_cascade_stream_total Early-commit small streams by outcome.",
-            "# TYPE softmax_cascade_stream_total counter",
-            f'softmax_cascade_stream_total{{outcome="committed"}} {cs["stream_committed"]}',
-            f'softmax_cascade_stream_total{{outcome="aborted"}} {cs["stream_aborted"]}',
-            "# HELP softmax_cascade_tokens_total Backend tokens spent per model tier.",
-            "# TYPE softmax_cascade_tokens_total counter",
-            f'softmax_cascade_tokens_total{{tier="small"}} {cs["small_tokens"]}',
-            f'softmax_cascade_tokens_total{{tier="large"}} {cs["large_tokens"]}',
-            "# HELP softmax_cascade_acceptance Posterior mean small-model acceptance.",
-            "# TYPE softmax_cascade_acceptance gauge",
+            "# TYPE softmaxx_cascade_small_paused_total counter",
+            f'softmaxx_cascade_small_paused_total {cs["small_paused"]}',
+            "# HELP softmaxx_cascade_small_healthy 0 while the small model is paused.",
+            "# TYPE softmaxx_cascade_small_healthy gauge",
+            f'softmaxx_cascade_small_healthy {int(cs["small_healthy"])}',
+            "# HELP softmaxx_cascade_stream_total Early-commit small streams by outcome.",
+            "# TYPE softmaxx_cascade_stream_total counter",
+            f'softmaxx_cascade_stream_total{{outcome="committed"}} {cs["stream_committed"]}',
+            f'softmaxx_cascade_stream_total{{outcome="aborted"}} {cs["stream_aborted"]}',
+            "# HELP softmaxx_cascade_tokens_total Backend tokens spent per model tier.",
+            "# TYPE softmaxx_cascade_tokens_total counter",
+            f'softmaxx_cascade_tokens_total{{tier="small"}} {cs["small_tokens"]}',
+            f'softmaxx_cascade_tokens_total{{tier="large"}} {cs["large_tokens"]}',
+            "# HELP softmaxx_cascade_acceptance Posterior mean small-model acceptance.",
+            "# TYPE softmaxx_cascade_acceptance gauge",
         ]
         lines += [
-            f'softmax_cascade_acceptance{{category="{c}"}} {p}'
+            f'softmaxx_cascade_acceptance{{category="{c}"}} {p}'
             for c, p in cs["acceptance"].items()
         ]
     lines += _histogram(
-        "softmax_request_seconds",
+        "softmaxx_request_seconds",
         "Gateway latency by cache outcome (headers sent, for streams).",
         metrics.latency,
     )
     if drain is not None:
         lines += [
-            "# HELP softmax_draining 1 once the gateway is shutting down and wants no new traffic.",
-            "# TYPE softmax_draining gauge",
-            f"softmax_draining {int(drain.draining)}",
-            "# HELP softmax_http_in_flight API requests being answered, open streams included.",
-            "# TYPE softmax_http_in_flight gauge",
-            f"softmax_http_in_flight {drain.in_flight}",
+            "# HELP softmaxx_draining 1 once the gateway is shutting down and wants no new traffic.",
+            "# TYPE softmaxx_draining gauge",
+            f"softmaxx_draining {int(drain.draining)}",
+            "# HELP softmaxx_http_in_flight API requests being answered, open streams included.",
+            "# TYPE softmaxx_http_in_flight gauge",
+            f"softmaxx_http_in_flight {drain.in_flight}",
         ]
     if pdfs is not None:
         lines += [
-            "# HELP softmax_pdfs_total PDFs in requests: read, reused from an earlier request, or unreadable.",
-            "# TYPE softmax_pdfs_total counter",
-            f'softmax_pdfs_total{{result="read"}} {pdfs.read}',
-            f'softmax_pdfs_total{{result="reused"}} {pdfs.reused}',
-            f'softmax_pdfs_total{{result="failed"}} {pdfs.failed}',
-            "# HELP softmax_pdf_read_seconds_total Time spent reading PDFs.",
-            "# TYPE softmax_pdf_read_seconds_total counter",
-            f"softmax_pdf_read_seconds_total {pdfs.seconds:.6f}",
+            "# HELP softmaxx_pdfs_total PDFs in requests: read, reused from an earlier request, or unreadable.",
+            "# TYPE softmaxx_pdfs_total counter",
+            f'softmaxx_pdfs_total{{result="read"}} {pdfs.read}',
+            f'softmaxx_pdfs_total{{result="reused"}} {pdfs.reused}',
+            f'softmaxx_pdfs_total{{result="failed"}} {pdfs.failed}',
+            "# HELP softmaxx_pdf_read_seconds_total Time spent reading PDFs.",
+            "# TYPE softmaxx_pdf_read_seconds_total counter",
+            f"softmaxx_pdf_read_seconds_total {pdfs.seconds:.6f}",
         ]
     lines += _histogram(
-        "softmax_ttft_seconds",
+        "softmaxx_ttft_seconds",
         "Time to first streamed chunk by cache outcome.",
         metrics.ttft,
     )

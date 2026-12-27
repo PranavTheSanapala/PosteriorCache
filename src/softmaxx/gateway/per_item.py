@@ -132,7 +132,7 @@ class ItemOutcome:
 
     @property
     def label(self) -> str:
-        """``X-Softmax`` value: hit, coalesced, miss or partial."""
+        """``X-Softmaxx`` value: hit, coalesced, miss or partial."""
         if self.upstream == 0:
             return "coalesced" if self.coalesced else "hit"
         return "miss" if self.upstream + self.duplicates == self.inputs else "partial"

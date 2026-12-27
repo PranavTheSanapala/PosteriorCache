@@ -8,13 +8,13 @@ import pytest
 from fastapi.testclient import TestClient
 from settling import settle
 
-from softmax.gateway.app import create_app
-from softmax.gateway.backends import MockBackend, OpenAICompatibleBackend
-from softmax.gateway.cascade import CascadeBackend
-from softmax.gateway.errors import BadRequest
-from softmax.gateway.ledger import SpendLedger
-from softmax.gateway.rerank import RerankService
-from softmax.gateway.router import ReplicaRouter
+from softmaxx.gateway.app import create_app
+from softmaxx.gateway.backends import MockBackend, OpenAICompatibleBackend
+from softmaxx.gateway.cascade import CascadeBackend
+from softmaxx.gateway.errors import BadRequest
+from softmaxx.gateway.ledger import SpendLedger
+from softmaxx.gateway.rerank import RerankService
+from softmaxx.gateway.router import ReplicaRouter
 
 DOCS = ["paris is the capital of france", "berlin has many lakes", "the capital of france is paris"]
 ASK = {"model": "r", "queries": "capital of france", "documents": DOCS}
@@ -176,18 +176,18 @@ def test_gateway_serves_scores_from_what_rerank_cached():
     client = TestClient(create_app(backend))
     client.post("/v1/rerank", json=RANK)
     r = client.post("/v1/score", json=ASK)
-    assert r.status_code == 200 and r.headers["x-softmax"] == "hit"
+    assert r.status_code == 200 and r.headers["x-softmaxx"] == "hit"
     assert r.json()["object"] == "list" and scores(r.json()) == scores(direct(ASK))
     r = client.post("/score", json={**ASK, "documents": [*DOCS, "new"]})
-    assert r.headers["x-softmax"] == "partial"
-    assert r.headers["x-softmax-inputs-cached"] == "3/4"
+    assert r.headers["x-softmaxx"] == "partial"
+    assert r.headers["x-softmaxx-inputs-cached"] == "3/4"
     r = client.post("/score", json=ASK, headers={"Cache-Control": "no-store"})
-    assert r.headers["x-softmax"] == "bypass" and len(backend.seen) == 2
+    assert r.headers["x-softmaxx"] == "bypass" and len(backend.seen) == 2
     stats = client.get("/stats").json()["rerank"]
     assert (stats["requests"], stats["score_requests"]) == (4, 3)
     metrics = client.get("/metrics").text
-    assert 'softmax_rerank_requests_total{api="rerank"} 1' in metrics
-    assert 'softmax_rerank_requests_total{api="score"} 3' in metrics
+    assert 'softmaxx_rerank_requests_total{api="rerank"} 1' in metrics
+    assert 'softmaxx_rerank_requests_total{api="score"} 3' in metrics
 
 
 @pytest.mark.parametrize("change", BAD, ids=json.dumps)

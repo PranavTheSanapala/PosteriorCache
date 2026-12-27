@@ -22,9 +22,9 @@ import asyncio
 import json
 import random
 
-from softmax.costmodel import CostModel
-from softmax.gateway.backends import MockBackend
-from softmax.gateway.rerank import RerankService
+from softmaxx.costmodel import CostModel
+from softmaxx.gateway.backends import MockBackend
+from softmaxx.gateway.rerank import RerankService
 
 CHUNKS = 4000
 CHUNK_CHARS = 800  # ~200 tokens

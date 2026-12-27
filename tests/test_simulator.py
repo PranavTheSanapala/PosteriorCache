@@ -2,11 +2,11 @@ from collections import deque
 
 import pytest
 
-from softmax.costmodel import CostModel
-from softmax.metrics import summarize
-from softmax.schedulers import ContinuousBatcher, StaticBatcher
-from softmax.simulator import simulate
-from softmax.workload import Request, poisson_workload
+from softmaxx.costmodel import CostModel
+from softmaxx.metrics import summarize
+from softmaxx.schedulers import ContinuousBatcher, StaticBatcher
+from softmaxx.simulator import simulate
+from softmaxx.workload import Request, poisson_workload
 
 
 def test_single_request_timing():
@@ -85,7 +85,7 @@ def test_cache_hits_beyond_prefix_and_release_hook():
 
 
 def test_engine_stats_and_busy_cost():
-    from softmax.simulator import EngineStats
+    from softmaxx.simulator import EngineStats
 
     cm = CostModel()
     reqs = poisson_workload(100, rate=2, seed=8)
@@ -99,8 +99,8 @@ def test_engine_stats_and_busy_cost():
 
 
 def test_speculative_decoding_completes_exact_tokens_and_speeds_up_light_load():
-    from softmax.simulator import EngineStats
-    from softmax.speculative import SpeculativeDecoding
+    from softmaxx.simulator import EngineStats
+    from softmaxx.speculative import SpeculativeDecoding
 
     reqs = poisson_workload(100, rate=2, seed=3)
     cm = CostModel()
@@ -115,7 +115,7 @@ def test_speculative_decoding_completes_exact_tokens_and_speeds_up_light_load():
 
 
 def test_speculative_decoding_respects_kv_capacity():
-    from softmax.speculative import SpeculativeDecoding
+    from softmaxx.speculative import SpeculativeDecoding
 
     reqs = poisson_workload(60, rate=50, seed=1)
     out = simulate(
@@ -140,8 +140,8 @@ MIXED_ALPHA = {"code": 0.9, "chat": 0.65, "creative": 0.3}
 
 
 def test_adaptive_speculation_completes_and_learns_in_simulation():
-    from softmax.simulator import EngineStats
-    from softmax.speculative import AdaptiveSpeculation
+    from softmaxx.simulator import EngineStats
+    from softmaxx.speculative import AdaptiveSpeculation
 
     reqs = _mixed_categories(poisson_workload(150, rate=2, seed=4))
     ad = AdaptiveSpeculation(alpha_by_category=MIXED_ALPHA, seed=0)
@@ -153,7 +153,7 @@ def test_adaptive_speculation_completes_and_learns_in_simulation():
 
 
 def test_adaptive_speculation_beats_fixed_k_under_heavy_load():
-    from softmax.speculative import AdaptiveSpeculation, SpeculativeDecoding
+    from softmaxx.speculative import AdaptiveSpeculation, SpeculativeDecoding
 
     reqs = _mixed_categories(poisson_workload(400, rate=40, seed=5))
     cm = CostModel()
@@ -167,8 +167,8 @@ def test_adaptive_speculation_beats_fixed_k_under_heavy_load():
 
 
 def test_per_request_speculation_cuts_tpot_on_mixed_traffic():
-    from softmax.simulator import EngineStats
-    from softmax.speculative import AdaptiveSpeculation, PerRequestSpeculation
+    from softmaxx.simulator import EngineStats
+    from softmaxx.speculative import AdaptiveSpeculation, PerRequestSpeculation
 
     alpha = {"code": 0.9, "chat": 0.65, "creative": 0.3}
     reqs = _mixed_categories(poisson_workload(300, rate=30, seed=0))

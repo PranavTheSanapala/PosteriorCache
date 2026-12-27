@@ -43,7 +43,7 @@ ANTHROPIC_VERSION = "2023-06-01"
 # Starts the signature of every thinking block made here. With
 # ``display: omitted`` the block's text is empty and the reasoning follows
 # this prefix in base64, so a tool loop still gets it back.
-SIGNATURE_PREFIX = "softmax.1."
+SIGNATURE_PREFIX = "softmaxx.1."
 
 STOP_REASONS = {
     "stop": "end_turn",

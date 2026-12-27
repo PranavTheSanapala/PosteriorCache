@@ -105,7 +105,7 @@ the 30 days. Without `--cache-snapshot` the store is memory only.
   identified by their raw key, which is then in the file too.
 
 `/stats` reports `responses.stored` and `snapshot.responses_restored`; `/metrics` counts requests as
-`softmax_api_requests_total{api="responses"}`.
+`softmaxx_api_requests_total{api="responses"}`.
 
 ## Limits
 

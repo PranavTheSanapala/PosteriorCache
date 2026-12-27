@@ -1,8 +1,8 @@
 # Benchmarking a live endpoint
 
-`softmax-loadgen` drives any OpenAI-compatible `/v1/chat/completions`
+`softmaxx-loadgen` drives any OpenAI-compatible `/v1/chat/completions`
 server (vLLM, SGLang, TGI, llama.cpp server, a hosted API, or the
-Softmax gateway) with streaming requests and records per request:
+Softmaxx gateway) with streaming requests and records per request:
 
 - **TTFT**: time from send to the first generated text,
 - **TPOT**: `(E2E - TTFT) / (output_tokens - 1)`,
@@ -15,10 +15,10 @@ Token counts come from the server's `usage` chunk
 ```bash
 pip install -e ".[gateway]"
 # Closed-loop concurrency sweep, appending one summary per run
-softmax-loadgen --base-url http://localhost:8000 --model meta-llama/Llama-3.1-8B-Instruct \
+softmaxx-loadgen --base-url http://localhost:8000 --model meta-llama/Llama-3.1-8B-Instruct \
     --num-prompts 200 --concurrency 1 8 32 --out live.jsonl
 # Open loop: Poisson arrivals at 5 req/s
-softmax-loadgen --base-url http://localhost:8000 --rate 5 --concurrency 64
+softmaxx-loadgen --base-url http://localhost:8000 --rate 5 --concurrency 64
 ```
 
 `OPENAI_API_KEY` is sent as a bearer token when set.
@@ -39,7 +39,7 @@ names (`completed`, `total_input_tokens`, `mean_ttft_ms`, `mean_tpot_ms`,
 fed straight to the cost-model fit, for servers that have no `vllm bench`:
 
 ```bash
-softmax-calibrate live.jsonl -o calibration/cost_model.json
+softmaxx-calibrate live.jsonl -o calibration/cost_model.json
 ```
 
 For a clean prefill fit, use `--n-prefixes` equal to `--num-prompts` (or turn

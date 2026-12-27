@@ -2,7 +2,7 @@ import time
 
 import pytest
 
-from softmax.gateway.formats import (
+from softmaxx.gateway.formats import (
     cannot_be_json,
     format_problem,
     parse_json,

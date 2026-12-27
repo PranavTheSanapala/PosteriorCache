@@ -7,11 +7,11 @@ import struct
 import pytest
 from fastapi.testclient import TestClient
 
-from softmax.gateway.app import create_app
-from softmax.gateway.audio import Base64Bytes, audio_seconds
-from softmax.gateway.backends import MockBackend, prompt_text, prompt_tokens
-from softmax.gateway.media import part_tokens
-from softmax.gateway.router import ReplicaRouter
+from softmaxx.gateway.app import create_app
+from softmaxx.gateway.audio import Base64Bytes, audio_seconds
+from softmaxx.gateway.backends import MockBackend, prompt_text, prompt_tokens
+from softmaxx.gateway.media import part_tokens
+from softmaxx.gateway.router import ReplicaRouter
 
 
 def b64(data):

@@ -1,4 +1,4 @@
--- The model of BlockHashCache (src/softmax/cache/blockhash.py).
+-- The model of BlockHashCache (src/softmaxx/cache/blockhash.py).
 --
 -- A cache is the list of its blocks, each with its pin count, least recently used first: the
 -- order of the Python class's OrderedDict. A block is named by a number, which stands for the

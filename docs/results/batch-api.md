@@ -11,7 +11,7 @@ SLO for 180 s. At t=0 an eval job starts: 600 requests of 256 tokens over
   gateway calls and retries 429s after 250 ms.
 - **Batch API**: the same lines uploaded as JSONL (`POST /v1/files`) and run
   with `POST /v1/batches`; each line is replayed through the gateway as
-  `X-Softmax-Priority: batch`, 16 at a time, with `r` slots that batch
+  `X-Softmaxx-Priority: batch`, 16 at a time, with `r` slots that batch
   work may never take.
 
 | chat req/s | setup | chat in SLO | chat p50 (ms) | chat p99 (ms) | job lines ok | job done (s) | backend calls |
@@ -83,5 +83,5 @@ until a client deletes them.
 - A batch that is still running keeps its input, also over a restart.
 - A batch stays listed until 90 days after it ended, without its files.
 - Expired files are gone for clients at once and deleted from disk within 10
-  minutes. `/metrics` has `softmax_batch_files`,
-  `softmax_batch_file_bytes` and `softmax_batch_files_expired_total`.
+  minutes. `/metrics` has `softmaxx_batch_files`,
+  `softmaxx_batch_file_bytes` and `softmaxx_batch_files_expired_total`.

@@ -1,15 +1,15 @@
 from collections import deque
 
-from softmax.cache import LRUPrefixCache, RadixCache
-from softmax.costmodel import CostModel
-from softmax.metrics import summarize
-from softmax.schedulers import (
+from softmaxx.cache import LRUPrefixCache, RadixCache
+from softmaxx.costmodel import CostModel
+from softmaxx.metrics import summarize
+from softmaxx.schedulers import (
     ContinuousBatcher,
     LongestPrefixBatcher,
     cached_prefix_len,
 )
-from softmax.simulator import simulate
-from softmax.workload import Request, session_workload
+from softmaxx.simulator import simulate
+from softmaxx.workload import Request, session_workload
 
 
 def tok_req(i, tokens, arrival=0.0):

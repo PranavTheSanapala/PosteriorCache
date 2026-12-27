@@ -17,10 +17,10 @@ import asyncio
 import random
 import time
 
-from softmax.gateway.backends import MockBackend, approx_tokens, prompt_text
-from softmax.gateway.hedging import HedgePolicy
-from softmax.gateway.router import ReplicaRouter
-from softmax.metrics import percentile
+from softmaxx.gateway.backends import MockBackend, approx_tokens, prompt_text
+from softmaxx.gateway.hedging import HedgePolicy
+from softmaxx.gateway.router import ReplicaRouter
+from softmaxx.metrics import percentile
 
 REPLICAS = 4
 N_REQUESTS = 3000

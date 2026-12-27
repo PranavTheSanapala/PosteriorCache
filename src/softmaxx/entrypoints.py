@@ -1,4 +1,4 @@
-"""Console-script wrappers shared by every ``softmax-*`` command.
+"""Console-script wrappers shared by every ``softmaxx-*`` command.
 
 The simulator has no dependencies, but the gateway, the demo and the load
 generator need the ``gateway`` extra. Without it their imports fail with a
@@ -15,8 +15,8 @@ from . import __version__
 
 # Not on PyPI, so the hint has to name the repository.
 INSTALL_HINT = (
-    "pip install 'softmax[gateway] @ "
-    "git+https://github.com/PranavTheSanapala/Softmax'"
+    "pip install 'softmaxx[gateway] @ "
+    "git+https://github.com/PranavTheSanapala/softmaxx'"
 )
 
 # Top-level modules that the ``gateway`` extra installs.
@@ -26,12 +26,12 @@ GATEWAY_MODULES = frozenset(
 
 
 def add_version_flag(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("--version", action="version", version=f"softmax {__version__}")
+    parser.add_argument("--version", action="version", version=f"softmaxx {__version__}")
 
 
 def _run(module: str) -> None:
     try:
-        import_module(f"softmax.{module}").main()
+        import_module(f"softmaxx.{module}").main()
     except ModuleNotFoundError as exc:
         missing = (exc.name or "").partition(".")[0]
         if missing not in GATEWAY_MODULES:

@@ -5,10 +5,10 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from softmax.gateway.app import create_app
-from softmax.gateway.backends import MockBackend
-from softmax.gateway.response_cache import ResponseCache
-from softmax.gateway.snapshot import CacheSnapshotter
+from softmaxx.gateway.app import create_app
+from softmaxx.gateway.backends import MockBackend
+from softmaxx.gateway.response_cache import ResponseCache
+from softmaxx.gateway.snapshot import CacheSnapshotter
 
 
 def body(text="hi"):
@@ -27,18 +27,18 @@ def test_restart_serves_hits_from_the_snapshot(tmp_path):
     app, backend = gateway(path)
     with TestClient(app) as client:
         for q in ("a", "b", "c"):
-            assert client.post("/v1/chat/completions", json=body(q)).headers["x-softmax"] == "miss"
+            assert client.post("/v1/chat/completions", json=body(q)).headers["x-softmaxx"] == "miss"
     assert path.exists()  # written on shutdown
 
     app2, backend2 = gateway(path)
     with TestClient(app2) as client:
         r = client.post("/v1/chat/completions", json=body("b"))
-        assert r.headers["x-softmax"] == "hit"
+        assert r.headers["x-softmaxx"] == "hit"
         stats = client.get("/stats").json()
         metrics = client.get("/metrics").text
     assert backend2.calls == 0
     assert stats["snapshot"]["restored"] == 3
-    assert "softmax_snapshot_restored_entries 3" in metrics
+    assert "softmaxx_snapshot_restored_entries 3" in metrics
 
 
 def test_periodic_snapshot_runs_while_serving(tmp_path):
@@ -64,7 +64,7 @@ def test_corrupt_snapshot_is_skipped_not_fatal(tmp_path):
     path.write_text('{"version": 99}\n')
     app, _ = gateway(path)
     with TestClient(app) as client:
-        assert client.post("/v1/chat/completions", json=body()).headers["x-softmax"] == "miss"
+        assert client.post("/v1/chat/completions", json=body()).headers["x-softmaxx"] == "miss"
         assert client.get("/stats").json()["snapshot"]["failures"] == 1
     assert ResponseCache().load(path) == 1  # overwritten with a good one on shutdown
 
@@ -78,7 +78,7 @@ def test_snapshot_must_wrap_the_app_cache(tmp_path):
 
 
 def test_cli_flags_wire_the_snapshotter(tmp_path):
-    from softmax.gateway.__main__ import build_app, build_parser
+    from softmaxx.gateway.__main__ import build_app, build_parser
 
     path = tmp_path / "c.jsonl"
     app = build_app(build_parser().parse_args(["--cache-snapshot", str(path), "--snapshot-interval", "0"]))
@@ -95,7 +95,7 @@ def test_restart_restores_embedding_cache_too(tmp_path):
     emb = {"model": "e", "input": ["doc one", "doc two", "doc three"]}
     app, _ = gateway(path)
     with TestClient(app) as client:
-        assert client.post("/v1/embeddings", json=emb).headers["x-softmax"] == "miss"
+        assert client.post("/v1/embeddings", json=emb).headers["x-softmaxx"] == "miss"
     assert (tmp_path / "cache.jsonl.embeddings").exists()
 
     app2, backend2 = gateway(path)
@@ -103,9 +103,9 @@ def test_restart_restores_embedding_cache_too(tmp_path):
         first = client.post("/v1/embeddings", json=emb)
         stats = client.get("/stats").json()
         metrics = client.get("/metrics").text
-    assert first.headers["x-softmax"] == "hit" and backend2.embed_calls == 0
+    assert first.headers["x-softmaxx"] == "hit" and backend2.embed_calls == 0
     assert stats["snapshot"]["embeddings_restored"] == 3
-    assert "softmax_snapshot_restored_embeddings 3" in metrics
+    assert "softmaxx_snapshot_restored_embeddings 3" in metrics
 
 
 def test_corrupt_embedding_snapshot_is_skipped(tmp_path):
@@ -119,7 +119,7 @@ def test_corrupt_embedding_snapshot_is_skipped(tmp_path):
 
 
 def test_restart_restores_semantic_cache_and_verifier(tmp_path):
-    from softmax.gateway.__main__ import build_app, build_parser
+    from softmaxx.gateway.__main__ import build_app, build_parser
 
     path = tmp_path / "c.jsonl"
     argv = ["--cache-snapshot", str(path), "--semantic-max-error", "0.05", "--semantic-audit", "0"]
@@ -139,17 +139,17 @@ def test_restart_restores_semantic_cache_and_verifier(tmp_path):
         near = client.post("/v1/chat/completions", json=body("how do I reset my password"))
     assert stats["snapshot"]["semantic_restored"] == 1
     assert stats["snapshot"]["semantic_verifier_bins_restored"] == 1
-    assert 'softmax_snapshot_restored_semantic{kind="entries"} 1' in metrics
-    assert near.headers["x-softmax"] == "semantic"
+    assert 'softmaxx_snapshot_restored_semantic{kind="entries"} 1' in metrics
+    assert near.headers["x-softmaxx"] == "semantic"
 
     relearn = build_app(build_parser().parse_args(argv + ["--semantic-restore-weight", "0"]))
     with TestClient(relearn) as client:
         near = client.post("/v1/chat/completions", json=body("how do I reset my password"))
-    assert near.headers["x-softmax"] == "miss"  # entry back, but its bin must be relearned
+    assert near.headers["x-softmaxx"] == "miss"  # entry back, but its bin must be relearned
 
 
 def test_restart_keeps_stored_conversations(tmp_path):
-    from softmax.gateway.__main__ import build_app, build_parser
+    from softmaxx.gateway.__main__ import build_app, build_parser
 
     argv = ["--cache-snapshot", str(tmp_path / "c.jsonl"), "--snapshot-interval", "0"]
     ask = {"model": "m", "input": "hi", "temperature": 0}
@@ -169,11 +169,11 @@ def test_restart_keeps_stored_conversations(tmp_path):
     conversation = app.state.responses.get(follow.json()["id"]).conversation
     assert [m["role"] for m in conversation] == ["user", "assistant", "user", "assistant"]
     assert stats["responses_restored"] == 1 and stats["last_saved_responses"] == 0
-    assert "softmax_snapshot_restored_responses 1" in metrics
+    assert "softmaxx_snapshot_restored_responses 1" in metrics
 
 
 def test_unreadable_or_disabled_response_store_does_not_stop_the_gateway(tmp_path):
-    from softmax.gateway.__main__ import build_app, build_parser
+    from softmaxx.gateway.__main__ import build_app, build_parser
 
     (tmp_path / "c.jsonl.responses").write_text("not json\n")
     argv = ["--cache-snapshot", str(tmp_path / "c.jsonl")]

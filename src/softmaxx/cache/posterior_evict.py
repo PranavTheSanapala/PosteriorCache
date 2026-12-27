@@ -5,7 +5,7 @@ prompt age at the same rate. Wang et al. ("KVCache Cache in the Wild", USENIX
 ATC 2025) find that reuse probability and reuse gap differ sharply by request
 category, and that eviction keyed on per-category reuse distributions beats
 LRU. :class:`PosteriorEvictionCache` does that with the same Beta-Bernoulli
-:class:`~softmax.cache.posterior.ReuseModel` used for admission:
+:class:`~softmaxx.cache.posterior.ReuseModel` used for admission:
 
 * ``p`` = posterior probability that the key is reused within the horizon
   (key history shrunk toward its category's rate).

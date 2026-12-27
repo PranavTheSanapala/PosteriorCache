@@ -11,7 +11,7 @@ A retrieval service embeds two kinds of traffic through the gateway:
 
 Three gateways serve it: no cache, a *whole-request* cache (the key is the full
 request body, like the chat response cache), and the per-input cache of
-``softmax.gateway.embeddings``. Each upstream call is priced by the
+``softmaxx.gateway.embeddings``. Each upstream call is priced by the
 calibrated cost model as one batched prefill, so "GPU s" is the modelled
 backend time.
 
@@ -34,9 +34,9 @@ import random
 import tempfile
 import time
 
-from softmax.costmodel import CostModel
-from softmax.gateway.backends import MockBackend
-from softmax.gateway.embeddings import EmbeddingCache, EmbeddingService
+from softmaxx.costmodel import CostModel
+from softmaxx.gateway.backends import MockBackend
+from softmaxx.gateway.embeddings import EmbeddingCache, EmbeddingService
 
 CHUNKS = 4000
 CHUNK_CHARS = 800  # ~200 tokens

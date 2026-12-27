@@ -26,7 +26,7 @@ from cascade_outage import LARGE_S, RATE, SMALL_S, Model
 from cascade_sweep import MIX, QUALITY
 from cost_routing import VirtualTimeLoop
 
-from softmax.gateway.cascade import CascadeBackend
+from softmaxx.gateway.cascade import CascadeBackend
 
 BEFORE = 4000  # requests before the restart
 SEEDS = 20

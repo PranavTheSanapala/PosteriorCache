@@ -1,6 +1,6 @@
 # Benchmark on your own GPU
 
-`softmax-compare` answers one question about a real model server: what
+`softmaxx-compare` answers one question about a real model server: what
 changes when the gateway goes in front of it? It starts a gateway, sends the
 same traffic to the server directly and through the gateway, and writes a
 report with the hardware, the settings and the spread between rounds.
@@ -15,8 +15,8 @@ On the GPU machine, with any OpenAI-compatible server. For example vLLM:
 ```bash
 vllm serve Qwen/Qwen3-8B --port 8000 &
 
-pip install 'softmax[gateway] @ git+https://github.com/PranavTheSanapala/Softmax'
-softmax-compare --base-url http://localhost:8000 --ignore-eos --gpu-price 2.50
+pip install 'softmaxx[gateway] @ git+https://github.com/PranavTheSanapala/softmaxx'
+softmaxx-compare --base-url http://localhost:8000 --ignore-eos --gpu-price 2.50
 ```
 
 This makes 18 runs of 200 requests: 3 rounds, with 0%, 30% and 60% of the

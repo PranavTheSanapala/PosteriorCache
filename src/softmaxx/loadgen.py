@@ -1,14 +1,14 @@
 """Load generator for live OpenAI-compatible endpoints.
 
 Sends streaming ``/v1/chat/completions`` requests to any OpenAI-compatible
-server (vLLM, SGLang, TGI, llama.cpp, the Softmax gateway, ...) and
+server (vLLM, SGLang, TGI, llama.cpp, the Softmaxx gateway, ...) and
 measures time to first token (TTFT), time per output token (TPOT) and
 end-to-end latency per request.
 
 The summary uses the same field names as ``vllm bench serve --save-result``
 (``completed``, ``total_input_tokens``, ``mean_ttft_ms``, ``mean_tpot_ms``,
 ``max_concurrency``...), so a sweep run with this tool can be fed straight
-into ``softmax-calibrate`` to fit the simulator's cost model.
+into ``softmaxx-calibrate`` to fit the simulator's cost model.
 """
 
 from __future__ import annotations
@@ -43,7 +43,7 @@ class RequestResult:
     ttft_s: float = 0.0
     e2e_s: float = 0.0
     error: str = ""
-    served: str = ""  # the gateway's X-Softmax header, empty from other servers
+    served: str = ""  # the gateway's X-Softmaxx header, empty from other servers
 
     @property
     def tpot_s(self) -> float:
@@ -152,7 +152,7 @@ async def send_one(client, cfg: LoadConfig, messages: Messages) -> RequestResult
             if resp.status_code != 200:
                 await resp.aread()
                 return RequestResult(ok=False, error=_http_error(resp))
-            served = resp.headers.get("X-Softmax", "")
+            served = resp.headers.get("X-Softmaxx", "")
             async for line in resp.aiter_lines():
                 if not line.startswith("data:"):
                     continue
@@ -274,12 +274,12 @@ def summarize(results: Sequence[RequestResult], cfg: LoadConfig, duration_s: flo
 
 
 def main(argv: list[str] | None = None) -> None:
-    """``softmax-loadgen``: benchmark a live OpenAI-compatible endpoint."""
+    """``softmaxx-loadgen``: benchmark a live OpenAI-compatible endpoint."""
     import argparse
     import os
 
     p = argparse.ArgumentParser(
-        prog="softmax-loadgen",
+        prog="softmaxx-loadgen",
         description="Benchmark a live OpenAI-compatible /v1/chat/completions endpoint.",
     )
     add_version_flag(p)

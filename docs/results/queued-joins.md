@@ -26,11 +26,11 @@ against commit `a5c67c6`.
   side and each went upstream.
 - Deadlines are per client. When the first caller's deadline passes in the
   queue it gets its 429, and the call stays queued for the clients that still
-  want it. The next one in line is billed (`X-Softmax: miss`), so the
+  want it. The next one in line is billed (`X-Softmaxx: miss`), so the
   call is neither free nor paid for twice.
 - Joining is never refused for a full queue, since it adds no backend work.
 
 This is the best case for the fix: every chat question is also in the batch
 job. Traffic that shares nothing with queued work behaves as before.
 
-`/metrics` counts promoted calls as `softmax_batch_promoted_total`.
+`/metrics` counts promoted calls as `softmaxx_batch_promoted_total`.

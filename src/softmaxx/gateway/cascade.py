@@ -88,7 +88,7 @@ it has seen enough replies. It is evidence about one small model judged one way:
 loading skips what was learned about another model or with another bar. Whether
 the server is up is not saved, since that may have changed.
 
-The request category comes from the gateway's ``X-Softmax-Category``
+The request category comes from the gateway's ``X-Softmaxx-Category``
 header via :data:`current_category`, which the app sets per request.
 """
 
@@ -126,7 +126,7 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 
-current_category: ContextVar[str] = ContextVar("softmax_category", default="default")
+current_category: ContextVar[str] = ContextVar("softmaxx_category", default="default")
 
 CASCADE_POLICIES = ("posterior", "cascade", "large", "small")
 

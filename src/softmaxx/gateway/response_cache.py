@@ -60,7 +60,7 @@ class ResponseCache:
     With ``admission_threshold`` set, a response is stored only if the
     posterior probability that its request repeats within ``horizon`` seconds
     clears the threshold; the prior is learned per category (for example the
-    API key or an ``X-Softmax-Category`` header).
+    API key or an ``X-Softmaxx-Category`` header).
 
     Every entry has an ``owner`` (the tenant that paid for it). With
     ``fair_share`` on, a full cache evicts the least recently used entry of

@@ -1,4 +1,4 @@
--- The block cache of softmax/cache/blockhash.py: its model, and what is proved of it.
+-- The block cache of softmaxx/cache/blockhash.py: its model, and what is proved of it.
 pub mod Model
 pub mod Proofs
 pub mod Traces

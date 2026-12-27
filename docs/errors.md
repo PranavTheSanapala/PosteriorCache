@@ -21,8 +21,8 @@ it to Anthropic's shape, so both SDKs raise their usual exceptions.
   the large model. The table then describes the large model's errors. A request
   that names the small model itself gets that server's error.
 - A `Retry-After` header from the model server is passed on.
-- Replies carry `X-Softmax: upstream_error`, and never name the model
-  server's address. The gateway's log does (logger `softmax.gateway`).
+- Replies carry `X-Softmaxx: upstream_error`, and never name the model
+  server's address. The gateway's log does (logger `softmaxx.gateway`).
 - Limits set in the gateway itself (queue, tenant rates, spend caps) answer 429.
 
 ## Streams
