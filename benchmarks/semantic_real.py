@@ -18,6 +18,13 @@ Two steps, so that every policy is judged on the same answers:
 question once, and hands a miss the recorded answer. ``--show`` lists the pairs a
 fixed threshold gets wrong, to read for yourself: some labels are debatable.
 ``judge`` asks the model itself which reworded questions mean the same.
+
+To compare by meaning instead of spelling, record the questions' vectors from a
+server with ``/v1/embeddings`` (under a minute), and replay with them:
+
+    python benchmarks/semantic_real.py embed --base-url http://localhost:8001/v1 \\
+        --model Qwen/Qwen3-Embedding-0.6B --vectors vectors.npz
+    python benchmarks/semantic_real.py replay --answers answers.jsonl --vectors vectors.npz
 """
 
 from __future__ import annotations
@@ -94,6 +101,37 @@ async def record(args) -> None:
             await asyncio.gather(*map(ask, todo))
 
 
+async def embed(args) -> None:
+    import httpx
+    import numpy as np
+
+    questions = list(load_questions(args.questions))
+    vectors = []
+    async with httpx.AsyncClient(timeout=600) as client:
+        for i in range(0, len(questions), 64):
+            r = await client.post(f"{args.base_url.rstrip('/')}/embeddings", json={
+                "model": args.model, "input": questions[i : i + 64]})
+            r.raise_for_status()
+            vectors += [d["embedding"] for d in sorted(r.json()["data"], key=lambda d: d["index"])]
+    np.savez(args.vectors, questions=questions, vectors=np.asarray(vectors, dtype=np.float32), model=args.model)
+
+
+def recorded_embedder(path: str):
+    """A ServerEmbedder whose server is the file that ``embed`` wrote."""
+    import numpy as np
+
+    from softmaxx.gateway.meaning import ServerEmbedder
+
+    with np.load(path) as f:
+        known = dict(zip(f["questions"].tolist(), f["vectors"], strict=True))
+        model = str(f["model"])
+
+    async def answer(body: dict) -> dict:
+        return {"data": [{"embedding": known[body["input"][0]]}]}
+
+    return ServerEmbedder(answer, model)
+
+
 async def ask_judge(args) -> None:
     """How well the model itself tells a rewording from another question."""
     import httpx
@@ -148,26 +186,29 @@ class Scored:
 
 
 def replay(questions: dict[str, str], answers: dict[str, dict], seed: int, *, threshold: float = 0.9,
-           max_error: float | None = None, judge: str = "anchored") -> dict:
+           max_error: float | None = None, judge: str = "anchored", vectors: str | None = None) -> dict:
     order = [q for q in questions if q in answers]
     random.Random(seed).shuffle(order)
     scored = Scored(judge, questions)
     verifier = None if max_error is None else VerifiedThreshold(
         max_error=max_error, judge=scored, rng=random.Random(seed + 1))
-    cache = SemanticCache(threshold=threshold, verifier=verifier)
+    meaning = recorded_embedder(vectors) if vectors else None
+    cache = SemanticCache(threshold=threshold, verifier=verifier, meaning=meaning)
     asked: dict[int, str] = {}  # id of a cached answer -> the question it was written for
-    served, wrong = 0, []
-    for question in order:
-        hit = cache.get(chat(question))
-        if hit is None:
-            asked[id(answers[question])] = question
-            cache.put(chat(question), answers[question])
-            continue
-        served += 1
-        original = asked[id(hit[0])]
-        if questions[original] != questions[question]:
-            wrong.append((hit[1], question, original))
-    return {"requests": len(order), "served": served, "wrong": wrong,
+    served: list[tuple[float, str, str]] = []  # similarity, question, the question it was answered as
+
+    async def send_all() -> None:
+        for question in order:
+            hit = await cache.lookup(chat(question))
+            if hit is None:
+                asked[id(answers[question])] = question
+                cache.put(chat(question), answers[question])
+            else:
+                served.append((hit[1], question, asked[id(hit[0])]))
+
+    asyncio.run(send_all())
+    wrong = [s for s in served if questions[s[1]] != questions[s[2]]]
+    return {"requests": len(order), "served": len(served), "wrong": wrong, "pairs": served,
             "seen": scored.seen, "said_same": scored.said_same}
 
 
@@ -184,8 +225,9 @@ def row(name: str, runs: list[dict]) -> str:
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("step", choices=("record", "replay", "judge"))
+    ap.add_argument("step", choices=("record", "embed", "replay", "judge"))
     ap.add_argument("--answers", default="answers.jsonl", help="JSON lines file with the model's answers")
+    ap.add_argument("--vectors", help="replay: compare by meaning, with the vectors that embed wrote here")
     ap.add_argument("--pairs", type=int, default=300, help="judge: question pairs to ask the model about")
     ap.add_argument("--questions", default=QUESTIONS, help="BANKING77 CSV: an https URL or a file")
     ap.add_argument("--base-url", default="http://localhost:8000/v1")
@@ -194,28 +236,42 @@ def main() -> None:
     ap.add_argument("--concurrency", type=int, default=32)
     ap.add_argument("--orders", type=int, default=5, help="random orders to average over")
     ap.add_argument("--jobs", type=int, default=os.cpu_count(), help="processes to replay with")
+    ap.add_argument("--sample", type=int, metavar="N",
+                    help="with --show: N random served pairs instead, right and wrong")
     ap.add_argument("--show", type=float, metavar="THRESHOLD", help="list the pairs this threshold gets wrong")
     args = ap.parse_args()
     if args.step == "record":
         asyncio.run(record(args))
+        return
+    if args.step == "embed":
+        if not args.vectors:
+            ap.error("embed needs --vectors")
+        asyncio.run(embed(args))
         return
     if args.step == "judge":
         asyncio.run(ask_judge(args))
         return
     questions, answers = load_questions(args.questions), load_answers(args.answers)
     if args.show is not None:
-        for sim, question, original in sorted(replay(questions, answers, 0, threshold=args.show)["wrong"]):
+        run = replay(questions, answers, 0, threshold=args.show, vectors=args.vectors)
+        pairs = run["wrong"]
+        if args.sample:
+            pairs = random.Random(1).sample(run["pairs"], min(args.sample, len(run["pairs"])))
+        for sim, question, original in sorted(pairs):
             print(f"{sim:.2f}  {question!r} ({questions[question]})\n"
                   f"      got the answer to {original!r} ({questions[original]})")
         return
     print(f"{len(answers)} questions, {args.orders} random orders\n")
     print("| policy | calls saved | served answers that were wrong | judge says same, same intent |"
           " judge says same, other intent |\n|---|---|---|---|---|")
-    policies = [(f"fixed {t:.2f}", {"threshold": t}) for t in (0.95, 0.9, 0.85, 0.8, 0.75, 0.7)]
+    thresholds = (0.95, 0.9, 0.85, 0.8, 0.75, 0.7)
+    if args.vectors:
+        thresholds = (0.98, 0.97, 0.96, 0.95, 0.94, 0.92, 0.9, 0.88, 0.85, 0.8)
+    policies = [(f"fixed {t:.2f}", {"threshold": t}) for t in thresholds]
     policies += [(f"learned, {j}, at most {e:.0%} wrong", {"max_error": e, "judge": j})
                  for j in (*JUDGES, HUMAN) for e in (0.02, 0.05, 0.1)]
     with ProcessPoolExecutor(args.jobs) as pool:
-        waiting = [(name, [pool.submit(replay, questions, answers, seed, **options)
+        waiting = [(name, [pool.submit(replay, questions, answers, seed, vectors=args.vectors, **options)
                            for seed in range(args.orders)]) for name, options in policies]
         for name, runs in waiting:
             print(row(name, [r.result() for r in runs]), flush=True)
