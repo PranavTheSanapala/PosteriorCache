@@ -1,10 +1,10 @@
 import pytest
 
-from posteriorcache.costmodel import CostModel
-from posteriorcache.metrics import summarize
-from posteriorcache.schedulers import ChunkedPrefillBatcher, ContinuousBatcher
-from posteriorcache.simulator import simulate
-from posteriorcache.workload import Request, poisson_workload
+from softmax.costmodel import CostModel
+from softmax.metrics import summarize
+from softmax.schedulers import ChunkedPrefillBatcher, ContinuousBatcher
+from softmax.simulator import simulate
+from softmax.workload import Request, poisson_workload
 
 
 def mixed_workload():

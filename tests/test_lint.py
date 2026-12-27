@@ -1,4 +1,4 @@
-from posteriorcache.gateway.lint import lint_request
+from softmax.gateway.lint import lint_request
 
 
 def rules(body):

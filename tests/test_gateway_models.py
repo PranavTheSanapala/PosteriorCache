@@ -4,14 +4,14 @@ import httpx
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from posteriorcache.gateway.app import create_app
-from posteriorcache.gateway.backends import (
+from softmax.gateway.app import create_app
+from softmax.gateway.backends import (
     MockBackend,
     OpenAICompatibleBackend,
     list_models,
 )
-from posteriorcache.gateway.cascade import CascadeBackend
-from posteriorcache.gateway.router import ReplicaRouter
+from softmax.gateway.cascade import CascadeBackend
+from softmax.gateway.router import ReplicaRouter
 
 
 def ids(client):
@@ -98,7 +98,7 @@ def test_upstream_failure_is_502():
 
 
 def test_cli_served_models_flag_and_toml_list(tmp_path):
-    from posteriorcache.gateway.__main__ import build_app, parse_args
+    from softmax.gateway.__main__ import build_app, parse_args
 
     app = build_app(parse_args(["--served-models", "a, b"]))
     assert ids(TestClient(app)) == ["a", "b"]

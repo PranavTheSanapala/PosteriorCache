@@ -40,7 +40,7 @@ in-flight call that is still on time past its deadline.
 
 The request's deadline comes from :data:`current_deadline`, an absolute time
 on the router's clock that the gateway app sets per request from the
-``X-PosteriorCache-Deadline-Ms`` header (or its default SLO).
+``X-Softmax-Deadline-Ms`` header (or its default SLO).
 """
 
 from __future__ import annotations
@@ -51,7 +51,7 @@ from contextvars import ContextVar
 from ..calibrate import _solve
 
 current_deadline: ContextVar[float | None] = ContextVar(
-    "posteriorcache_deadline", default=None
+    "softmax_deadline", default=None
 )
 
 

@@ -1,6 +1,6 @@
 import pytest
 
-from posteriorcache.gateway.tenants import (
+from softmax.gateway.tenants import (
     ANONYMOUS,
     RateLimited,
     TenantLimiter,
@@ -31,7 +31,7 @@ def test_identify_by_header_key_or_anonymous():
     lim = TenantLimiter()
     assert lim.identify({}) == ANONYMOUS
     assert lim.identify({"authorization": "Bearer sk-1"}) == "sk-1"
-    assert lim.identify({"x-posteriorcache-tenant": "team-a", "authorization": "Bearer sk-1"}) == "team-a"
+    assert lim.identify({"x-softmax-tenant": "team-a", "authorization": "Bearer sk-1"}) == "team-a"
 
 
 def test_key_table_maps_and_rejects_unknown_keys():
@@ -40,7 +40,7 @@ def test_key_table_maps_and_rejects_unknown_keys():
     with pytest.raises(UnknownKey):
         lim.identify({"authorization": "Bearer sk-x"})
     with pytest.raises(UnknownKey):
-        lim.identify({"x-posteriorcache-tenant": "alice"})  # header can't impersonate
+        lim.identify({"x-softmax-tenant": "alice"})  # header can't impersonate
 
 
 def test_request_bucket_throttles_burst_then_refills():
@@ -100,8 +100,8 @@ def test_no_limits_means_accounting_only():
 # --- gateway integration -------------------------------------------------
 from fastapi.testclient import TestClient  # noqa: E402
 
-from posteriorcache.gateway.app import create_app  # noqa: E402
-from posteriorcache.gateway.backends import MockBackend  # noqa: E402
+from softmax.gateway.app import create_app  # noqa: E402
+from softmax.gateway.backends import MockBackend  # noqa: E402
 
 
 def body(text="hi", **extra):
@@ -112,14 +112,14 @@ def test_gateway_throttles_one_tenant_and_not_another():
     clock = FakeClock()
     lim = TenantLimiter(rps=1, burst=2, clock=clock)
     client = TestClient(create_app(MockBackend(time_scale=0), tenants=lim))
-    noisy = {"X-PosteriorCache-Tenant": "noisy"}
+    noisy = {"X-Softmax-Tenant": "noisy"}
     codes = [client.post("/v1/chat/completions", json=body(str(i)), headers=noisy).status_code for i in range(4)]
     assert codes == [200, 200, 429, 429]
     r = client.post("/v1/chat/completions", json=body("x"), headers=noisy)
-    assert r.headers["x-posteriorcache"] == "throttled"
+    assert r.headers["x-softmax"] == "throttled"
     assert r.headers["retry-after"] == "1"
     assert r.json()["error"]["type"] == "rate_limit_exceeded"
-    quiet = client.post("/v1/chat/completions", json=body("q"), headers={"X-PosteriorCache-Tenant": "quiet"})
+    quiet = client.post("/v1/chat/completions", json=body("q"), headers={"X-Softmax-Tenant": "quiet"})
     assert quiet.status_code == 200
     stats = client.get("/stats").json()
     assert stats["tenants"]["noisy"]["throttled"] == 3
@@ -131,9 +131,9 @@ def test_cache_hits_are_free_against_the_token_budget():
     lim = TenantLimiter(tokens_per_minute=1, clock=clock)  # one miss overdraws it
     backend = MockBackend(time_scale=0)
     client = TestClient(create_app(backend, tenants=lim))
-    assert client.post("/v1/chat/completions", json=body("a")).headers["x-posteriorcache"] == "miss"
+    assert client.post("/v1/chat/completions", json=body("a")).headers["x-softmax"] == "miss"
     for _ in range(3):  # repeats come from cache: allowed despite the empty budget
-        assert client.post("/v1/chat/completions", json=body("a")).headers["x-posteriorcache"] == "hit"
+        assert client.post("/v1/chat/completions", json=body("a")).headers["x-softmax"] == "hit"
     r = client.post("/v1/chat/completions", json=body("new prompt"))
     assert r.status_code == 429 and r.json()["error"]["code"] == "tokens"
     assert backend.calls == 1
@@ -160,12 +160,12 @@ def test_api_keys_required_when_configured_and_metrics_exported():
     ok = client.post("/v1/chat/completions", json=body(), headers={"Authorization": "Bearer sk-a"})
     assert ok.status_code == 200
     text = client.get("/metrics").text
-    assert 'posteriorcache_tenant_requests_total{tenant="alice"} 1' in text
-    assert 'posteriorcache_tenant_tokens_total{tenant="alice",source="backend"}' in text
+    assert 'softmax_tenant_requests_total{tenant="alice"} 1' in text
+    assert 'softmax_tenant_tokens_total{tenant="alice",source="backend"}' in text
 
 
 def test_cli_builds_tenant_limiter(tmp_path):
-    from posteriorcache.gateway.__main__ import build_app, build_parser, parse_args
+    from softmax.gateway.__main__ import build_app, build_parser, parse_args
 
     assert build_app(build_parser().parse_args([])).state.tenants is None
     app = build_app(build_parser().parse_args(["--tenant-rps", "5", "--api-keys", "k1=a,k2=b"]))

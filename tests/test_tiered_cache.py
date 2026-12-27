@@ -1,11 +1,11 @@
 import pytest
 
-from posteriorcache.cache import RadixCache, TwoTierCache
-from posteriorcache.costmodel import CostModel
-from posteriorcache.metrics import summarize
-from posteriorcache.schedulers import ContinuousBatcher
-from posteriorcache.simulator import simulate
-from posteriorcache.workload import Request, session_workload
+from softmax.cache import RadixCache, TwoTierCache
+from softmax.costmodel import CostModel
+from softmax.metrics import summarize
+from softmax.schedulers import ContinuousBatcher
+from softmax.simulator import simulate
+from softmax.workload import Request, session_workload
 
 
 def req(i, tokens):

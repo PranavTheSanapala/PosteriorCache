@@ -8,10 +8,10 @@ import openai
 import pytest
 from fastapi.testclient import TestClient
 
-from posteriorcache.gateway.app import create_app
-from posteriorcache.gateway.backends import MockBackend
-from posteriorcache.gateway.batches import DAY, RECORD_S, BatchError, BatchStore
-from posteriorcache.gateway.message_batches import message_batch
+from softmax.gateway.app import create_app
+from softmax.gateway.backends import MockBackend
+from softmax.gateway.batches import DAY, RECORD_S, BatchError, BatchStore
+from softmax.gateway.message_batches import message_batch
 
 URL = "/v1/chat/completions"
 T0 = 1_800_000_000
@@ -225,7 +225,7 @@ def test_a_full_disk_does_not_fail_reads(tmp_path, clock, monkeypatch):
 
 
 def test_an_idle_gateway_deletes_expired_files(tmp_path, clock, monkeypatch):
-    monkeypatch.setattr("posteriorcache.gateway.batches.SWEEP_S", 0)
+    monkeypatch.setattr("softmax.gateway.batches.SWEEP_S", 0)
 
     async def scenario():
         store = BatchStore(answer, state_dir=tmp_path, clock=clock)
@@ -258,12 +258,12 @@ def test_the_official_sdk_sets_and_reads_expiry():
                 file=("in", b""), purpose="batch",
                 expires_after={"anchor": "created_at", "seconds": 1},
             )
-        assert "posteriorcache_batch_files_expired_total 0\n" in http.get("/metrics").text
+        assert "softmax_batch_files_expired_total 0\n" in http.get("/metrics").text
 
 
 @pytest.mark.parametrize(("days", "seconds"), [("7", 7 * DAY), ("0", None), (None, 30 * DAY)])
 def test_cli_batch_file_days(days, seconds):
-    from posteriorcache.gateway.__main__ import build_app, parse_args
+    from softmax.gateway.__main__ import build_app, parse_args
 
     app = build_app(parse_args(["--batch-file-days", days] if days else []))
     assert app.state.batches.retention_s == seconds

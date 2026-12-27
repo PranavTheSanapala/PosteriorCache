@@ -5,11 +5,11 @@ threshold has to fit all traffic. Rewordings of an FAQ are safe at 0.85;
 "convert 5 km to miles" vs "convert 15 km to miles" is wrong at 0.95. Can the
 gateway learn a safe cut-off per traffic type, with labels it already has?
 
-**Method.** `VerifiedThreshold` (src/posteriorcache/gateway/verified.py),
+**Method.** `VerifiedThreshold` (src/softmax/gateway/verified.py),
 enabled with `--semantic-max-error 0.02`:
 
 - Candidates down to `--semantic-min-sim` (0.7) are scored in 0.02-wide
-  similarity bins per category (`X-PosteriorCache-Category`).
+  similarity bins per category (`X-Softmax-Category`).
 - An unsure candidate is treated as a miss. The backend answers anyway, and
   the gateway compares that answer with the cached one (word-set Jaccard >= 0.8
   by default; pluggable judge). That label costs nothing extra.

@@ -7,28 +7,28 @@ import pytest
 pytest.importorskip("fastapi")
 from fastapi.testclient import TestClient
 
-from posteriorcache.gateway.anthropic import (
+from softmax.gateway.anthropic import (
     BadMessagesRequest,
     MessageStream,
     chat_to_message,
     messages_to_chat,
     thinking_display,
 )
-from posteriorcache.gateway.app import create_app
-from posteriorcache.gateway.backends import MockBackend, prompt_tokens
-from posteriorcache.gateway.reasoning import (
+from softmax.gateway.app import create_app
+from softmax.gateway.backends import MockBackend, prompt_tokens
+from softmax.gateway.reasoning import (
     DIALECTS,
     REASONING_FIELDS,
     history_for_upstream,
     reasoning_controls,
 )
-from posteriorcache.gateway.responses import (
+from softmax.gateway.responses import (
     BadResponsesRequest,
     ResponseStream,
     chat_to_response,
     items_to_messages,
 )
-from posteriorcache.gateway.streaming import response_to_chunks
+from softmax.gateway.streaming import response_to_chunks
 
 WHY = "2 and 2 make 4"
 CALL = {"id": "c1", "type": "function", "function": {"name": "add", "arguments": '{"a":2}'}}
@@ -135,7 +135,7 @@ def test_blocks_from_elsewhere_and_damaged_ones():
     assert turn({"type": "redacted_thinking", "data": "x"}) == plain
     assert turn({"type": "thinking", "thinking": "", "signature": "EqQB"}) == plain
     with pytest.raises(BadMessagesRequest, match="signature"):
-        turn({"type": "thinking", "thinking": "", "signature": "posteriorcache.1.%%"})
+        turn({"type": "thinking", "thinking": "", "signature": "softmax.1.%%"})
 
 
 def test_thinking_setting_decides_what_is_shown():
@@ -148,7 +148,7 @@ def test_thinking_setting_decides_what_is_shown():
     shown = client.post("/v1/messages", json=body)
     hidden = client.post("/v1/messages", json={**body, "thinking": {"type": "disabled"}})
     # one cached answer, shown two ways
-    assert hidden.headers["x-posteriorcache"] == "hit"
+    assert hidden.headers["x-softmax"] == "hit"
     assert [b["type"] for b in shown.json()["content"]] == ["thinking", "text"]
     assert [b["type"] for b in hidden.json()["content"]] == ["text"]
     assert client.post("/v1/messages", json={**body, "thinking": "yes"}).status_code == 400
@@ -227,21 +227,21 @@ def test_reasoning_setting_reaches_the_server_and_the_cache_key():
 
     def preview(ask):
         reply = client.post("/v1/messages/count_tokens", json=ask)
-        return reply.headers["x-posteriorcache-preview"]
+        return reply.headers["x-softmax-preview"]
 
-    assert client.post("/v1/messages", json=body).headers["x-posteriorcache"] == "miss"
+    assert client.post("/v1/messages", json=body).headers["x-softmax"] == "miss"
     # an answer reasoned about at length is not the answer to a request for none
     assert preview(body) == "hit" and preview(off) == "miss"
-    assert client.post("/v1/messages", json=off).headers["x-posteriorcache"] == "miss"
+    assert client.post("/v1/messages", json=off).headers["x-softmax"] == "miss"
     assert [b.get("reasoning_effort") for b in backend.bodies] == [None, "none"]
     assert preview(off) == "hit"
     # how the reasoning is displayed is not the server's business
     shown = {**body, "thinking": {"type": "adaptive", "display": "omitted"}}
-    assert client.post("/v1/messages", json=shown).headers["x-posteriorcache"] == "hit"
+    assert client.post("/v1/messages", json=shown).headers["x-softmax"] == "hit"
 
 
 def test_cli_reasoning_control(tmp_path):
-    from posteriorcache.gateway.__main__ import build_app, parse_args
+    from softmax.gateway.__main__ import build_app, parse_args
 
     config = tmp_path / "gateway.toml"
     config.write_text('reasoning_control = "deepseek"\n')
@@ -250,8 +250,8 @@ def test_cli_reasoning_control(tmp_path):
     low = {**ask, "output_config": {"effort": "low"}}
     for flags, second in (([], "hit"), (["--reasoning-control", "openai"], "miss")):
         client = TestClient(build_app(parse_args(["--mock-time-scale", "0", *flags])))
-        assert client.post("/v1/messages", json=ask).headers["x-posteriorcache"] == "miss"
-        assert client.post("/v1/messages", json=low).headers["x-posteriorcache"] == second
+        assert client.post("/v1/messages", json=ask).headers["x-softmax"] == "miss"
+        assert client.post("/v1/messages", json=low).headers["x-softmax"] == second
     with pytest.raises(ValueError, match="reasoning_control"):
         create_app(Reasoner(), reasoning_control="sglang")
 

@@ -4,8 +4,8 @@ import os
 
 import pytest
 
-from posteriorcache.gateway.ledger import SpendCapExceeded, SpendLedger
-from posteriorcache.gateway.ledger_journal import LedgerJournal
+from softmax.gateway.ledger import SpendCapExceeded, SpendLedger
+from softmax.gateway.ledger_journal import LedgerJournal
 
 
 def usage(prompt: int, completion: int = 0) -> dict:
@@ -245,7 +245,7 @@ def test_crash_between_folding_and_dropping_the_journal_counts_nothing_twice(tmp
 
 
 def test_failed_fold_loses_nothing(tmp_path, monkeypatch):
-    import posteriorcache.gateway.ledger_journal as module
+    import softmax.gateway.ledger_journal as module
 
     real = module.write_snapshot
 
@@ -272,7 +272,7 @@ def test_failed_fold_loses_nothing(tmp_path, monkeypatch):
 
 
 def test_spend_booked_while_folding_is_kept(tmp_path, monkeypatch):
-    import posteriorcache.gateway.ledger_journal as module
+    import softmax.gateway.ledger_journal as module
 
     real = module.write_snapshot
 
@@ -313,7 +313,7 @@ def test_ledger_without_a_file_folds_as_it_books():
 def test_cli_hourly_days(tmp_path):
     from fastapi.testclient import TestClient
 
-    from posteriorcache.gateway.__main__ import build_app, parse_args
+    from softmax.gateway.__main__ import build_app, parse_args
 
     argv = ["--usage-ledger", str(tmp_path / "ledger.json")]
     assert build_app(parse_args(argv)).state.ledger.hourly_days == 31
@@ -325,4 +325,4 @@ def test_cli_hourly_days(tmp_path):
     with TestClient(app) as client:
         app.state.ledger.record("a", "m", "miss", usage(1))
         assert client.get("/stats").json()["ledger_journal"]["ledger_rows"] == 1
-        assert "posteriorcache_ledger_rows 1\n" in client.get("/metrics").text
+        assert "softmax_ledger_rows 1\n" in client.get("/metrics").text

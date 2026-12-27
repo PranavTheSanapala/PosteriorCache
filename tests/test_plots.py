@@ -3,7 +3,7 @@ from itertools import pairwise
 
 import pytest
 
-from posteriorcache.plots import bar_chart, clean, line_chart, nice_ticks, number, parse_tables
+from softmax.plots import bar_chart, clean, line_chart, nice_ticks, number, parse_tables
 
 DOC = """# Results
 

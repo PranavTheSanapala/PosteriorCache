@@ -6,9 +6,9 @@ import json
 import pytest
 from fastapi.testclient import TestClient
 
-from posteriorcache.gateway.__main__ import build_app, build_parser
-from posteriorcache.gateway.app import create_app
-from posteriorcache.gateway.cascade import CascadeBackend, current_category
+from softmax.gateway.__main__ import build_app, build_parser
+from softmax.gateway.app import create_app
+from softmax.gateway.cascade import CascadeBackend, current_category
 
 SCHEMA = {"type": "object", "properties": {"seats": {"type": "integer"}}, "required": ["seats"]}
 AS_JSON = {"response_format": {"type": "json_schema", "json_schema": {"name": "o", "schema": SCHEMA}}}
@@ -172,10 +172,10 @@ def test_gateway_never_caches_the_rejected_reply():
     for _ in range(2):
         r = client.post("/v1/messages", json=ask_order)
         assert json.loads(r.json()["content"][0]["text"]) == {"seats": 3}
-    assert r.headers["x-posteriorcache"] == "hit" and c.small.calls == c.large.calls == 1
+    assert r.headers["x-softmax"] == "hit" and c.small.calls == c.large.calls == 1
     text = client.get("/metrics").text
-    assert "posteriorcache_cascade_format_rejected_total 1" in text
-    assert 'posteriorcache_cascade_acceptance{category="default:json"}' in text
+    assert "softmax_cascade_format_rejected_total 1" in text
+    assert 'softmax_cascade_acceptance{category="default:json"}' in text
 
 
 @pytest.mark.parametrize("flags, checks", [([], True), (["--cascade-trust-formats"], False)])

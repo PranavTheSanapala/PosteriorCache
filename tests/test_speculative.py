@@ -1,7 +1,7 @@
 import pytest
 
-from posteriorcache.costmodel import CostModel
-from posteriorcache.speculative import SpeculativeDecoding, best_k
+from softmax.costmodel import CostModel
+from softmax.speculative import SpeculativeDecoding, best_k
 
 
 def test_expected_tokens_matches_closed_form():
@@ -58,7 +58,7 @@ def test_rejects_bad_params():
 
 from dataclasses import dataclass as _dc  # noqa: E402
 
-from posteriorcache.speculative import AdaptiveSpeculation, expected_tokens  # noqa: E402
+from softmax.speculative import AdaptiveSpeculation, expected_tokens  # noqa: E402
 
 
 @_dc
@@ -128,7 +128,7 @@ def test_adaptive_rejects_bad_params():
         SpeculativeDecoding(alpha_by_category={"a": 1.5})
 
 
-from posteriorcache.speculative import PerRequestSpeculation  # noqa: E402
+from softmax.speculative import PerRequestSpeculation  # noqa: E402
 
 
 def test_step_time_ks_matches_uniform_step_time():

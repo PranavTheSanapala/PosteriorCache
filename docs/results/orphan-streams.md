@@ -15,7 +15,7 @@ subscriber or a non-streaming client waiting on the same miss keeps it alive.
 A cancelled call is never cached, and the client that started it is billed
 (tenant budget and spend ledger) for the prompt plus the tokens generated
 before the cancel. `/metrics` exports
-`posteriorcache_orphaned_streams_total{action="cancelled"|"finished"}`.
+`softmax_orphaned_streams_total{action="cancelled"|"finished"}`.
 
 ## Benchmark
 
@@ -25,7 +25,7 @@ Zipf-style from a 40-question pool and 40% are one-off questions; 30% of
 clients leave after the first chunk. The mock backend decodes one chunk per
 millisecond, and the reuse horizon is 1 s because the run compresses roughly
 25 minutes of traffic into a few seconds. "Tagged" runs send
-`X-PosteriorCache-Category: faq` on pool questions and `chat` on one-offs, as
+`X-Softmax-Category: faq` on pool questions and `chat` on one-offs, as
 an app that labels its traffic would.
 
 | orphan policy | upstream chunks | vs finish | orphans cancelled | orphans finished | hit rate (stayed) |

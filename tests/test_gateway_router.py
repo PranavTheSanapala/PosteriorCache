@@ -3,8 +3,8 @@ import random
 
 import pytest
 
-from posteriorcache.gateway.backends import MockBackend
-from posteriorcache.gateway.router import ReplicaRouter
+from softmax.gateway.backends import MockBackend
+from softmax.gateway.router import ReplicaRouter
 
 SYSTEMS = [f"System prompt for app {k}. " * 30 for k in range(4)]
 
@@ -87,7 +87,7 @@ def test_stream_routes_and_releases():
 def test_gateway_cli_builds_router_over_mock_replicas():
     from fastapi.testclient import TestClient
 
-    from posteriorcache.gateway.__main__ import build_app, build_parser
+    from softmax.gateway.__main__ import build_app, build_parser
 
     args = ["--mock-replicas", "3", "--route", "cache_aware", "--mock-time-scale", "0"]
     app = build_app(build_parser().parse_args(args))
@@ -100,12 +100,12 @@ def test_gateway_cli_builds_router_over_mock_replicas():
     assert stats["affinity_routes"] == 3
     assert sum(r["requests"] for r in stats["replicas"]) == 4
     text = client.get("/metrics").text
-    assert 'posteriorcache_routed_total{route="affinity"} 3' in text
-    assert 'posteriorcache_replica_requests_total{replica="2"}' in text
+    assert 'softmax_routed_total{route="affinity"} 3' in text
+    assert 'softmax_replica_requests_total{replica="2"}' in text
 
 
 def test_gateway_cli_splits_upstream_list():
-    from posteriorcache.gateway.__main__ import build_app, build_parser
+    from softmax.gateway.__main__ import build_app, build_parser
 
     args = build_parser().parse_args(["--upstream", "http://a/v1, http://b/v1", "--route", "round_robin"])
     router = build_app(args).state.backend

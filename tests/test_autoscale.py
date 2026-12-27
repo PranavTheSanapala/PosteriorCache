@@ -2,7 +2,7 @@ import math
 
 import pytest
 
-from posteriorcache.autoscale import (
+from softmax.autoscale import (
     PredictivePolicy,
     ReactivePolicy,
     StaticPolicy,
@@ -10,7 +10,7 @@ from posteriorcache.autoscale import (
     nonhomogeneous_workload,
     simulate_autoscaled,
 )
-from posteriorcache.workload import poisson_workload
+from softmax.workload import poisson_workload
 
 
 def test_diurnal_rate_shape():

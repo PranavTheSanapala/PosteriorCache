@@ -24,9 +24,9 @@ import time
 
 import httpx
 
-from posteriorcache.gateway.app import create_app
-from posteriorcache.gateway.backends import MockBackend
-from posteriorcache.gateway.tenants import TenantLimiter
+from softmax.gateway.app import create_app
+from softmax.gateway.backends import MockBackend
+from softmax.gateway.tenants import TenantLimiter
 
 SLOTS = 4
 TIME_SCALE = 0.05
@@ -79,7 +79,7 @@ async def drive(app, schedule) -> list[tuple[str, int, float]]:
         await asyncio.sleep(max(0.0, at - (time.perf_counter() - t0)))
         start = time.perf_counter()
         r = await client.post(
-            "/v1/chat/completions", json=body(prompt), headers={"X-PosteriorCache-Tenant": tenant}
+            "/v1/chat/completions", json=body(prompt), headers={"X-Softmax-Tenant": tenant}
         )
         results.append((tenant, r.status_code, time.perf_counter() - start))
 

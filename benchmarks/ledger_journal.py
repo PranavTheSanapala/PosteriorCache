@@ -17,8 +17,8 @@ import os
 import tempfile
 import time
 
-from posteriorcache.gateway.ledger import LedgerRow, SpendLedger
-from posteriorcache.gateway.ledger_journal import LedgerJournal
+from softmax.gateway.ledger import LedgerRow, SpendLedger
+from softmax.gateway.ledger_journal import LedgerJournal
 
 TENANTS, MODELS = 50, 3
 TOKEN_S = 0.02

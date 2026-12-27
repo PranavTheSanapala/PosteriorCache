@@ -1,4 +1,4 @@
-# PosteriorCache results report
+# Softmax results report
 
 All numbers come from the discrete-event simulator with the 7B cost model unless noted; each section links the full tables in `docs/results/`. Figures are regenerated from those tables with `python benchmarks/make_figures.py`, and a test fails if they go stale.
 

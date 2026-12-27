@@ -1,5 +1,5 @@
-from posteriorcache.cache import LFUPrefixCache
-from posteriorcache.workload import Request
+from softmax.cache import LFUPrefixCache
+from softmax.workload import Request
 
 
 def req(pid):

@@ -6,10 +6,10 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from posteriorcache.gateway.__main__ import build_app, build_parser
-from posteriorcache.gateway.app import create_app
-from posteriorcache.gateway.cascade import CascadeBackend, is_refusal
-from posteriorcache.gateway.errors import UpstreamStreamError
+from softmax.gateway.__main__ import build_app, build_parser
+from softmax.gateway.app import create_app
+from softmax.gateway.cascade import CascadeBackend, is_refusal
+from softmax.gateway.errors import UpstreamStreamError
 
 BODY = {"model": "auto", "messages": [{"role": "user", "content": "hi"}], "max_tokens": 4}
 
@@ -246,10 +246,10 @@ def test_gateway_answers_through_an_outage_and_reports_it(stream):
     st = client.get("/stats").json()["cascade"]
     assert (st["small_failed"], st["small_paused"], st["small_healthy"]) == (1, 2, False)
     text = client.get("/metrics").text
-    assert 'posteriorcache_cascade_small_errors_total{kind="failed"} 1' in text
-    assert 'posteriorcache_cascade_small_errors_total{kind="refused"} 0' in text
-    assert "posteriorcache_cascade_small_paused_total 2" in text
-    assert "posteriorcache_cascade_small_healthy 0" in text
+    assert 'softmax_cascade_small_errors_total{kind="failed"} 1' in text
+    assert 'softmax_cascade_small_errors_total{kind="refused"} 0' in text
+    assert "softmax_cascade_small_paused_total 2" in text
+    assert "softmax_cascade_small_healthy 0" in text
 
 
 def test_cli_with_a_small_upstream_nobody_listens_on():

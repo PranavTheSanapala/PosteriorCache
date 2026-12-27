@@ -2,9 +2,9 @@
 
 import pytest
 
-from posteriorcache.gateway.anthropic import BadMessagesRequest, messages_to_chat
-from posteriorcache.gateway.media import IMAGES_BELOW
-from posteriorcache.gateway.responses import BadResponsesRequest, items_to_messages
+from softmax.gateway.anthropic import BadMessagesRequest, messages_to_chat
+from softmax.gateway.media import IMAGES_BELOW
+from softmax.gateway.responses import BadResponsesRequest, items_to_messages
 
 A, B = ({"type": "image_url", "image_url": {"url": f"https://x/{n}.png"}} for n in "ab")
 

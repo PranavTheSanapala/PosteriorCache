@@ -1,6 +1,6 @@
 import pytest
 
-from posteriorcache.gateway.hedging import HedgePolicy
+from softmax.gateway.hedging import HedgePolicy
 
 
 def test_no_delay_until_min_samples():
@@ -66,8 +66,8 @@ def test_invalid_args():
 
 import asyncio  # noqa: E402
 
-from posteriorcache.gateway.backends import MockBackend  # noqa: E402
-from posteriorcache.gateway.router import ReplicaRouter  # noqa: E402
+from softmax.gateway.backends import MockBackend  # noqa: E402
+from softmax.gateway.router import ReplicaRouter  # noqa: E402
 
 
 class Fixed(MockBackend):
@@ -178,7 +178,7 @@ def test_client_error_is_raised_and_race_cancelled():
 def test_cli_wires_hedging_and_metrics():
     from fastapi.testclient import TestClient
 
-    from posteriorcache.gateway.__main__ import build_app, build_parser
+    from softmax.gateway.__main__ import build_app, build_parser
 
     args = build_parser().parse_args(
         ["--mock-replicas", "2", "--mock-time-scale", "0",
@@ -188,7 +188,7 @@ def test_cli_wires_hedging_and_metrics():
     hedge = app.state.backend.hedge
     assert (hedge.quantile, hedge.budget) == (0.9, 0.1)
     text = TestClient(app).get("/metrics").text
-    assert 'posteriorcache_hedges_total{outcome="won"} 0' in text
+    assert 'softmax_hedges_total{outcome="won"} 0' in text
 
     off = build_app(build_parser().parse_args(["--mock-replicas", "2"]))
     assert off.state.backend.hedge is None

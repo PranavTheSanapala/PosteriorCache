@@ -15,12 +15,12 @@ from __future__ import annotations
 import copy
 import itertools
 
-from posteriorcache.cache import PosteriorAdmissionCache, RadixCache
-from posteriorcache.costmodel import CostModel
-from posteriorcache.metrics import summarize
-from posteriorcache.schedulers import ContinuousBatcher
-from posteriorcache.simulator import simulate
-from posteriorcache.workload import session_workload
+from softmax.cache import PosteriorAdmissionCache, RadixCache
+from softmax.costmodel import CostModel
+from softmax.metrics import summarize
+from softmax.schedulers import ContinuousBatcher
+from softmax.simulator import simulate
+from softmax.workload import session_workload
 
 
 def mixed_workload(chat_rate: float, api_frac: float, seed: int = 7) -> list:

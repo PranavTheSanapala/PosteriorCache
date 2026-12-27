@@ -15,10 +15,10 @@ import random
 
 from fastapi.testclient import TestClient
 
-from posteriorcache.gateway.app import create_app
-from posteriorcache.gateway.backends import MockBackend
-from posteriorcache.gateway.ledger import SpendLedger
-from posteriorcache.gateway.tenants import TenantLimiter
+from softmax.gateway.app import create_app
+from softmax.gateway.backends import MockBackend
+from softmax.gateway.ledger import SpendLedger
+from softmax.gateway.tenants import TenantLimiter
 
 
 def run(repeat: float, requests: int, cap: float, seed: int) -> dict:

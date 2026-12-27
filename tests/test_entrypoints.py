@@ -2,7 +2,7 @@ import sys
 
 import pytest
 
-from posteriorcache import __version__, calibrate, cli, entrypoints
+from softmax import __version__, calibrate, cli, entrypoints
 
 
 @pytest.mark.parametrize("main", [cli.main, calibrate.main])
@@ -10,7 +10,7 @@ def test_simulator_commands_print_the_version(main, capsys):
     with pytest.raises(SystemExit) as exc:
         main(["--version"])
     assert exc.value.code == 0
-    assert capsys.readouterr().out.strip() == f"posteriorcache {__version__}"
+    assert capsys.readouterr().out.strip() == f"softmax {__version__}"
 
 
 @pytest.mark.parametrize("command", ["gateway", "demo", "loadgen", "compare"])
@@ -19,7 +19,7 @@ def test_gateway_commands_print_the_version(command, monkeypatch, capsys):
     with pytest.raises(SystemExit) as exc:
         getattr(entrypoints, command)()
     assert exc.value.code == 0
-    assert capsys.readouterr().out.strip() == f"posteriorcache {__version__}"
+    assert capsys.readouterr().out.strip() == f"softmax {__version__}"
 
 
 def _fail_import(name):
@@ -38,7 +38,7 @@ def test_missing_extra_names_the_install_command(monkeypatch):
 
 
 def test_other_import_errors_keep_their_traceback(monkeypatch):
-    monkeypatch.setattr(entrypoints, "import_module", _fail_import("posteriorcache.typo"))
+    monkeypatch.setattr(entrypoints, "import_module", _fail_import("softmax.typo"))
     with pytest.raises(ModuleNotFoundError):
         entrypoints.demo()
 
@@ -46,10 +46,10 @@ def test_other_import_errors_keep_their_traceback(monkeypatch):
 def test_running_gateway_reports_its_version():
     from fastapi.testclient import TestClient
 
-    from posteriorcache.gateway.app import create_app
-    from posteriorcache.gateway.backends import MockBackend
+    from softmax.gateway.app import create_app
+    from softmax.gateway.backends import MockBackend
 
     with TestClient(create_app(MockBackend(time_scale=0))) as client:
         assert client.get("/stats").json()["version"] == __version__
         assert client.get("/openapi.json").json()["info"]["version"] == __version__
-        assert f'posteriorcache_build_info{{version="{__version__}"}} 1' in client.get("/metrics").text
+        assert f'softmax_build_info{{version="{__version__}"}} 1' in client.get("/metrics").text

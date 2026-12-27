@@ -5,10 +5,10 @@ Usage: python benchmarks/disagg_sweep.py > docs/results/pd-disaggregation.md
 
 from __future__ import annotations
 
-from posteriorcache.costmodel import CostModel
-from posteriorcache.disagg import KVTransfer, simulate_colocated, simulate_disaggregated
-from posteriorcache.schedulers import ChunkedPrefillBatcher
-from posteriorcache.workload import poisson_workload
+from softmax.costmodel import CostModel
+from softmax.disagg import KVTransfer, simulate_colocated, simulate_disaggregated
+from softmax.schedulers import ChunkedPrefillBatcher
+from softmax.workload import poisson_workload
 
 GPUS = 4
 TTFT_SLO_S = 2.0

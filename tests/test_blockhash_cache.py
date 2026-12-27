@@ -1,6 +1,6 @@
-from posteriorcache.cache import BlockHashCache
-from posteriorcache.cache.blockhash import chain_hashes
-from posteriorcache.workload import Request
+from softmax.cache import BlockHashCache
+from softmax.cache.blockhash import chain_hashes
+from softmax.workload import Request
 
 
 def test_chain_hash_depends_on_whole_prefix():

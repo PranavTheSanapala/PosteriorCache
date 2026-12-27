@@ -2,8 +2,8 @@ import asyncio
 
 import pytest
 
-from posteriorcache.gateway.backends import MockBackend
-from posteriorcache.gateway.cascade import (
+from softmax.gateway.backends import MockBackend
+from softmax.gateway.cascade import (
     CascadeBackend,
     current_category,
     default_accept,
@@ -179,7 +179,7 @@ def test_early_commit_aborts_unsure_small_stream_and_escalates():
 
 
 def approx_tokens_of(b):
-    from posteriorcache.gateway.backends import approx_tokens, prompt_text
+    from softmax.gateway.backends import approx_tokens, prompt_text
 
     return approx_tokens(prompt_text(b))
 
@@ -195,7 +195,7 @@ def test_early_commit_judges_short_replies_whole():
 def test_early_commit_cuts_first_token_latency():
     import time
 
-    from posteriorcache.costmodel import CostModel
+    from softmax.costmodel import CostModel
 
     async def ttft(c):
         start = time.perf_counter()
@@ -220,8 +220,8 @@ def test_rejects_negative_commit_tokens():
 # -- gateway integration ----------------------------------------------------
 from fastapi.testclient import TestClient  # noqa: E402
 
-from posteriorcache.gateway.__main__ import build_app, build_parser  # noqa: E402
-from posteriorcache.gateway.app import create_app  # noqa: E402
+from softmax.gateway.__main__ import build_app, build_parser  # noqa: E402
+from softmax.gateway.app import create_app  # noqa: E402
 
 
 def test_gateway_uses_category_header_and_reports_cascade():
@@ -231,20 +231,20 @@ def test_gateway_uses_category_header_and_reports_cascade():
     client = TestClient(create_app(cascade))
     for i in range(30):
         client.post("/v1/chat/completions", json=body(f"easy {i}"),
-                    headers={"X-PosteriorCache-Category": "faq"})
+                    headers={"X-Softmax-Category": "faq"})
         client.post("/v1/chat/completions", json=body(f"hard {i}"),
-                    headers={"X-PosteriorCache-Category": "code"})
+                    headers={"X-Softmax-Category": "code"})
     st = client.get("/stats").json()["cascade"]
     assert st["acceptance"]["faq"] > 0.8 and st["acceptance"]["code"] < 0.3
     assert st["small_accepted"] == 30
     text = client.get("/metrics").text
-    assert 'posteriorcache_cascade_total{route="small_accepted"} 30' in text
-    assert 'posteriorcache_cascade_acceptance{category="faq"}' in text
+    assert 'softmax_cascade_total{route="small_accepted"} 30' in text
+    assert 'softmax_cascade_acceptance{category="faq"}' in text
     # a repeat is a cache hit: no model is called again
     before = small.calls + large.calls
     r = client.post("/v1/chat/completions", json=body("easy 0"),
-                    headers={"X-PosteriorCache-Category": "faq"})
-    assert r.headers["x-posteriorcache"] == "hit" and small.calls + large.calls == before
+                    headers={"X-Softmax-Category": "faq"})
+    assert r.headers["x-softmax"] == "hit" and small.calls + large.calls == before
 
 
 def test_cli_builds_mock_cascade():
@@ -272,7 +272,7 @@ def test_cli_early_commit_streams_through_gateway():
     assert r.status_code == 200 and '"content":" reply"' in r.text and r.text.rstrip().endswith("[DONE]")
     st = client.get("/stats").json()["cascade"]
     assert st["stream_commit_tokens"] == 2 and st["stream_committed"] == 1
-    assert 'posteriorcache_cascade_stream_total{outcome="committed"} 1' in client.get("/metrics").text
+    assert 'softmax_cascade_stream_total{outcome="committed"} 1' in client.get("/metrics").text
 
 
 def test_cascade_passes_embeddings_to_a_tier_not_through_the_cascade():

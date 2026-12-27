@@ -32,7 +32,7 @@ from .documents import PDF_NAME, PDF_START, PDF_URL, document_parts, text_part
 from .pdf_worker import UNREADABLE
 
 PACKAGE_ROOT = Path(__file__).resolve().parents[2]
-WORKER = (sys.executable, "-m", "posteriorcache.gateway.pdf_worker")
+WORKER = (sys.executable, "-m", "softmax.gateway.pdf_worker")
 # The worker reads untrusted files, so it does not get the gateway's API keys.
 WORKER_ENV = ("PATH", "PYTHONPATH", "HOME", "LD_LIBRARY_PATH", "SYSTEMROOT", "TEMP", "TMPDIR")
 NO_TEXT = "the PDF has no text in it (is it a scan?)"

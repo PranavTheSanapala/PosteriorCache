@@ -10,12 +10,12 @@ from settling import settle
 from test_gateway_batches import run_batch
 from test_gateway_completions import ASK, LOGPROBS, REPLY, Upstream, backend_for
 
-from posteriorcache.gateway.app import create_app
-from posteriorcache.gateway.backends import MockBackend
-from posteriorcache.gateway.cascade import CascadeBackend
-from posteriorcache.gateway.scheduler import DeadlineScheduler
-from posteriorcache.gateway.semantic import SemanticCache
-from posteriorcache.gateway.tenants import TenantLimiter
+from softmax.gateway.app import create_app
+from softmax.gateway.backends import MockBackend
+from softmax.gateway.cascade import CascadeBackend
+from softmax.gateway.scheduler import DeadlineScheduler
+from softmax.gateway.semantic import SemanticCache
+from softmax.gateway.tenants import TenantLimiter
 
 URL = "/v1/completions"
 
@@ -35,13 +35,13 @@ def test_reply_is_cached_and_shared_with_streams():
     upstream = Upstream()
     client, _ = client_for(backend_for(upstream))
     first = client.post(URL, json=ASK)
-    assert first.headers["X-PosteriorCache"] == "miss"
+    assert first.headers["X-Softmax"] == "miss"
     data = first.json()
     assert data["object"] == "text_completion"
     assert data["choices"] == REPLY["choices"]
     assert data["choices"][0]["logprobs"] == LOGPROBS
     again = client.post(URL, json={**ASK, "stream": True})
-    assert again.headers["X-PosteriorCache"] == "hit"
+    assert again.headers["X-Softmax"] == "hit"
     chunks = events(again)
     assert "".join(c["choices"][0]["text"] for c in chunks) == "def add"
     assert all(c["choices"] for c in chunks)  # no usage chunk unless asked for
@@ -56,7 +56,7 @@ def test_streamed_miss_fills_the_cache():
     chunks = events(client.post(URL, json=ask))
     assert chunks[-1]["choices"] == [] and chunks[-1]["usage"]["total_tokens"] == 2
     plain = client.post(URL, json=ASK)
-    assert plain.headers["X-PosteriorCache"] == "hit"
+    assert plain.headers["X-Softmax"] == "hit"
     assert plain.json()["choices"][0]["text"] == "def add"
     assert len(upstream.seen) == 1
 
@@ -65,18 +65,18 @@ def test_each_prompt_of_a_list_is_cached_on_its_own():
     client, backend = client_for()
     one = client.post(URL, json={**ASK, "prompt": "b"}).json()
     both = client.post(URL, json={**ASK, "prompt": ["a", "b", [1, 2]]})
-    assert both.headers["X-PosteriorCache"] == "partial"
+    assert both.headers["X-Softmax"] == "partial"
     assert backend.calls == 3
     data = both.json()
     assert [c["index"] for c in data["choices"]] == [0, 1, 2]
     assert data["choices"][1]["text"] == one["choices"][0]["text"]
     assert len({c["text"] for c in data["choices"]}) == 3
-    usage = data["usage"]["posteriorcache"]
+    usage = data["usage"]["softmax"]
     assert usage["source"] == "partial"
     assert usage["saved_tokens"] == one["usage"]["total_tokens"]
-    assert both.headers["X-PosteriorCache-Saved-Tokens"] == str(usage["saved_tokens"])
+    assert both.headers["X-Softmax-Saved-Tokens"] == str(usage["saved_tokens"])
     again = client.post(URL, json={**ASK, "prompt": ["a", "b"]})
-    assert again.headers["X-PosteriorCache"] == "hit" and "Age" in again.headers
+    assert again.headers["X-Softmax"] == "hit" and "Age" in again.headers
 
 
 def test_several_answers_per_prompt_are_numbered_like_openai():
@@ -114,21 +114,21 @@ def test_identical_prompts_in_flight_share_a_call():
 
     backend, replies = asyncio.run(run())
     assert backend.calls == 1
-    assert sorted(r.headers["X-PosteriorCache"] for r in replies) == ["coalesced", "coalesced", "miss"]
+    assert sorted(r.headers["X-Softmax"] for r in replies) == ["coalesced", "coalesced", "miss"]
 
 
 def test_similar_code_is_never_answered_from_the_semantic_cache():
     client, backend = client_for(semantic=SemanticCache(threshold=0.1))
     client.post(URL, json={**ASK, "prompt": "def add(first, second):"})
     near = client.post(URL, json={**ASK, "prompt": "def sub(first, second):"})
-    assert near.headers["X-PosteriorCache"] == "miss" and backend.calls == 2
+    assert near.headers["X-Softmax"] == "miss" and backend.calls == 2
 
 
 def test_a_chat_request_cannot_carry_a_raw_prompt():
     client, _ = client_for()
-    body = {"model": "m", "messages": [], "posteriorcache_prompt": "x"}
+    body = {"model": "m", "messages": [], "softmax_prompt": "x"}
     assert client.post("/v1/chat/completions", json=body).status_code == 400
-    assert client.post(URL, json={**ASK, "posteriorcache_prompt": "x"}).status_code == 400
+    assert client.post(URL, json={**ASK, "softmax_prompt": "x"}).status_code == 400
 
 
 @pytest.mark.parametrize("change", [{"prompt": None}, {"prompt": ["a", "b"], "stream": True}, {"logprobs": "x"}])

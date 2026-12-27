@@ -1,7 +1,7 @@
 """Per-tenant rate limits, token budgets and usage accounting.
 
 A shared gateway needs to stop one noisy client from starving the rest. Each
-tenant (an API key, or the ``X-PosteriorCache-Tenant`` header) gets two token
+tenant (an API key, or the ``X-Softmax-Tenant`` header) gets two token
 buckets:
 
 * a **request bucket** (``rps`` refill, ``burst`` capacity) that every request
@@ -27,7 +27,7 @@ import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 
-TENANT_HEADER = "X-PosteriorCache-Tenant"
+TENANT_HEADER = "X-Softmax-Tenant"
 ANONYMOUS = "anonymous"
 
 

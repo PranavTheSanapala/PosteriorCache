@@ -23,7 +23,7 @@ from typing import Any
 import httpx
 from fastapi.responses import Response, StreamingResponse
 
-log = logging.getLogger("posteriorcache.gateway")
+log = logging.getLogger("softmax.gateway")
 
 # Errors that mean the upstream (every replica tried) failed the request.
 UPSTREAM_ERRORS = (httpx.HTTPError, OSError, TimeoutError)

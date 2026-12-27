@@ -16,8 +16,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from posteriorcache.cache.blockhash import BlockHashCache, chain_hashes  # noqa: E402
-from posteriorcache.workload import Request  # noqa: E402
+from softmax.cache.blockhash import BlockHashCache, chain_hashes
+from softmax.workload import Request
 
 BLOCK = 2  # tokens in a block
 #: (seed, blocks that fit, requests). The small caches are often full of pinned blocks.
@@ -58,11 +58,11 @@ def record(seed: int, capacity: int, requests: int) -> list[Step]:
             r = running.pop(rng.randrange(len(running)))
             held = [names[h] for h in cache._held[r.id]]
             whole = r.prompt_tokens + r.output_tokens
-            step(held, whole, lambda: cache.release(r, 0.0))
+            step(held, whole, lambda r=r: cache.release(r, 0.0))
             prompts.append(whole)
         prompt = rng.choice(prompts)[: 5 * BLOCK] + tokens(rng.randint(1, 3))
         r = Request(i, 0.0, 0, 0, len(prompt), BLOCK, prompt_tokens=prompt, output_tokens=tokens(1))
-        step(None, prompt, lambda: cache.insert(r, 0.0))
+        step(None, prompt, lambda r=r: cache.insert(r, 0.0))
         running.append(r)
     return steps
 

@@ -1,7 +1,7 @@
 import pytest
 
-from posteriorcache.cache import RadixCache
-from posteriorcache.workload import Request
+from softmax.cache import RadixCache
+from softmax.workload import Request
 
 
 def test_longest_prefix_match_with_partial_edge():

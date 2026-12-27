@@ -2,7 +2,7 @@ import json
 
 import pytest
 
-from posteriorcache.gateway.responses import (
+from softmax.gateway.responses import (
     BadResponsesRequest,
     ResponseStore,
     ResponseStream,
@@ -10,7 +10,7 @@ from posteriorcache.gateway.responses import (
     items_to_messages,
     responses_to_chat,
 )
-from posteriorcache.gateway.streaming import response_to_chunks
+from softmax.gateway.streaming import response_to_chunks
 
 CALL = {"id": "c1", "type": "function", "function": {"name": "weather", "arguments": '{"city":"SF"}'}}
 
@@ -226,9 +226,9 @@ def test_snapshot_rejects_other_files(tmp_path):
 
 from fastapi.testclient import TestClient  # noqa: E402
 
-from posteriorcache.gateway.app import create_app  # noqa: E402
-from posteriorcache.gateway.backends import MockBackend  # noqa: E402
-from posteriorcache.gateway.tenants import TenantLimiter  # noqa: E402
+from softmax.gateway.app import create_app  # noqa: E402
+from softmax.gateway.backends import MockBackend  # noqa: E402
+from softmax.gateway.tenants import TenantLimiter  # noqa: E402
 
 
 class Recorder(MockBackend):
@@ -253,7 +253,7 @@ def test_route_shares_cache_with_chat_but_not_ids():
         "model": "m", "temperature": 0, "max_tokens": 16,
         "messages": [{"role": "user", "content": "hi"}]}).json()
     first, second = (client.post("/v1/responses", json=BODY) for _ in range(2))
-    assert first.headers["x-posteriorcache"] == "hit" and backend.calls == 1
+    assert first.headers["x-softmax"] == "hit" and backend.calls == 1
     text = first.json()["output"][0]["content"][0]["text"]
     assert text == chat["choices"][0]["message"]["content"]
     assert first.json()["id"] != second.json()["id"]

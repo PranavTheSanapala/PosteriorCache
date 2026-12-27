@@ -13,17 +13,17 @@ from __future__ import annotations
 import copy
 import itertools
 
-from posteriorcache.cache import (
+from softmax.cache import (
     LFUPrefixCache,
     LRUPrefixCache,
     PosteriorAdmissionCache,
     PosteriorEvictionCache,
 )
-from posteriorcache.costmodel import CostModel
-from posteriorcache.metrics import summarize
-from posteriorcache.schedulers import ContinuousBatcher
-from posteriorcache.simulator import simulate
-from posteriorcache.workload import poisson_workload
+from softmax.costmodel import CostModel
+from softmax.metrics import summarize
+from softmax.schedulers import ContinuousBatcher
+from softmax.simulator import simulate
+from softmax.workload import poisson_workload
 
 CAPACITY = 4096  # 4 of the 32 prefixes fit
 HORIZON = 30.0

@@ -38,10 +38,10 @@ ordering: 60.5% / 84.8% / 51.6% / 74.5%.
 ## Usage
 
 ```bash
-posteriorcache-gateway --upstream mock --tenant-rps 50 \
+softmax-gateway --upstream mock --tenant-rps 50 \
     --cache-scope tenant --cache-fair-share
 ```
 
 `/stats` → `cache.owners` and `/metrics` →
-`posteriorcache_cache_owner_entries{owner=...}` and
-`posteriorcache_cache_evicted_total` show who holds the cache.
+`softmax_cache_owner_entries{owner=...}` and
+`softmax_cache_evicted_total` show who holds the cache.

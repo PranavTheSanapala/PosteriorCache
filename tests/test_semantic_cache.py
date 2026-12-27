@@ -1,6 +1,6 @@
 import pytest
 
-from posteriorcache.gateway.semantic import NgramEmbedder, SemanticCache, cosine, split_request
+from softmax.gateway.semantic import NgramEmbedder, SemanticCache, cosine, split_request
 
 
 def body(text, system="You are helpful.", model="m"):

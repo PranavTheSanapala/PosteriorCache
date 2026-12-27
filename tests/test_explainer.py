@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from posteriorcache.gateway.response_cache import ResponseCache
+from softmax.gateway.response_cache import ResponseCache
 
 ROOT = Path(__file__).resolve().parent.parent
 PAGE = (ROOT / "docs" / "index.html").read_text(encoding="utf-8")
@@ -37,7 +37,7 @@ def test_browser_demo_matches_the_python_cache():
         for t in (None, run["THRESHOLD"])
     ]
     for key, category, now, *in_browser in run["log"]:
-        for cache, seen in zip(caches, in_browser):
+        for cache, seen in zip(caches, in_browser, strict=True):
             if cache.get(key, category) is not None:
                 expected = "hit"
             else:
@@ -53,14 +53,14 @@ def test_results_match_the_files_they_cite():
     for r in results:
         source = (ROOT / r["src"]).read_text(encoding="utf-8")
         assert len(r["proof"]) == len(r["rows"])
-        for (_, value), proof in zip(r["rows"], r["proof"]):
+        for (_, value), proof in zip(r["rows"], r["proof"], strict=True):
             assert proof in source, f"{r['title']}: {proof!r} is no longer in {r['src']}"
             shown = {float(n.replace(",", "")) for n in re.findall(r"\d[\d,]*\.?\d*", proof)}
             assert value in shown, f"{r['title']}: {value} is not in {proof!r}"
 
 
 def test_links_into_the_repo_exist():
-    paths = re.findall(r"PosteriorCache/blob/main/([\w./-]+)", PAGE)
+    paths = re.findall(r"Softmax/blob/main/([\w./-]+)", PAGE)
     assert paths
     assert [p for p in paths if not (ROOT / p).exists()] == []
     ids = set(re.findall(r'id="([\w-]+)"', PAGE))

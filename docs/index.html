@@ -2,10 +2,10 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<title>PosteriorCache explained</title>
-<meta name="claude:search" content="Interactive explainer for PosteriorCache, an open-source gateway that makes AI chatbots cheaper by remembering answers worth reusing. Two memories race on the same live traffic, a reader can follow one question through the system, and measured results link to their sources. White page with black type and yellow tiles.">
-<meta name="description" content="PosteriorCache sits between an app and its AI model and learns which answers are worth remembering. See it work, live, in one minute.">
-<meta property="og:title" content="PosteriorCache: a memory for AI apps that learns what to keep">
+<title>Softmax explained</title>
+<meta name="claude:search" content="Interactive explainer for Softmax, an open-source gateway that makes AI chatbots cheaper by remembering answers worth reusing. Two memories race on the same live traffic, a reader can follow one question through the system, and measured results link to their sources. White page with black type and yellow tiles.">
+<meta name="description" content="Softmax sits between an app and its AI model and learns which answers are worth remembering. See it work, live, in one minute.">
+<meta property="og:title" content="Softmax: a memory for AI apps that learns what to keep">
 <meta property="og:description" content="Watch two caches race on the same traffic, then follow one question through the system.">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath fill='%23101418' d='M0 0h16v16H0z'/%3E%3Cpath fill='%23ffd84a' d='M3 3h4v4H3zM9 9h4v4H9z'/%3E%3C/svg%3E">
@@ -93,16 +93,16 @@ pre{overflow-x:auto;background:#101418;color:#f3f5f6;padding:16px;border-radius:
 </head>
 <body>
 <header class="band top"><div class="in">
-  <nav class="nav"><b>PosteriorCache</b><span><a href="#results">Results</a><a href="#words">Glossary</a><a href="https://github.com/PranavTheSanapala/PosteriorCache">Code on GitHub</a></span></nav>
+  <nav class="nav"><b>Softmax</b><span><a href="#results">Results</a><a href="#words">Glossary</a><a href="https://github.com/PranavTheSanapala/Softmax">Code on GitHub</a></span></nav>
   <h1>A memory for AI apps that learns what is worth keeping</h1>
-  <p class="lead">Every question sent to an AI model costs money and takes time, even when someone asked the same thing a minute ago. PosteriorCache sits between an app and its model. It reuses answers when it can, and it learns which answers deserve a place in limited memory.</p>
+  <p class="lead">Every question sent to an AI model costs money and takes time, even when someone asked the same thing a minute ago. Softmax sits between an app and its model. It reuses answers when it can, and it learns which answers deserve a place in limited memory.</p>
 
   <section class="race" aria-label="Live comparison of two memories">
     <div class="now"><span>Incoming question</span><span id="in" class="tile">&nbsp;</span><span id="kind" class="soft"></span></div>
     <div class="pair">
       <div><h2 style="font-size:19px">Ordinary memory</h2><p class="small soft">Keeps every new answer, drops the one used longest ago.</p>
         <div class="slots" id="s0"></div><div class="count"><span id="c0">0</span></div><p class="small">paid model calls</p><p class="small soft last" id="l0"></p></div>
-      <div class="ours"><h2 style="font-size:19px">PosteriorCache</h2><p class="small soft">Keeps an answer only if it is likely to be asked for again.</p>
+      <div class="ours"><h2 style="font-size:19px">Softmax</h2><p class="small soft">Keeps an answer only if it is likely to be asked for again.</p>
         <div class="slots" id="s1"></div><div class="count"><span id="c1">0</span></div><p class="small">paid model calls</p><p class="small soft last" id="l1"></p></div>
     </div>
     <p class="verdict" id="verdict"></p>
@@ -118,8 +118,8 @@ pre{overflow-x:auto;background:#101418;color:#f3f5f6;padding:16px;border-radius:
 <section class="band dark"><div class="in idea">
   <div><h2>The idea: guess the odds of a repeat, then update the guess</h2>
     <p>A normal cache treats every answer the same, so a flood of one-off questions pushes out the useful ones.</p>
-    <p>PosteriorCache starts out unsure about each type of traffic. Each time a question comes back, its odds go up. Each time one never returns, its odds go down. Answers below the cutoff are still delivered to the user. They just do not take up memory.</p>
-    <p>In statistics the updated guess is called the <b>posterior</b>, which is where the name comes from.</p></div>
+    <p>Softmax starts out unsure about each type of traffic. Each time a question comes back, its odds go up. Each time one never returns, its odds go down. Answers below the cutoff are still delivered to the user. They just do not take up memory.</p>
+    <p>In statistics the updated guess is called the <b>posterior</b>, a word you will see across the code and results.</p></div>
   <div><h3>What the demo above has learned so far</h3>
     <div class="belief"><div><span>Popular questions</span><span id="p0"></span></div><div class="track"><i class="popular" id="b0"></i><u></u></div></div>
     <div class="belief"><div><span>One-off questions</span><span id="p1"></span></div><div class="track"><i id="b1"></i><u></u></div></div>
@@ -145,9 +145,9 @@ pre{overflow-x:auto;background:#101418;color:#f3f5f6;padding:16px;border-radius:
     <li><b>A simulator.</b> A model of how an AI server spends its time, memory and money, used to test an idea before building it. No GPU needed.</li>
     <li><b>The evidence.</b> Repeatable benchmark scripts, written-up results and more than 500 automated tests that run on every change.</li></ul></div>
   <div><h2>What did not work</h2><ul style="margin-top:20px">
-    <li><b>Keeping the most-used items lost on chats.</b> It trailed the simple approach by up to 23 points, because finished conversations still look popular. <a href="https://github.com/PranavTheSanapala/PosteriorCache/blob/main/docs/results/session-policy-sweep.md">Details</a></li>
-    <li><b>Charging for slowing others down did not help.</b> Two routing rules built on that idea moved work to the expensive server, so they are off by default. <a href="https://github.com/PranavTheSanapala/PosteriorCache/blob/main/docs/results/cost-routing.md">Details</a></li>
-    <li><b>Better memory barely cut GPU time on real traffic.</b> Writing long answers dominates the work there, so the gain is shorter waits. <a href="https://github.com/PranavTheSanapala/PosteriorCache#replaying-a-real-production-trace">Details</a></li></ul></div>
+    <li><b>Keeping the most-used items lost on chats.</b> It trailed the simple approach by up to 23 points, because finished conversations still look popular. <a href="https://github.com/PranavTheSanapala/Softmax/blob/main/docs/results/session-policy-sweep.md">Details</a></li>
+    <li><b>Charging for slowing others down did not help.</b> Two routing rules built on that idea moved work to the expensive server, so they are off by default. <a href="https://github.com/PranavTheSanapala/Softmax/blob/main/docs/results/cost-routing.md">Details</a></li>
+    <li><b>Better memory barely cut GPU time on real traffic.</b> Writing long answers dominates the work there, so the gain is shorter waits. <a href="https://github.com/PranavTheSanapala/Softmax#replaying-a-real-production-trace">Details</a></li></ul></div>
 </div></section>
 
 <section class="band" id="words" style="padding-top:0"><div class="in">
@@ -168,19 +168,19 @@ pre{overflow-x:auto;background:#101418;color:#f3f5f6;padding:16px;border-radius:
 
 <footer class="band yellow"><div class="in">
   <h2>Try the real thing without a GPU</h2>
-  <pre><code>git clone https://github.com/PranavTheSanapala/PosteriorCache
-cd PosteriorCache
+  <pre><code>git clone https://github.com/PranavTheSanapala/Softmax
+cd Softmax
 pip install -e ".[gateway]"
-posteriorcache-demo</code></pre>
+softmax-demo</code></pre>
   <p>It sends 200 support questions through the gateway and prints how many never reached the model.</p>
-  <div class="go" style="margin-top:12px"><a href="https://github.com/PranavTheSanapala/PosteriorCache">Source code</a><a href="https://github.com/PranavTheSanapala/PosteriorCache/blob/main/docs/report.md">Full results report</a><a href="https://github.com/PranavTheSanapala/PosteriorCache/blob/main/docs/research-notes.md">Research notes</a><a href="https://github.com/PranavTheSanapala/PosteriorCache/blob/main/src/posteriorcache/cache/posterior.py">The core algorithm</a></div>
+  <div class="go" style="margin-top:12px"><a href="https://github.com/PranavTheSanapala/Softmax">Source code</a><a href="https://github.com/PranavTheSanapala/Softmax/blob/main/docs/report.md">Full results report</a><a href="https://github.com/PranavTheSanapala/Softmax/blob/main/docs/research-notes.md">Research notes</a><a href="https://github.com/PranavTheSanapala/Softmax/blob/main/src/softmax/cache/posterior.py">The core algorithm</a></div>
 </div></footer>
 
 <!-- Every figure below is checked against the file it cites by tests/test_explainer.py. -->
 <script type="application/json" id="data">
 [
- {"title":"More reuse on real chat traffic","how":"Replay of 3,000 requests from Alibaba's public Qwen chat log, on a simulated GPU","unit":"%","max":100,"rows":[["Ordinary memory",20.3],["PosteriorCache",25.0]],"note":"Share of prompt text that did not need rereading, with the same amount of memory.","src":"README.md","anchor":"#replaying-a-real-production-trace","proof":["| continuous + radix | 20.3 |","| radix + posterior admission | 25.0 |"]},
- {"title":"Fewer paid model calls","how":"Real gateway, stand-in model, 3,000 requests with 40% one-offs","unit":"","max":2456,"rows":[["No memory",2456],["Ordinary memory",1937],["PosteriorCache",1713]],"note":"Both memories hold only 20 answers.","src":"README.md","anchor":"#gateway-load-test","proof":["| no cache | 2,456 |","| LRU (20 entries) | 1,937 |","| LRU + posterior (20 entries) | 1,713 |"]},
+ {"title":"More reuse on real chat traffic","how":"Replay of 3,000 requests from Alibaba's public Qwen chat log, on a simulated GPU","unit":"%","max":100,"rows":[["Ordinary memory",20.3],["Softmax",25.0]],"note":"Share of prompt text that did not need rereading, with the same amount of memory.","src":"README.md","anchor":"#replaying-a-real-production-trace","proof":["| continuous + radix | 20.3 |","| radix + posterior admission | 25.0 |"]},
+ {"title":"Fewer paid model calls","how":"Real gateway, stand-in model, 3,000 requests with 40% one-offs","unit":"","max":2456,"rows":[["No memory",2456],["Ordinary memory",1937],["Softmax",1713]],"note":"Both memories hold only 20 answers.","src":"README.md","anchor":"#gateway-load-test","proof":["| no cache | 2,456 |","| LRU (20 entries) | 1,937 |","| LRU + posterior (20 entries) | 1,713 |"]},
  {"title":"Chat stays fast when demand is double capacity","how":"Real gateway, stand-in model","unit":"%","max":100,"rows":[["First come, first served",4],["Most urgent first",100]],"note":"Share of chat replies inside their 4-second promise. The cost: 9% of background jobs were turned away to retry later.","src":"docs/results/gateway-scheduling.md","proof":["| 2.0x | fifo | 4% |","| 2.0x | edf+shed | 100% | 0% | 72% | 9% |"]},
  {"title":"A shorter wait for the first word","how":"Real gateway, four stand-in servers","unit":" ms","max":909,"rows":[["Take turns",909],["Send to the server that knows the prompt",581]],"note":"Typical wait, in simulated milliseconds, when many requests share 16 long instructions.","src":"docs/results/gateway-routing.md","proof":["| round_robin | 1,358,979 | 23% | 80/80/80/80 | 909 |","| cache_aware | 640,515 | 64% | 77/82/78/83 | 581 |"]},
  {"title":"Cheaper answers from a small model first","how":"Simulated models where the small one costs a tenth as much","unit":"%","max":100,"rows":[["Always the large model",100],["Small first, large if unsure",41.9]],"note":"Relative cost. Quality stayed at 100% here because the test assumes a perfect check on the small model's answers.","src":"docs/results/model-cascade.md","proof":["| large | 100.0% | 100.0% | 1.210 |","| posterior | 41.9% | 100.0% |"]},
@@ -191,7 +191,7 @@ posteriorcache-demo</code></pre>
 <script>
 {
 const $ = id => document.getElementById(id);
-const REPO = "https://github.com/PranavTheSanapala/PosteriorCache";
+const REPO = "https://github.com/PranavTheSanapala/Softmax";
 let caches, slots, next, seen, timer;
 
 const chance = p => (p < 0.01 ? "under 1" : Math.round(p * 100)) + "%";
@@ -229,7 +229,7 @@ function draw(last) {
   const [a, b] = caches.map(c => c.calls);
   const cut = Math.round((1 - b / a) * 100);
   $("verdict").textContent = `After ${seen} questions: ` + (cut > 0
-    ? `PosteriorCache made ${cut}% fewer model calls with the same memory.`
+    ? `Softmax made ${cut}% fewer model calls with the same memory.`
     : "it is a tie. With so few one-offs there is nothing to filter out.");
   ["popular", "oneoff"].forEach((c, i) => {
     const known = caches[1].model.categories.has(c), p = caches[1].model.categoryMean(c);

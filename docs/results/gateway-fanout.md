@@ -2,7 +2,7 @@
 
 `python benchmarks/gateway_fanout.py` (~15 s). The real gateway (uvicorn, mock
 backend paced by the 7B cost model, 8 upstream slots) is driven by
-`posteriorcache-loadgen`'s streaming client at concurrency 32. Traffic is 12
+`softmax-loadgen`'s streaming client at concurrency 32. Traffic is 12
 temperature-0 prompts, each sent as a burst of 16 identical `stream: true`
 requests, the shape of a trending question, a shared agent template or a
 client retry storm. Latencies are in simulated milliseconds.

@@ -1,6 +1,6 @@
 # A proved model of the block cache
 
-`BlockHashCache` (`src/posteriorcache/cache/blockhash.py`) decides which KV-cache blocks stay in GPU
+`BlockHashCache` (`src/softmax/cache/blockhash.py`) decides which KV-cache blocks stay in GPU
 memory. If it evicts a block that a running request still needs, or loses count of pins, an engine
 gives wrong answers or runs out of memory. This folder proves that its algorithm can't do that.
 

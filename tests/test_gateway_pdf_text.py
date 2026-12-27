@@ -6,12 +6,12 @@ import pytest
 from fastapi.testclient import TestClient
 from pdf_files import make_pdf
 
-from posteriorcache.gateway import pdf_text
-from posteriorcache.gateway.__main__ import build_app, parse_args
-from posteriorcache.gateway.app import create_app
-from posteriorcache.gateway.backends import MockBackend
-from posteriorcache.gateway.pdf_text import PdfReader
-from posteriorcache.gateway.tenants import TenantLimiter
+from softmax.gateway import pdf_text
+from softmax.gateway.__main__ import build_app, parse_args
+from softmax.gateway.app import create_app
+from softmax.gateway.backends import MockBackend
+from softmax.gateway.pdf_text import PdfReader
+from softmax.gateway.tenants import TenantLimiter
 
 pytest.importorskip("pypdfium2")
 
@@ -103,11 +103,11 @@ def test_a_question_about_a_known_pdf_reads_nothing_again():
     with gateway() as client:
         client.post(path, json=body)
         body["messages"][0]["content"][1]["text"] = "Refunds?"
-        assert client.post(path, json=body).headers["X-PosteriorCache"] == "miss"
-        assert client.post(path, json=body).headers["X-PosteriorCache"] == "hit"
+        assert client.post(path, json=body).headers["X-Softmax"] == "miss"
+        assert client.post(path, json=body).headers["X-Softmax"] == "hit"
         stats = client.get("/stats").json()["pdfs"]
         assert (stats["read"], stats["reused"], stats["failed"]) == (1, 2, 0)
-        assert 'posteriorcache_pdfs_total{result="reused"} 2' in client.get("/metrics").text
+        assert 'softmax_pdfs_total{result="reused"} 2' in client.get("/metrics").text
 
 
 def test_counts_and_quotes_see_the_text_and_the_cached_answer():
@@ -116,7 +116,7 @@ def test_counts_and_quotes_see_the_text_and_the_cached_answer():
             path, body = make()
             client.post(path, json=body)
             reply = client.post(path + preview, json=body)
-            assert reply.headers["X-PosteriorCache-Preview"] == "hit"
+            assert reply.headers["X-Softmax-Preview"] == "hit"
             out = reply.json()
             assert out.get("input_tokens", out.get("prompt_tokens")) < 100  # not 3,818 for a page
             bad = client.post(path + preview, json=make(BROKEN)[1])

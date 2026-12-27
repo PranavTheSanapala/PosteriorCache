@@ -9,7 +9,7 @@ never showed up in anyone's ledger.
 The gateway now rewrites `usage` on every reply it serves (`honest_usage=True`,
 the default):
 
-| Outcome | `prompt_tokens_details.cached_tokens` | `posteriorcache.billed_tokens` | `posteriorcache.saved_tokens` |
+| Outcome | `prompt_tokens_details.cached_tokens` | `softmax.billed_tokens` | `softmax.saved_tokens` |
 |---|---|---|---|
 | `hit`, `semantic`, `coalesced` | = `prompt_tokens` | 0 | `total_tokens` |
 | `miss`, `bypass` | backend's own value (if any) | `total_tokens` | 0 |
@@ -18,7 +18,7 @@ the default):
 "usage": {
   "prompt_tokens": 30, "completion_tokens": 12, "total_tokens": 42,
   "prompt_tokens_details": {"cached_tokens": 30},
-  "posteriorcache": {"source": "hit", "billed_tokens": 0, "saved_tokens": 42,
+  "softmax": {"source": "hit", "billed_tokens": 0, "saved_tokens": 42,
                      "billed_dollars": 0.0, "saved_dollars": 0.000084}
 }
 ```
@@ -28,8 +28,8 @@ the default):
   becomes Anthropic's `cache_read_input_tokens` (with `input_tokens` = 0).
 - Token counts are left alone, so length-based client logic is unaffected.
 - Dollar fields appear when the gateway runs with `--price-per-mtok`.
-- JSON replies also carry `X-PosteriorCache-Billed-Tokens` and
-  `X-PosteriorCache-Saved-Tokens` headers, readable without parsing the body.
+- JSON replies also carry `X-Softmax-Billed-Tokens` and
+  `X-Softmax-Saved-Tokens` headers, readable without parsing the body.
 - Streamed replies get the same rewrite on their final usage chunk. As with
   OpenAI, that chunk is only sent to clients that set
   `stream_options: {"include_usage": true}`: it has no `choices`, and code that
@@ -43,17 +43,17 @@ charged tokens the backend processed (see
 [gateway-tenants](results/gateway-tenants.md)).
 
 Opt out with `--raw-usage` (or `create_app(..., honest_usage=False)`) to
-replay the original usage verbatim. Code: `src/posteriorcache/gateway/usage.py`.
+replay the original usage verbatim. Code: `src/softmax/gateway/usage.py`.
 
 ## Spend ledger and daily dollar caps
 
 Per-reply accounting tells a client what one answer cost; a platform team also
 needs "what did each team spend today, on which model, and how much did the
 cache save them". `--usage-ledger` keeps that ledger
-(`src/posteriorcache/gateway/ledger.py`):
+(`src/softmax/gateway/ledger.py`):
 
 ```bash
-posteriorcache-gateway --api-keys sk-a=search,sk-b=support,sk-ops=ops \
+softmax-gateway --api-keys sk-a=search,sk-b=support,sk-ops=ops \
   --model-prices gpt-4o=2.5/10,gpt-4o-mini=0.15/0.6 \
   --tenant-daily-dollars 50 --ledger-admins ops \
   --usage-ledger /data/ledger.json
@@ -84,10 +84,10 @@ posteriorcache-gateway --api-keys sk-a=search,sk-b=support,sk-ops=ops \
   months of traffic ([results](results/ledger-history.md)). Totals don't
   change; with `group_by=bucket`, `bucket_end` shows which rows are days.
 - `/stats` has a `ledger` section; `/metrics` adds
-  `posteriorcache_tenant_dollars_total{tenant,kind="billed|saved"}` and
-  `posteriorcache_spend_cap_refused_total`, and
-  `posteriorcache_ledger_journal_flushes_total` / `_failures_total` for the
-  journal and `posteriorcache_ledger_rows` for its size.
+  `softmax_tenant_dollars_total{tenant,kind="billed|saved"}` and
+  `softmax_spend_cap_refused_total`, and
+  `softmax_ledger_journal_flushes_total` / `_failures_total` for the
+  journal and `softmax_ledger_rows` for its size.
 
 Because cache answers are free against the cap, a team whose traffic repeats
 gets far more out of the same budget. `python benchmarks/spend_cap.py` (~2 s)
@@ -129,7 +129,7 @@ these streams:
 
 A stream that ends because the *upstream* failed is not billed to the tenant.
 `/stats` reports `aborted_streams_billed` and `aborted_billed_tokens`, and
-`/metrics` adds `posteriorcache_aborted_stream_billed_tokens_total`.
+`/metrics` adds `softmax_aborted_stream_billed_tokens_total`.
 
 ## Quoting a request before sending it
 
@@ -158,7 +158,7 @@ curl -s localhost:8000/v1/chat/completions/quote -H "Authorization: Bearer sk-a"
 - `cache` is `hit` (exact cache, with `Age`), `coalesced` (an identical call is
   in flight and the request would join it), `miss` or `bypass` (uncacheable,
   e.g. `temperature > 0`, or `Cache-Control: no-cache`). It is also sent as
-  `X-PosteriorCache-Preview`. Semantic matches are not previewed: deciding one
+  `X-Softmax-Preview`. Semantic matches are not previewed: deciding one
   feeds the verifier, so a quote can only under-promise.
 - `max_completion_tokens` is per answer, as in the request. With `n` > 1 the
   dollar range covers all `n` answers.
@@ -172,4 +172,4 @@ curl -s localhost:8000/v1/chat/completions/quote -H "Authorization: Bearer sk-a"
 A budget-aware client can quote first and send only `hit`/`coalesced`
 requests once `remaining_dollars` runs low, or route expensive misses to a
 cheaper model. `/stats` reports `quote_previews` and `/metrics` adds
-`posteriorcache_quotes_total{preview}`.
+`softmax_quotes_total{preview}`.

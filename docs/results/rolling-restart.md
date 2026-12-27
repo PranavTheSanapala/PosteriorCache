@@ -48,7 +48,7 @@ Kubernetes, with its default 30 s grace period:
 terminationGracePeriodSeconds: 30   # > drain-delay + drain-timeout
 containers:
   - name: gateway
-    args: [posteriorcache-gateway, --host=0.0.0.0, --drain-delay=8, --drain-timeout=18]
+    args: [softmax-gateway, --host=0.0.0.0, --drain-delay=8, --drain-timeout=18]
     readinessProbe: {httpGet: {path: /readyz, port: 8080}, periodSeconds: 5}
     livenessProbe: {httpGet: {path: /healthz, port: 8080}}
 ```

@@ -3,7 +3,7 @@ requires = ["setuptools>=61"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "posteriorcache"
+name = "softmax"
 dynamic = ["version"]
 description = "Research toolkit for cheaper, faster LLM inference: batching, KV/prefix caching, and cost-aware scheduling."
 readme = "README.md"
@@ -30,15 +30,15 @@ dev = [
 ]
 
 [project.scripts]
-posteriorcache-bench = "posteriorcache.cli:main"
-posteriorcache-calibrate = "posteriorcache.calibrate:main"
-posteriorcache-loadgen = "posteriorcache.entrypoints:loadgen"
-posteriorcache-gateway = "posteriorcache.entrypoints:gateway"
-posteriorcache-compare = "posteriorcache.entrypoints:compare"
-posteriorcache-demo = "posteriorcache.entrypoints:demo"
+softmax-bench = "softmax.cli:main"
+softmax-calibrate = "softmax.calibrate:main"
+softmax-loadgen = "softmax.entrypoints:loadgen"
+softmax-gateway = "softmax.entrypoints:gateway"
+softmax-compare = "softmax.entrypoints:compare"
+softmax-demo = "softmax.entrypoints:demo"
 
 [tool.setuptools.dynamic]
-version = { attr = "posteriorcache.__version__" }
+version = { attr = "softmax.__version__" }
 
 [tool.setuptools.packages.find]
 where = ["src"]

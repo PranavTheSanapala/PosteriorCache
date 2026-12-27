@@ -11,10 +11,10 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from posteriorcache.gateway.__main__ import parse_args
-from posteriorcache.gateway.app import create_app
-from posteriorcache.gateway.backends import MockBackend
-from posteriorcache.gateway.drain import make_server
+from softmax.gateway.__main__ import parse_args
+from softmax.gateway.app import create_app
+from softmax.gateway.backends import MockBackend
+from softmax.gateway.drain import make_server
 
 BODY = {"model": "m", "temperature": 0, "messages": [{"role": "user", "content": "hi"}]}
 
@@ -39,8 +39,8 @@ def test_readyz_fails_while_draining_but_healthz_and_requests_do_not():
             "served_while_draining": 1,
         }
         metrics = client.get("/metrics").text
-        assert "posteriorcache_draining 1" in metrics
-        assert "posteriorcache_http_in_flight 0" in metrics
+        assert "softmax_draining 1" in metrics
+        assert "softmax_http_in_flight 0" in metrics
 
 
 def test_make_server_rejects_bad_settings():
@@ -65,7 +65,7 @@ def gateway():
         with socket.socket() as s:
             s.bind(("127.0.0.1", 0))
             port = s.getsockname()[1]
-        cmd = [sys.executable, "-m", "posteriorcache.gateway", f"--port={port}", *flags]
+        cmd = [sys.executable, "-m", "softmax.gateway", f"--port={port}", *flags]
         proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         procs.append(proc)
         url = f"http://127.0.0.1:{port}"
@@ -156,4 +156,4 @@ def test_kill_dash_nine_does_not_reset_a_daily_cap(gateway, tmp_path):
     r = httpx.post(url + "/v1/chat/completions", json=other)
     assert r.status_code == 429 and r.json()["error"]["code"] == "spend_cap"
     assert httpx.get(url + "/stats").json()["ledger_journal"]["replayed_rows"] == 1
-    assert "posteriorcache_ledger_journal_flushes_total" in httpx.get(url + "/metrics").text
+    assert "softmax_ledger_journal_flushes_total" in httpx.get(url + "/metrics").text

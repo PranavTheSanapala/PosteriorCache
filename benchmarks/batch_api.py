@@ -34,9 +34,9 @@ import statistics
 import httpx
 from cost_routing import VirtualTimeLoop
 
-from posteriorcache.gateway.app import create_app
-from posteriorcache.gateway.backends import MockBackend
-from posteriorcache.gateway.scheduler import DeadlineScheduler
+from softmax.gateway.app import create_app
+from softmax.gateway.backends import MockBackend
+from softmax.gateway.scheduler import DeadlineScheduler
 
 MAX_CONCURRENCY = 8
 CLIENT_CONCURRENCY = 16
