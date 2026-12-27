@@ -1,0 +1,132 @@
+-- The model of BlockHashCache (src/posteriorcache/cache/blockhash.py).
+--
+-- A cache is the list of its blocks, each with its pin count, least recently used first: the
+-- order of the Python class's OrderedDict. A block is named by a number, which stands for the
+-- chained hash that Python uses. The model can't say whether two prompts share a hash.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌
+from native.Bool use eqb, ltb
+from native.List use length
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], reverse, ◌++◌, ◌∷◌
+
+abbrev pub Cache : Type 0
+Cache = List (ℕ × ℕ)
+
+-- What asking for a block gives: the new cache, or `full` if every cached block is pinned.
+pub data Outcome : Type 0 where
+  full : Outcome
+  done : Cache → Outcome
+
+-- Is block k cached?
+abbrev pub has : ℕ → Cache → Bool
+has _ [] = false
+has k ((j, _) ∷ rest) = cond (eqb k j) true (has k rest)
+
+-- How many pins block k has. A block that isn't cached has none.
+abbrev pub pins : ℕ → Cache → ℕ
+pins _ [] = 0
+pins k ((j, n) ∷ rest) = cond (eqb k j) n 0 + pins k rest
+
+-- `self._blocks[k] += 1`
+abbrev pub pin : ℕ → Cache → Cache
+pin _ [] = []
+pin k ((j, n) ∷ rest) = cond (eqb k j) ((j, suc n) ∷ rest) ((j, n) ∷ pin k rest)
+
+-- `if k in self._blocks: self._blocks[k] -= 1`
+abbrev pub unpin : ℕ → Cache → Cache
+unpin _ [] = []
+unpin k ((j, zero) ∷ rest) = (j, zero) ∷ unpin k rest
+unpin k ((j, suc n) ∷ rest) = cond (eqb k j) ((j, n) ∷ rest) ((j, suc n) ∷ unpin k rest)
+
+-- `self._blocks.move_to_end(k)`
+abbrev pub touch : ℕ → Cache → Cache
+touch _ [] = []
+touch k ((j, n) ∷ rest) = cond (eqb k j) (rest ++ [ (j, n) ]) ((j, n) ∷ touch k rest)
+
+abbrev pub keep : ℕ × ℕ → Outcome → Outcome
+keep _ full = full
+keep entry (done rest) = done (entry ∷ rest)
+
+-- Drops the least recently used block that nobody has pinned.
+abbrev pub evict : Cache → Outcome
+evict [] = full
+evict ((_, zero) ∷ rest) = done rest
+evict ((j, suc n) ∷ rest) = keep (j, suc n) (evict rest)
+
+-- Adds block k, pinned once, as the most recently used.
+abbrev pub put : ℕ → Outcome → Outcome
+put _ full = full
+put k (done s) = done (s ++ [ (k, 1) ])
+
+-- Makes sure that block k is cached, and pins it: the body of `insert_tokens`'s first loop.
+abbrev pub acquire : ℕ → ℕ → Cache → Outcome
+acquire capacity k s =
+  cond (has k s) (done (pin k s)) (put k (cond (ltb (length s) capacity) (done s) (evict s)))
+
+abbrev pub pin_all : List ℕ → Cache → Cache
+pin_all [] s = s
+pin_all (k ∷ ks) s = pin_all ks (pin k s)
+
+abbrev pub unpin_all : List ℕ → Cache → Cache
+unpin_all [] s = s
+unpin_all (k ∷ ks) s = unpin_all ks (unpin k s)
+
+abbrev pub touch_all : List ℕ → Cache → Cache
+touch_all [] s = s
+touch_all (k ∷ ks) s = touch_all ks (touch k s)
+
+-- `insert_tokens`'s first loop stops at the first block that doesn't fit. This is the cache then.
+abbrev pub acquire_all : ℕ → List ℕ → Cache → Cache
+acquire_all _ [] s = s
+acquire_all capacity (k ∷ ks) s =
+  elim (acquire capacity k s) [ full ↦ s | done t ↦ acquire_all capacity ks t ]
+
+-- The blocks that the loop got to, which are what `insert_tokens` returns.
+abbrev pub cached : ℕ → List ℕ → Cache → List ℕ
+cached _ [] _ = []
+cached capacity (k ∷ ks) s =
+  elim (acquire capacity k s) [ full ↦ [] | done t ↦ k ∷ cached capacity ks t ]
+
+-- `insert_tokens`, given the names of a prompt's blocks from the first to the last.
+abbrev pub insert_tokens : ℕ → List ℕ → Cache → Cache
+insert_tokens capacity ks s =
+  touch_all (reverse (cached capacity ks s)) (unpin_all (cached capacity ks s) (acquire_all capacity ks s))
+
+-- `match_prefix`, in blocks: how many of the prompt's first blocks are cached.
+abbrev pub match_prefix : List ℕ → Cache → ℕ
+match_prefix [] _ = 0
+match_prefix (k ∷ ks) s = cond (has k s) (suc (match_prefix ks s)) 0
+
+-- What the simulator does to a cache.
+pub data Op : Type 0 where
+  -- `insert`: caches a prompt's blocks and pins those that fit, while its request runs.
+  start : List ℕ → Op
+  -- `release`: unpins the blocks that `start` pinned, then caches the prompt with its answer.
+  finish : List ℕ → List ℕ → Op
+
+abbrev pub step : ℕ → Op → Cache → Cache
+step capacity (start ks) s = pin_all (cached capacity ks s) (insert_tokens capacity ks s)
+step capacity (finish held ks) s = insert_tokens capacity ks (unpin_all held s)
+
+abbrev pub run : ℕ → List Op → Cache → Cache
+run _ [] s = s
+run capacity (op ∷ ops) s = run capacity ops (step capacity op s)
+
+-- The words that the theorems use.
+
+-- How often block j is in a list of blocks.
+abbrev pub count : ℕ → List ℕ → ℕ
+count _ [] = 0
+count j (k ∷ ks) = cond (eqb j k) 1 0 + count j ks
+
+-- How many entries a cache has for block j. An OrderedDict can't have two.
+abbrev pub copies : ℕ → Cache → ℕ
+copies _ [] = 0
+copies j ((k, _) ∷ rest) = cond (eqb j k) 1 0 + copies j rest
+
+-- How often the simulator has asked for block j to be cached.
+abbrev pub asked : ℕ → List Op → ℕ
+asked _ [] = 0
+asked j (start ks ∷ ops) = count j ks + asked j ops
+asked j (finish _ ks ∷ ops) = count j ks + asked j ops

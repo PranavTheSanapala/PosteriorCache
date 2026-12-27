@@ -1,0 +1,422 @@
+-- What is proved of the block cache. The theorems are at the end.
+
+from BlockCache.Model use
+    Cache, Op, Outcome, acquire, acquire_all, asked, cached, copies, count, done, evict, finish, full, has,
+    insert_tokens, keep, match_prefix, pin, pin_all, pins, put, run, start, step, touch, touch_all, unpin,
+    unpin_all
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from native.Bool use eqb, ltb, ltb-eq-true_iff
+from native.List use get_or, length, length-append
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], reverse, ◌++◌, ◌∷◌
+from std.Path use ap, refl, ◌∙◌, ◌≡◌
+
+-- P holds of the cache, if there is one.
+abbrev Holds : (Cache → Type 0) → Outcome → Type 0
+Holds _ full = Unit {0}
+Holds P (done s) = P s
+
+keep-holds : (P Q : Cache → Type 0) (entry : ℕ × ℕ) (o : Outcome)
+  → ((s : Cache) → P s → Q (entry ∷ s)) → Holds P o → Holds Q (keep entry o)
+keep-holds _ _ _ full _ _ = tt
+keep-holds _ _ _ (done s) f h = f s h
+
+put-holds : (P Q : Cache → Type 0) (k : ℕ) (o : Outcome)
+  → ((s : Cache) → P s → Q (s ++ [ (k, 1) ])) → Holds P o → Holds Q (put k o)
+put-holds _ _ _ full _ _ = tt
+put-holds _ _ _ (done s) f h = f s h
+
+-- Lengths
+
+pin-length : (k : ℕ) (s : Cache) → length (pin k s) ≡ length s
+pin-length _ [] = refl
+pin-length k ((j, n) ∷ rest) = grind_qf (pin-length k rest)
+
+unpin-length : (k : ℕ) (s : Cache) → length (unpin k s) ≡ length s
+unpin-length _ [] = refl
+unpin-length k ((j, zero) ∷ rest) = grind_qf (unpin-length k rest)
+unpin-length k ((j, suc n) ∷ rest) = grind_qf (unpin-length k rest)
+
+touch-length : (k : ℕ) (s : Cache) → length (touch k s) ≡ length s
+touch-length _ [] = refl
+touch-length k ((j, n) ∷ rest) = grind_qf (touch-length k rest, length-append rest [ (j, n) ])
+
+evict-length : (s : Cache) → Holds (λ t. suc (length t) ≡ length s) (evict s)
+evict-length [] = tt
+evict-length ((j, zero) ∷ rest) = refl
+evict-length ((j, suc n) ∷ rest) =
+  keep-holds (λ t. suc (length t) ≡ length rest) (λ t. suc (length t) ≡ suc (length rest))
+    (j, suc n) (evict rest) (λ t h. ap suc h) (evict-length rest)
+
+-- Pins
+
+pins-append : (j : ℕ) (s : Cache) (k n : ℕ) → pins j (s ++ [ (k, n) ]) ≡ pins j s + cond (eqb j k) n 0
+pins-append j [] k n = omega
+pins-append j ((i, m) ∷ rest) k n = grind_qf (pins-append j rest k n)
+
+pin-pins : (j k : ℕ) (s : Cache) → has k s ≡ true → pins j (pin k s) ≡ pins j s + cond (eqb j k) 1 0
+pin-pins j k [] h = grind_qf
+pin-pins j k ((i, n) ∷ rest) h = grind (pin-pins j k rest)
+
+unpin-pins : (j k : ℕ) (s : Cache) → pins j (unpin k s) ≡ pins j s - cond (eqb j k) 1 0
+unpin-pins j k [] = grind_qf
+unpin-pins j k ((i, zero) ∷ rest) = grind (unpin-pins j k rest)
+unpin-pins j k ((i, suc n) ∷ rest) = grind (unpin-pins j k rest)
+
+touch-pins : (j k : ℕ) (s : Cache) → pins j (touch k s) ≡ pins j s
+touch-pins j k [] = refl
+touch-pins j k ((i, n) ∷ rest) = grind (touch-pins j k rest, pins-append j rest i n)
+
+-- What is evicted had no pins.
+evict-pins : (j : ℕ) (s : Cache) → Holds (λ t. pins j t ≡ pins j s) (evict s)
+evict-pins j [] = tt
+evict-pins j ((i, zero) ∷ rest) = grind_qf
+evict-pins j ((i, suc n) ∷ rest) =
+  keep-holds (λ t. pins j t ≡ pins j rest) (λ t. pins j t ≡ pins j ((i, suc n) ∷ rest))
+    (i, suc n) (evict rest) (λ t h. ap (λ m. cond (eqb j i) (suc n) 0 + m) h) (evict-pins j rest)
+
+-- Which blocks are cached
+
+pinned-has : (j : ℕ) (s : Cache) → 1 ≤ pins j s → has j s ≡ true
+pinned-has j [] h = absurd omega
+pinned-has j ((k, n) ∷ rest) h = grind (pinned-has j rest)
+
+pin-has : (j k : ℕ) (s : Cache) → has j (pin k s) ≡ has j s
+pin-has j k [] = refl
+pin-has j k ((i, n) ∷ rest) = grind_qf (pin-has j k rest)
+
+unpin-has : (j k : ℕ) (s : Cache) → has j (unpin k s) ≡ has j s
+unpin-has j k [] = refl
+unpin-has j k ((i, zero) ∷ rest) = grind_qf (unpin-has j k rest)
+unpin-has j k ((i, suc n) ∷ rest) = grind_qf (unpin-has j k rest)
+
+has-append : (j : ℕ) (s : Cache) (k n : ℕ) → has j (s ++ [ (k, n) ]) ≡ cond (has j s) true (eqb j k)
+has-append j [] k n = grind_qf
+has-append j ((i, m) ∷ rest) k n = grind_qf (has-append j rest k n)
+
+touch-has : (j k : ℕ) (s : Cache) → has j (touch k s) ≡ has j s
+touch-has j k [] = refl
+touch-has j k ((i, n) ∷ rest) = grind_qf (touch-has j k rest, has-append j rest i n)
+
+evict-has : (j : ℕ) (s : Cache) → Holds (λ t. has j t ≡ true → has j s ≡ true) (evict s)
+evict-has j [] = tt
+evict-has j ((i, zero) ∷ rest) = λ h. grind_qf
+evict-has j ((i, suc n) ∷ rest) =
+  keep-holds (λ t. has j t ≡ true → has j rest ≡ true)
+    (λ t. has j t ≡ true → has j ((i, suc n) ∷ rest) ≡ true)
+    (i, suc n) (evict rest) (λ t f h. grind (f, h)) (evict-has j rest)
+
+-- Copies
+
+pin-copies : (j k : ℕ) (s : Cache) → copies j (pin k s) ≡ copies j s
+pin-copies j k [] = refl
+pin-copies j k ((i, n) ∷ rest) = grind_qf (pin-copies j k rest)
+
+unpin-copies : (j k : ℕ) (s : Cache) → copies j (unpin k s) ≡ copies j s
+unpin-copies j k [] = refl
+unpin-copies j k ((i, zero) ∷ rest) = grind_qf (unpin-copies j k rest)
+unpin-copies j k ((i, suc n) ∷ rest) = grind_qf (unpin-copies j k rest)
+
+copies-append : (j : ℕ) (s : Cache) (k n : ℕ) → copies j (s ++ [ (k, n) ]) ≡ copies j s + cond (eqb j k) 1 0
+copies-append j [] k n = omega
+copies-append j ((i, m) ∷ rest) k n = grind_qf (copies-append j rest k n)
+
+touch-copies : (j k : ℕ) (s : Cache) → copies j (touch k s) ≡ copies j s
+touch-copies j k [] = refl
+touch-copies j k ((i, n) ∷ rest) = grind_qf (touch-copies j k rest, copies-append j rest i n)
+
+evict-copies : (j : ℕ) (s : Cache) → Holds (λ t. copies j t ≤ copies j s) (evict s)
+evict-copies j [] = tt
+evict-copies j ((i, zero) ∷ rest) = omega
+evict-copies j ((i, suc n) ∷ rest) =
+  keep-holds (λ t. copies j t ≤ copies j rest) (λ t. copies j t ≤ copies j ((i, suc n) ∷ rest))
+    (i, suc n) (evict rest) (λ t h. omega) (evict-copies j rest)
+
+absent-copies : (j : ℕ) (s : Cache) → has j s ≡ false → copies j s ≡ 0
+absent-copies j [] h = refl
+absent-copies j ((k, n) ∷ rest) h = grind (absent-copies j rest)
+
+-- One block is asked for
+
+-- The room that `acquire` makes for a block that isn't cached.
+abbrev room : ℕ → Cache → Outcome
+room capacity s = cond (ltb (length s) capacity) (done s) (evict s)
+
+room-holds : (P : Cache → Type 0) (capacity : ℕ) (s : Cache)
+  → (length s < capacity → P s) → Holds P (evict s) → Holds P (room capacity s)
+room-holds P capacity s here gone = go (ltb (length s) capacity) refl
+  where
+    go : (b : Bool) → ltb (length s) capacity ≡ b → Holds P (cond b (done s) (evict s))
+    go true e = here ((ltb-eq-true_iff (length s) capacity).0 e)
+    go false e = gone
+
+acquire-holds : (P : Cache → Type 0) (capacity k : ℕ) (s : Cache)
+  → (has k s ≡ true → P (pin k s))
+  → (has k s ≡ false → Holds P (put k (room capacity s)))
+  → Holds P (acquire capacity k s)
+acquire-holds P capacity k s here new = go (has k s) refl
+  where
+    go : (b : Bool) → has k s ≡ b → Holds P (cond b (done (pin k s)) (put k (room capacity s)))
+    go true e = here e
+    go false e = new e
+
+acquire-length : (capacity k : ℕ) (s : Cache) → length s ≤ capacity
+  → Holds (λ t. length t ≤ capacity) (acquire capacity k s)
+acquire-length capacity k s fits =
+  acquire-holds (λ t. length t ≤ capacity) capacity k s (λ _. omega (pin-length k s, fits)) (λ _.
+    put-holds (λ t. length t < capacity) (λ t. length t ≤ capacity) k (room capacity s)
+      (λ t h. omega (length-append t [ (k, 1) ], h))
+      (room-holds (λ t. length t < capacity) capacity s (λ h. h) (gone (evict s) (evict-length s))))
+  where
+    gone : (o : Outcome) → Holds (λ t. suc (length t) ≡ length s) o → Holds (λ t. length t < capacity) o
+    gone full _ = tt
+    gone (done t) h = omega (h, fits)
+
+acquire-pins : (capacity j k : ℕ) (s : Cache)
+  → Holds (λ t. pins j t ≡ pins j s + cond (eqb j k) 1 0) (acquire capacity k s)
+acquire-pins capacity j k s =
+  acquire-holds (λ t. pins j t ≡ pins j s + cond (eqb j k) 1 0) capacity k s (pin-pins j k s) (λ _.
+    put-holds (λ t. pins j t ≡ pins j s) (λ t. pins j t ≡ pins j s + cond (eqb j k) 1 0) k (room capacity s)
+      (λ t h. pins-append j t k 1 ∙ ap (λ n. n + cond (eqb j k) 1 0) h)
+      (room-holds (λ t. pins j t ≡ pins j s) capacity s (λ _. refl) (evict-pins j s)))
+
+-- A block that is cached afterwards was cached before, or is the one that was asked for.
+acquire-has : (capacity j k : ℕ) (s : Cache)
+  → Holds (λ t. has j t ≡ true → 1 ≤ cond (eqb j k) 1 0 + cond (has j s) 1 0) (acquire capacity k s)
+acquire-has capacity j k s =
+  acquire-holds (λ t. has j t ≡ true → 1 ≤ cond (eqb j k) 1 0 + cond (has j s) 1 0) capacity k s
+    (λ _ h. grind (pin-has j k s, h)) (λ _.
+    put-holds (λ t. has j t ≡ true → has j s ≡ true)
+      (λ t. has j t ≡ true → 1 ≤ cond (eqb j k) 1 0 + cond (has j s) 1 0) k (room capacity s)
+      (λ t f h. grind (has-append j t k 1, f, h))
+      (room-holds (λ t. has j t ≡ true → has j s ≡ true) capacity s (λ _ h. h) (evict-has j s)))
+
+acquire-copies : (capacity j k : ℕ) (s : Cache) → copies j s ≤ 1
+  → Holds (λ t. copies j t ≤ 1) (acquire capacity k s)
+acquire-copies capacity j k s once =
+  acquire-holds (λ t. copies j t ≤ 1) capacity k s (λ _. omega (pin-copies j k s, once)) (λ new.
+    put-holds (λ t. copies j t ≤ copies j s) (λ t. copies j t ≤ 1) k (room capacity s)
+      (λ t h. added new t h)
+      (room-holds (λ t. copies j t ≤ copies j s) capacity s (λ _. omega) (evict-copies j s)))
+  where
+    added : has k s ≡ false → (t : Cache) → copies j t ≤ copies j s → copies j (t ++ [ (k, 1) ]) ≤ 1
+    added new t h = grind (copies-append j t k 1, absent-copies k s new, once, h)
+
+-- Many blocks are asked for
+
+all-length : (capacity : ℕ) (ks : List ℕ) (s : Cache) → length s ≤ capacity
+  → length (acquire_all capacity ks s) ≤ capacity
+all-length _ [] _ fits = fits
+all-length capacity (k ∷ ks) s fits =
+  go (all-length capacity ks) (acquire capacity k s) (acquire-length capacity k s fits)
+  where
+    go : ((t : Cache) → length t ≤ capacity → length (acquire_all capacity ks t) ≤ capacity)
+      → (o : Outcome) → Holds (λ t. length t ≤ capacity) o
+      → length (elim o [ full ↦ s | done t ↦ acquire_all capacity ks t ]) ≤ capacity
+    go _ full _ = fits
+    go later (done t) h = later t h
+
+all-pins : (capacity j : ℕ) (ks : List ℕ) (s : Cache)
+  → pins j (acquire_all capacity ks s) ≡ pins j s + count j (cached capacity ks s)
+all-pins _ j [] s = omega
+all-pins capacity j (k ∷ ks) s =
+  go (all-pins capacity j ks) (acquire capacity k s) (acquire-pins capacity j k s)
+  where
+    go : ((t : Cache) → pins j (acquire_all capacity ks t) ≡ pins j t + count j (cached capacity ks t))
+      → (o : Outcome) → Holds (λ t. pins j t ≡ pins j s + cond (eqb j k) 1 0) o
+      → pins j (elim o [ full ↦ s | done t ↦ acquire_all capacity ks t ])
+        ≡ pins j s + count j (elim o [ full ↦ [] | done t ↦ k ∷ cached capacity ks t ])
+    go _ full _ = omega
+    go later (done t) h = omega (later t, h)
+
+all-has : (capacity j : ℕ) (ks : List ℕ) (s : Cache)
+  → has j (acquire_all capacity ks s) ≡ true → 1 ≤ count j ks + cond (has j s) 1 0
+all-has _ j [] s = λ h. grind (h)
+all-has capacity j (k ∷ ks) s =
+  go (all-has capacity j ks) (acquire capacity k s) (acquire-has capacity j k s)
+  where
+    go : ((t : Cache) → has j (acquire_all capacity ks t) ≡ true → 1 ≤ count j ks + cond (has j t) 1 0)
+      → (o : Outcome)
+      → Holds (λ t. has j t ≡ true → 1 ≤ cond (eqb j k) 1 0 + cond (has j s) 1 0) o
+      → has j (elim o [ full ↦ s | done t ↦ acquire_all capacity ks t ]) ≡ true
+      → 1 ≤ count j (k ∷ ks) + cond (has j s) 1 0
+    go _ full _ h = grind (h)
+    go later (done t) f h = grind (later t h, f)
+
+all-copies : (capacity j : ℕ) (ks : List ℕ) (s : Cache) → copies j s ≤ 1
+  → copies j (acquire_all capacity ks s) ≤ 1
+all-copies _ _ [] _ once = once
+all-copies capacity j (k ∷ ks) s once =
+  go (all-copies capacity j ks) (acquire capacity k s) (acquire-copies capacity j k s once)
+  where
+    go : ((t : Cache) → copies j t ≤ 1 → copies j (acquire_all capacity ks t) ≤ 1)
+      → (o : Outcome) → Holds (λ t. copies j t ≤ 1) o
+      → copies j (elim o [ full ↦ s | done t ↦ acquire_all capacity ks t ]) ≤ 1
+    go _ full _ = once
+    go later (done t) h = later t h
+
+unpin_all-length : (ks : List ℕ) (s : Cache) → length (unpin_all ks s) ≡ length s
+unpin_all-length [] s = refl
+unpin_all-length (k ∷ ks) s = unpin_all-length ks (unpin k s) ∙ unpin-length k s
+
+unpin_all-pins : (j : ℕ) (ks : List ℕ) (s : Cache) → pins j (unpin_all ks s) ≡ pins j s - count j ks
+unpin_all-pins j [] s = omega
+unpin_all-pins j (k ∷ ks) s = omega (unpin_all-pins j ks (unpin k s), unpin-pins j k s)
+
+unpin_all-has : (j : ℕ) (ks : List ℕ) (s : Cache) → has j (unpin_all ks s) ≡ has j s
+unpin_all-has j [] s = refl
+unpin_all-has j (k ∷ ks) s = unpin_all-has j ks (unpin k s) ∙ unpin-has j k s
+
+unpin_all-copies : (j : ℕ) (ks : List ℕ) (s : Cache) → copies j (unpin_all ks s) ≡ copies j s
+unpin_all-copies j [] s = refl
+unpin_all-copies j (k ∷ ks) s = unpin_all-copies j ks (unpin k s) ∙ unpin-copies j k s
+
+touch_all-length : (ks : List ℕ) (s : Cache) → length (touch_all ks s) ≡ length s
+touch_all-length [] s = refl
+touch_all-length (k ∷ ks) s = touch_all-length ks (touch k s) ∙ touch-length k s
+
+touch_all-pins : (j : ℕ) (ks : List ℕ) (s : Cache) → pins j (touch_all ks s) ≡ pins j s
+touch_all-pins j [] s = refl
+touch_all-pins j (k ∷ ks) s = touch_all-pins j ks (touch k s) ∙ touch-pins j k s
+
+touch_all-has : (j : ℕ) (ks : List ℕ) (s : Cache) → has j (touch_all ks s) ≡ has j s
+touch_all-has j [] s = refl
+touch_all-has j (k ∷ ks) s = touch_all-has j ks (touch k s) ∙ touch-has j k s
+
+touch_all-copies : (j : ℕ) (ks : List ℕ) (s : Cache) → copies j (touch_all ks s) ≡ copies j s
+touch_all-copies j [] s = refl
+touch_all-copies j (k ∷ ks) s = touch_all-copies j ks (touch k s) ∙ touch-copies j k s
+
+pin_all-length : (ks : List ℕ) (s : Cache) → length (pin_all ks s) ≡ length s
+pin_all-length [] s = refl
+pin_all-length (k ∷ ks) s = pin_all-length ks (pin k s) ∙ pin-length k s
+
+pin_all-has : (j : ℕ) (ks : List ℕ) (s : Cache) → has j (pin_all ks s) ≡ has j s
+pin_all-has j [] s = refl
+pin_all-has j (k ∷ ks) s = pin_all-has j ks (pin k s) ∙ pin-has j k s
+
+pin_all-copies : (j : ℕ) (ks : List ℕ) (s : Cache) → copies j (pin_all ks s) ≡ copies j s
+pin_all-copies j [] s = refl
+pin_all-copies j (k ∷ ks) s = pin_all-copies j ks (pin k s) ∙ pin-copies j k s
+
+pin_all-pins : (j : ℕ) (ks : List ℕ) (s : Cache) → ((i : ℕ) → 1 ≤ count i ks → has i s ≡ true)
+  → pins j (pin_all ks s) ≡ pins j s + count j ks
+pin_all-pins j [] s _ = omega
+pin_all-pins j (k ∷ ks) s here =
+  omega (pin_all-pins j ks (pin k s) (λ i h. pin-has i k s ∙ here i (omega h)),
+    pin-pins j k s (here k (grind)))
+
+-- One insert
+
+insert-length : (capacity : ℕ) (ks : List ℕ) (s : Cache) → length s ≤ capacity
+  → length (insert_tokens capacity ks s) ≤ capacity
+insert-length capacity ks s fits =
+  let all : Cache = acquire_all capacity ks s in
+  let held : List ℕ = cached capacity ks s in
+  omega (touch_all-length (reverse held) (unpin_all held all), unpin_all-length held all,
+    all-length capacity ks s fits)
+
+insert-has : (capacity j : ℕ) (ks : List ℕ) (s : Cache)
+  → has j (insert_tokens capacity ks s) ≡ has j (acquire_all capacity ks s)
+insert-has capacity j ks s =
+  touch_all-has j (reverse (cached capacity ks s)) (unpin_all (cached capacity ks s) (acquire_all capacity ks s))
+    ∙ unpin_all-has j (cached capacity ks s) (acquire_all capacity ks s)
+
+insert-copies : (capacity j : ℕ) (ks : List ℕ) (s : Cache) → copies j s ≤ 1
+  → copies j (insert_tokens capacity ks s) ≤ 1
+insert-copies capacity j ks s once =
+  let all : Cache = acquire_all capacity ks s in
+  let held : List ℕ = cached capacity ks s in
+  omega (touch_all-copies j (reverse held) (unpin_all held all), unpin_all-copies j held all,
+    all-copies capacity j ks s once)
+
+run-length : (capacity : ℕ) (ops : List Op) (s : Cache) → length s ≤ capacity
+  → length (run capacity ops s) ≤ capacity
+run-length _ [] s fits = fits
+run-length capacity (start ks ∷ ops) s fits =
+  run-length capacity ops (step capacity (start ks) s)
+    (omega (pin_all-length (cached capacity ks s) (insert_tokens capacity ks s), insert-length capacity ks s fits))
+run-length capacity (finish held ks ∷ ops) s fits =
+  run-length capacity ops (step capacity (finish held ks) s)
+    (insert-length capacity ks (unpin_all held s) (omega (unpin_all-length held s, fits)))
+
+run-copies : (capacity j : ℕ) (ops : List Op) (s : Cache) → copies j s ≤ 1 → copies j (run capacity ops s) ≤ 1
+run-copies _ _ [] _ once = once
+run-copies capacity j (start ks ∷ ops) s once =
+  run-copies capacity j ops (step capacity (start ks) s)
+    (omega (pin_all-copies j (cached capacity ks s) (insert_tokens capacity ks s),
+      insert-copies capacity j ks s once))
+run-copies capacity j (finish held ks ∷ ops) s once =
+  run-copies capacity j ops (step capacity (finish held ks) s)
+    (insert-copies capacity j ks (unpin_all held s) (omega (unpin_all-copies j held s, once)))
+
+run-has : (capacity j : ℕ) (ops : List Op) (s : Cache)
+  → has j (run capacity ops s) ≡ true → 1 ≤ asked j ops + cond (has j s) 1 0
+run-has _ j [] s h = grind (h)
+run-has capacity j (start ks ∷ ops) s h =
+  grind (run-has capacity j ops (step capacity (start ks) s) h,
+    pin_all-has j (cached capacity ks s) (insert_tokens capacity ks s),
+    insert-has capacity j ks s, all-has capacity j ks s)
+run-has capacity j (finish held ks ∷ ops) s h =
+  grind (run-has capacity j ops (step capacity (finish held ks) s) h,
+    insert-has capacity j ks (unpin_all held s), all-has capacity j ks (unpin_all held s),
+    unpin_all-has j held s)
+
+-- The theorems
+
+-- However the simulator uses it, the cache never holds more blocks than it has room for.
+pub never_over_capacity : (capacity : ℕ) (ops : List Op) → length (run capacity ops []) ≤ capacity
+never_over_capacity capacity ops = run-length capacity ops [] omega
+
+-- It never holds two copies of a block.
+pub no_duplicates : (capacity : ℕ) (ops : List Op) (j : ℕ) → copies j (run capacity ops []) ≤ 1
+no_duplicates capacity ops j = run-copies capacity j ops [] omega
+
+-- A block that is cached was asked for: nothing else can be hit.
+pub only_asked_blocks : (capacity : ℕ) (ops : List Op) (j : ℕ)
+  → has j (run capacity ops []) ≡ true → 1 ≤ asked j ops
+only_asked_blocks capacity ops j h = omega (run-has capacity j ops [] h)
+
+-- Caching a prompt changes no block's pins, so the pins that it takes meanwhile don't leak.
+pub insert_keeps_pins : (capacity : ℕ) (ks : List ℕ) (s : Cache) (j : ℕ)
+  → pins j (insert_tokens capacity ks s) ≡ pins j s
+insert_keeps_pins capacity ks s j =
+  let all : Cache = acquire_all capacity ks s in
+  let held : List ℕ = cached capacity ks s in
+  omega (touch_all-pins j (reverse held) (unpin_all held all), unpin_all-pins j held all, all-pins capacity j ks s)
+
+-- A block that a running request has pinned is never evicted to make room for another.
+pub pinned_blocks_stay : (capacity : ℕ) (ks : List ℕ) (s : Cache) (j : ℕ)
+  → 1 ≤ pins j s → has j (insert_tokens capacity ks s) ≡ true
+pinned_blocks_stay capacity ks s j h =
+  pinned-has j (insert_tokens capacity ks s) (omega (insert_keeps_pins capacity ks s j, h))
+
+-- A request pins each of its cached blocks once, and unpins them all when it finishes.
+pub start_pins : (capacity : ℕ) (ks : List ℕ) (s : Cache) (j : ℕ)
+  → pins j (step capacity (start ks) s) ≡ pins j s + count j (cached capacity ks s)
+start_pins capacity ks s j =
+  omega (pin_all-pins j (cached capacity ks s) (insert_tokens capacity ks s) here, insert_keeps_pins capacity ks s j)
+  where
+    here : (i : ℕ) → 1 ≤ count i (cached capacity ks s) → has i (insert_tokens capacity ks s) ≡ true
+    here i h = insert-has capacity i ks s
+      ∙ pinned-has i (acquire_all capacity ks s) (omega (all-pins capacity i ks s, h))
+
+pub finish_undoes_start : (capacity : ℕ) (ks answer : List ℕ) (s : Cache) (j : ℕ)
+  → pins j (step capacity (finish (cached capacity ks s) answer) (step capacity (start ks) s)) ≡ pins j s
+finish_undoes_start capacity ks answer s j =
+  let begun : Cache = step capacity (start ks) s in
+  let held : List ℕ = cached capacity ks s in
+  omega (insert_keeps_pins capacity answer (unpin_all held begun) j, unpin_all-pins j held begun,
+    start_pins capacity ks s j)
+
+-- Every block that `match_prefix` counts is cached, and the next one isn't.
+pub matched_blocks_are_cached : (ks : List ℕ) (s : Cache) (i : ℕ)
+  → i < match_prefix ks s → has (get_or ks i 0) s ≡ true
+matched_blocks_are_cached [] s i h = absurd omega
+matched_blocks_are_cached (k ∷ ks) s zero h = grind (h)
+matched_blocks_are_cached (k ∷ ks) s (suc i) h = grind (matched_blocks_are_cached ks s i, h)
+
+pub match_is_longest : (ks : List ℕ) (s : Cache)
+  → match_prefix ks s < length ks → has (get_or ks (match_prefix ks s) 0) s ≡ false
+match_is_longest [] s h = absurd omega
+match_is_longest (k ∷ ks) s h = grind (match_is_longest ks s, h)

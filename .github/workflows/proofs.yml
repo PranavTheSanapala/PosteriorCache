@@ -1,0 +1,37 @@
+name: Proofs
+
+# Checks verified/ with AnTT, Rattle's proof checker. Building it takes about 20 minutes,
+# so the binary is cached, and this runs only when the proofs change.
+on:
+  push:
+    paths: ["verified/**", ".github/workflows/proofs.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  RATTLE_COMMIT: 3237c1496bb7566637d2bacf51c67d8c984d4e56
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch AnTT's source
+        run: |
+          git init -q "$RUNNER_TEMP/rattle" && cd "$RUNNER_TEMP/rattle"
+          git remote add origin https://github.com/anthropics/rattle
+          git fetch -q --depth 1 origin "$RATTLE_COMMIT"
+          git checkout -q FETCH_HEAD
+      - id: cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/rattle/antt/target/release/antt
+          key: antt-${{ runner.os }}-${{ env.RATTLE_COMMIT }}
+      - name: Build AnTT
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: cd "$RUNNER_TEMP/rattle/antt" && cargo build --release -p antt
+      - name: Check the proofs
+        run: ANTT_HOME="$RUNNER_TEMP/rattle/antt" verified/check.sh

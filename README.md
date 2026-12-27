@@ -29,6 +29,7 @@ likely each one is to be reused, learned online per traffic category.
 | Autoscaling on a diurnal load (reactive vs. peak-sized fleet) | 23% fewer GPU-hours at 100% SLO; forecasting needed once cold starts reach 120 s ([results](docs/results/autoscaling.md)) |
 | Session-keyed admission on chat + one-shot API traffic (radix cache) | hits 48% to 60%, p99 TTFT -26%; token-level LFU loses 23 points to LRU ([results](docs/results/session-policy-sweep.md)) |
 | Tenant-fair caching next to a noisy neighbour | quiet tenant's hits 40% to 86% |
+| Machine-checked proofs of the block cache's algorithm (AnTT, the proof language of Anthropic's Rattle) | never over capacity, never evicts a running request's blocks, pins never leak; the Python code is tested against the proved model ([details](verified/README.md)) |
 | Gateway with posterior admission (load test) | 30% fewer backend calls, mean latency -35% |
 | Gateway deadline scheduler at 2x overload (EDF + shedding vs. FIFO) | interactive in-SLO 4% to 100%, goodput 3.4x ([results](docs/results/gateway-scheduling.md)) |
 | Offline batch priority with 4 reserved slots vs. a shared FIFO queue | backend busy 22% to 84% with chat 99.9% in SLO (FIFO: 0%) ([results](docs/results/batch-priority.md)) |
