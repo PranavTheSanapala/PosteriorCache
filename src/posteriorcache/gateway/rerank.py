@@ -1,4 +1,4 @@
-"""Per-document score cache for ``/v1/rerank``.
+"""Per-document score cache for ``/v1/rerank`` and ``/v1/score``.
 
 Retrieval services send a query with 20 to 100 candidate documents to a
 cross-encoder before they prompt the chat model. When the same question comes
@@ -13,6 +13,10 @@ a document's score depends on the others. ``mode="lists"`` caches the scores
 of a whole candidate list instead, whatever ``top_n`` is.
 
 The wire format is the one vLLM, Jina and Cohere share.
+
+vLLM's ``/score`` runs the same models without the ranking: one query against
+many documents, or a list of queries each against the document in its place. The
+two routes share the cache, so a pair scored for one is free for the other.
 """
 
 from __future__ import annotations
@@ -20,8 +24,9 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import time
 import uuid
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import replace
 from typing import Any
 
@@ -30,12 +35,17 @@ from .errors import BadRequest, UnusableReply
 from .per_item import BackendFn, ItemCache, ItemOutcome, ItemService, QueuedBackendFn
 from .scheduler import Claim, Ticket
 
+Group = tuple[Any, list[Any]]  # a query and the documents scored with it
 RERANK_MODES = ("documents", "lists", "off")
 # Not part of a score's key: what is ranked, how much of the ranking to return,
 # and fields that change how a request is run but not its scores.
 UNKEYED_FIELDS = frozenset(
     {"query", "documents", "top_n", "return_documents", "user", "priority", "request_id"}
 )
+
+# The names /score takes its two sides under, all of them vLLM's.
+SCORE_FIELDS = (("queries", "documents"), ("queries", "items"), ("data_1", "data_2"), ("text_1", "text_2"))
+SCORE_NAMES = tuple(dict.fromkeys(name for names in SCORE_FIELDS for name in names))
 
 
 def check_rerank(body: dict[str, Any]) -> tuple[Any, list[Any], int]:
@@ -54,15 +64,51 @@ def check_rerank(body: dict[str, Any]) -> tuple[Any, list[Any], int]:
     return query, docs, min(top_n or len(docs), len(docs))
 
 
-def pair_keys(body: dict[str, Any], query: Any, items: list[Any], scope: str) -> list[str]:
-    """One key per item, over the query and every option that may change a
-    score. The shared part is hashed once."""
-    options = {k: v for k, v in body.items() if k not in UNKEYED_FIELDS and v is not None}
-    shared = hashlib.sha256(json.dumps([scope, options, query], sort_keys=True).encode())
+def check_score(body: dict[str, Any]) -> tuple[tuple[str, str], list[Any], list[Any]]:
+    """The field names, queries and documents of a ``/score`` request: one
+    query, or as many as there are documents."""
+    if body.get("label_token_ids") is not None:
+        raise BadRequest(
+            "label_token_ids asks a chat model for the odds of some tokens; "
+            "/v1/score here serves reranker and embedding models",
+            "invalid_input",
+        )
+    names = tuple(name for name in SCORE_NAMES if body.get(name) is not None)
+    if names not in SCORE_FIELDS:
+        raise BadRequest("send queries and documents (or text_1 and text_2)", "invalid_input")
+    sides = []
+    for name in names:
+        side = body[name] if isinstance(body[name], list) else [body[name]]
+        if not side or not all(isinstance(item, (str, dict)) for item in side):
+            raise BadRequest(
+                f"{name} must be a string, an object or a non-empty list of them", "invalid_input"
+            )
+        sides.append(side)
+    queries, docs = sides
+    if len(queries) not in (1, len(docs)):
+        raise BadRequest(
+            f"{names[0]} must hold one entry or as many as {names[1]}: "
+            f"got {len(queries)} and {len(docs)}",
+            "invalid_input",
+        )
+    return names, queries, docs
+
+
+def group_keys(options: dict[str, Any], groups: list[Group], scope: str, whole: bool) -> list[str]:
+    """One key per group, over its query, its documents and every option that
+    may change a score. The part that groups share is hashed once per query."""
+    options = {k: v for k, v in options.items() if k not in UNKEYED_FIELDS and v is not None}
+    shared: dict[str, Any] = {}
     keys = []
-    for item in items:
-        h = shared.copy()
-        h.update(json.dumps(item, sort_keys=True).encode())
+    last: Any = None
+    for query, docs in groups:
+        if last is None or query is not last[0]:
+            text = json.dumps([scope, options, query], sort_keys=True)
+            if text not in shared:
+                shared[text] = hashlib.sha256(text.encode())
+            last = (query, shared[text])
+        h = last[1].copy()
+        h.update(json.dumps(docs if whole else docs[0], sort_keys=True).encode())
         keys.append(h.hexdigest())
     return keys
 
@@ -95,19 +141,21 @@ def echo_document(doc: Any) -> dict[str, Any]:
     return {"multi_modal": [doc]} if "type" in doc else doc
 
 
-def read_scores(resp: dict[str, Any], n: int) -> list[float]:
+def read_scores(
+    resp: dict[str, Any], n: int, rows: str = "results", field: str = "relevance_score"
+) -> list[float]:
     """The upstream's scores in document order. All ``n`` must be there: a
     missing one would be cached as a hole in every later ranking."""
     scores: dict[int, float] = {}
     try:
-        for result in resp["results"]:
-            scores[int(result["index"])] = float(result["relevance_score"])
+        for result in resp[rows]:
+            scores[int(result["index"])] = float(result[field])
     except (KeyError, TypeError, ValueError):
-        raise UnusableReply("the upstream's rerank reply could not be read") from None
+        raise UnusableReply("the upstream's scores could not be read") from None
     if scores.keys() != set(range(n)):
         raise UnusableReply(f"the upstream scored {len(scores)} of {n} documents")
     if not all(math.isfinite(score) for score in scores.values()):
-        raise UnusableReply("the upstream's rerank reply has a score that is not a number")
+        raise UnusableReply("the upstream sent a score that is not a number")
     return [scores[i] for i in range(n)]
 
 
@@ -134,15 +182,22 @@ class RerankCache(ItemCache[Any]):
 
 
 class RerankService(ItemService[Any]):
-    """Serves rerank requests from a :class:`RerankCache`, sending only the
-    documents nobody has (or is) scoring for this query to ``rerank``."""
+    """Serves rerank and score requests from a :class:`RerankCache`, sending
+    only the pairs nobody has (or is) scoring to ``rerank`` or ``score``."""
 
-    def __init__(self, rerank: BackendFn, cache: RerankCache | None = None, mode: str = "documents"):
+    def __init__(
+        self,
+        rerank: BackendFn,
+        cache: RerankCache | None = None,
+        mode: str = "documents",
+        score: BackendFn | None = None,
+    ):
         if mode not in RERANK_MODES:
             raise ValueError(f"mode must be one of {', '.join(RERANK_MODES)}")
         super().__init__(cache if cache is not None else RerankCache(200_000))
-        self._rerank = rerank
+        self._rerank, self._score = rerank, score
         self.mode = mode
+        self.score_requests = 0  # of ``requests``, those to /score
 
     async def rerank(
         self,
@@ -157,37 +212,19 @@ class RerankService(ItemService[Any]):
         """Serve one request. ``show_documents`` is the default for
         ``return_documents``; the rest is as in ``EmbeddingService.embed``."""
         query, docs, top_n = check_rerank(body)
-        use_cache = use_cache and self.mode != "off"
-        self.requests += 1
-        whole = self.mode != "documents"
-        items = [docs] if whole else docs
-        keys = pair_keys(body, query, items, json.dumps([namespace, self.mode]))
-        query_tokens = text_tokens(query)
 
-        def weigh(item: Any) -> int:
-            pairs = item if whole else [item]
-            return sum(query_tokens + text_tokens(doc) for doc in pairs)
-
-        async def send(missing: list[Any], ticket: Ticket | None) -> tuple[list[Any], int | None]:
-            wanted = missing[0] if whole else missing
+        async def send(missing: list[Group], ticket: Ticket | None) -> tuple[list[float], int | None]:
+            wanted = [doc for _, group in missing for doc in group]
             # every score is needed for the cache, so the cut to top_n is ours
             up_body = {**{k: v for k, v in body.items() if k != "top_n"}, "documents": wanted}
             if "return_documents" in body:
                 up_body["return_documents"] = False  # we have them
             resp = await (self._rerank(up_body) if upstream is None else upstream(up_body, ticket))
-            scores = read_scores(resp, len(wanted))
-            return ([scores] if whole else scores), used_tokens(resp)
+            return read_scores(resp, len(wanted)), used_tokens(resp)
 
-        found, out = await self.resolve(keys, items, send, weigh, use_cache, admit, join)
-        if whole:  # count documents either way
-            scores = found[keys[0]][0]
-            n = len(docs)
-            out = replace(
-                out, inputs=n, hits=out.hits * n, coalesced=out.coalesced * n, upstream=out.upstream * n
-            )
-        else:
-            scores = [found[key][0] for key in keys]
-        self._tally(out)
+        scores, tokens, out = await self._scores(
+            body, [query], docs, send, namespace, use_cache, admit, join
+        )
         if body.get("return_documents") is not None:
             show_documents = bool(body["return_documents"])
         order = sorted(range(len(docs)), key=lambda i: -scores[i])[:top_n]
@@ -197,7 +234,6 @@ class RerankService(ItemService[Any]):
             if show_documents:
                 result["document"] = echo_document(docs[i])
             results.append(result)
-        tokens = sum(found[key][1] for key in keys)
         reply = {
             "id": f"rerank-{uuid.uuid4().hex}",
             "model": body.get("model", ""),
@@ -205,3 +241,95 @@ class RerankService(ItemService[Any]):
             "usage": {"prompt_tokens": tokens, "total_tokens": tokens},
         }
         return reply, out
+
+    async def score(
+        self,
+        body: dict[str, Any],
+        namespace: str = "",
+        use_cache: bool = True,
+        upstream: QueuedBackendFn | None = None,
+        admit: Callable[[], Claim | None] | None = None,
+        join: Callable[[Ticket], Claim] | None = None,
+    ) -> tuple[dict[str, Any], ItemOutcome]:
+        """Serve one ``/score`` request: a score per document, in their order."""
+        names, queries, docs = check_score(body)
+        if upstream is None and self._score is None:
+            raise ValueError("this service was given no score function")
+        options = {k: v for k, v in body.items() if k not in SCORE_NAMES}
+
+        async def send(missing: list[Group], ticket: Ticket | None) -> tuple[list[float], int | None]:
+            wanted = [doc for _, group in missing for doc in group]
+            asked: Any = [query for query, _ in missing]
+            # One query over many documents is less work for some models. Listwise
+            # ones would read those documents together, so pairs stay pairs.
+            if len(missing) == 1 or (self.mode == "documents" and all(q == asked[0] for q in asked)):
+                asked = asked[0]
+            up_body = {**options, names[0]: asked, names[1]: wanted}
+            resp = await (self._score(up_body) if upstream is None else upstream(up_body, ticket))
+            return read_scores(resp, len(wanted), "data", "score"), used_tokens(resp)
+
+        scores, tokens, out = await self._scores(
+            options, queries, docs, send, namespace, use_cache, admit, join
+        )
+        self.score_requests += 1
+        reply = {
+            "id": f"score-{uuid.uuid4().hex}",
+            "object": "list",
+            "created": int(time.time()),
+            "model": body.get("model", ""),
+            "data": [{"index": i, "object": "score", "score": s} for i, s in enumerate(scores)],
+            "usage": {"prompt_tokens": tokens, "total_tokens": tokens},
+        }
+        return reply, out
+
+    async def _scores(
+        self,
+        options: dict[str, Any],
+        queries: list[Any],
+        docs: list[Any],
+        send: Callable[[list[Group], Ticket | None], Awaitable[tuple[list[float], int | None]]],
+        namespace: str,
+        use_cache: bool,
+        admit: Callable[[], Claim | None] | None,
+        join: Callable[[Ticket], Claim] | None,
+    ) -> tuple[list[float], int, ItemOutcome]:
+        """A score per document, the tokens they stand for and how they were
+        served. ``queries`` holds one query for all documents or one for each;
+        ``send`` has the groups it is given scored, in order."""
+        self.requests += 1
+        whole = self.mode != "documents"
+        together = whole and len(queries) == 1  # the documents are read as one list
+        groups: list[Group]
+        if together:
+            groups = [(queries[0], docs)]
+        else:
+            asked = queries if len(queries) == len(docs) else queries * len(docs)
+            groups = [(query, [doc]) for query, doc in zip(asked, docs, strict=True)]
+        keys = group_keys(options, groups, json.dumps([namespace, self.mode]), whole)
+        query_tokens = {id(query): text_tokens(query) for query in queries}
+
+        def weigh(group: Group) -> int:
+            query, group_docs = group
+            return sum(query_tokens[id(query)] + text_tokens(doc) for doc in group_docs)
+
+        async def fetch(missing: list[Group], ticket: Ticket | None) -> tuple[list[Any], int | None]:
+            scores, used = await send(missing, ticket)
+            if together:
+                return [scores], used
+            return ([[score] for score in scores] if whole else list(scores)), used
+
+        found, out = await self.resolve(
+            keys, groups, fetch, weigh, use_cache and self.mode != "off", admit, join
+        )
+        values = [found[key][0] for key in keys]
+        if together:  # count documents either way
+            n = len(docs)
+            out = replace(
+                out, inputs=n, hits=out.hits * n, coalesced=out.coalesced * n, upstream=out.upstream * n
+            )
+        self._tally(out)
+        scores = [score for value in values for score in value] if whole else values
+        return scores, sum(found[key][1] for key in keys), out
+
+    def stats(self) -> dict[str, Any]:
+        return {**super().stats(), "score_requests": self.score_requests}

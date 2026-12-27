@@ -155,6 +155,8 @@ class MockBackend:
         self.embed_inputs = 0
         self.rerank_calls = 0
         self.rerank_documents = 0
+        self.score_calls = 0
+        self.score_pairs = 0
 
     def _prefix_hit_chars(self, prompt: str) -> int:
         """Look up and then insert ``prompt``'s blocks; return cached chars."""
@@ -241,25 +243,12 @@ class MockBackend:
         }
 
     async def rerank(self, body: dict[str, Any]) -> dict[str, Any]:
-        """vLLM's ``/v1/rerank``: scores a document by the share of the query's
-        words it has, plus a little that depends on the pair, after one
-        batched prefill over all pairs."""
-        from .rerank import text_tokens
-
-        def text(content: Any) -> str:
-            return content if isinstance(content, str) else json.dumps(content, sort_keys=True)
-
-        query, docs = body["query"], body["documents"]
+        """vLLM's ``/v1/rerank``, with the scores of :meth:`_score_pairs`."""
+        docs = body["documents"]
         self.rerank_calls += 1
         self.rerank_documents += len(docs)
-        total = sum(text_tokens(query) + text_tokens(doc) for doc in docs)
-        await self._sleep(self.cost.prefill_time(total))
-        words = set(text(query).lower().split())
-        results = []
-        for i, doc in enumerate(docs):
-            shared = len(words & set(text(doc).lower().split())) / max(1, len(words))
-            noise = hashlib.sha256(f"{text(query)}\n{text(doc)}".encode()).digest()[0] / 255
-            results.append({"index": i, "relevance_score": 0.9 * shared + 0.1 * noise})
+        scores, total = await self._score_pairs([body["query"]] * len(docs), docs)
+        results = [{"index": i, "relevance_score": score} for i, score in enumerate(scores)]
         results.sort(key=lambda r: -r["relevance_score"])
         return {
             "id": "rerank-mock",
@@ -267,6 +256,45 @@ class MockBackend:
             "results": results[: body.get("top_n") or len(results)],
             "usage": {"prompt_tokens": total, "total_tokens": total},
         }
+
+    async def score(self, body: dict[str, Any]) -> dict[str, Any]:
+        """vLLM's ``/v1/score``: the same scores as :meth:`rerank`, unsorted."""
+        from .rerank import check_score
+
+        _, queries, docs = check_score(body)
+        self.score_calls += 1
+        self.score_pairs += len(docs)
+        if len(queries) != len(docs):
+            queries = queries * len(docs)
+        scores, total = await self._score_pairs(queries, docs)
+        return {
+            "id": "score-mock",
+            "object": "list",
+            "created": int(time.time()),
+            "model": body.get("model", self.model_id),
+            "data": [{"index": i, "object": "score", "score": s} for i, s in enumerate(scores)],
+            "usage": {"prompt_tokens": total, "total_tokens": total},
+        }
+
+    async def _score_pairs(self, queries: list[Any], docs: list[Any]) -> tuple[list[float], int]:
+        """Scores a document by the share of the query's words it has, plus a
+        little that depends on the pair, after one batched prefill over all
+        pairs. Also returns the tokens read."""
+        from .rerank import text_tokens
+
+        def text(content: Any) -> str:
+            return content if isinstance(content, str) else json.dumps(content, sort_keys=True)
+
+        pairs = list(zip(queries, docs, strict=True))
+        total = sum(text_tokens(query) + text_tokens(doc) for query, doc in pairs)
+        await self._sleep(self.cost.prefill_time(total))
+        scores = []
+        for query, doc in pairs:
+            words = set(text(query).lower().split())
+            shared = len(words & set(text(doc).lower().split())) / max(1, len(words))
+            noise = hashlib.sha256(f"{text(query)}\n{text(doc)}".encode()).digest()[0] / 255
+            scores.append(0.9 * shared + 0.1 * noise)
+        return scores, total
 
     def _response(self, body: ChatRequest, prompt: str, n_prompt: int, n_out: int) -> ChatResponse:
         digest = hashlib.sha256(prompt.encode()).hexdigest()[:12]
@@ -378,6 +406,11 @@ class OpenAICompatibleBackend:
 
     async def rerank(self, body: dict[str, Any]) -> dict[str, Any]:
         resp = await self.client.post("/rerank", json=body)
+        resp.raise_for_status()
+        return resp.json()
+
+    async def score(self, body: dict[str, Any]) -> dict[str, Any]:
+        resp = await self.client.post("/score", json=body)
         resp.raise_for_status()
         return resp.json()
 
