@@ -2,8 +2,9 @@
 
 Sends ``softmaxx-demo``'s 200 support questions through the real gateway in
 front of the mock model at full time scale (~30 s) and writes one row per
-request to ``docs/demo-log.json``: what was asked, how the gateway answered
-(its ``X-Softmaxx`` header), how long it took and what it billed or saved.
+request to ``docs/demo-log.js``, a module the page imports: what was asked, how
+the gateway answered (its ``X-Softmaxx`` header), how long it took and what it
+billed or saved.
 
 Usage: python benchmarks/record_demo.py
 """
@@ -16,7 +17,7 @@ from pathlib import Path
 
 from softmaxx.demo import demo_workload, local_client
 
-OUT = Path(__file__).resolve().parent.parent / "docs" / "demo-log.json"
+OUT = Path(__file__).resolve().parent.parent / "docs" / "demo-log.js"
 
 
 def tokens(response, kind: str) -> int | None:
@@ -54,7 +55,8 @@ def record() -> dict:
 def main() -> None:
     log = record()
     rows = ",\n".join("  " + json.dumps(r) for r in log.pop("rows"))
-    OUT.write_text(json.dumps(log)[:-1] + ', "rows": [\n' + rows + "\n]}\n", encoding="utf-8")
+    body = json.dumps(log)[:-1] + ', "rows": [\n' + rows + "\n]}"
+    OUT.write_text(f"// Written by benchmarks/record_demo.py.\nexport default {body};\n", encoding="utf-8")
     print(f"{log} -> {OUT}")
 
 

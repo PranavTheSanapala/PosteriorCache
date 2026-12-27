@@ -1,4 +1,5 @@
-{"requests": 200, "backend_calls": 39, "saved_tokens": 16489, "rows": [
+// Written by benchmarks/record_demo.py.
+export default {"requests": 200, "backend_calls": 39, "saved_tokens": 16489, "rows": [
   {"q": "How do I rotate my API key?", "how": "miss", "ms": 532.1, "stream": false, "billed": 102, "saved": 0},
   {"q": "What regions do you support?", "how": "miss", "ms": 531.4, "stream": false, "billed": 102, "saved": 0},
   {"q": "How do I reset my password?", "how": "miss", "ms": 531.0, "stream": false, "billed": 102, "saved": 0},
@@ -199,4 +200,4 @@
   {"q": "Can I get a refund for unused credits?", "how": "hit", "ms": 1.3, "stream": false, "billed": 0, "saved": 105},
   {"q": "how do I rotate my api key?", "how": "semantic", "ms": 1.3, "stream": false, "billed": 0, "saved": 102},
   {"q": "How do I rotate my API key?", "how": "hit", "ms": 1.2, "stream": false, "billed": 0, "saved": 102}
-]}
+]};
