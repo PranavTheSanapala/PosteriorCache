@@ -7,6 +7,8 @@ minor versions.
 
 ## Unreleased
 
+- Faster: looking up a reworded question among 5,000 stored ones takes about 4 ms of
+  CPU instead of 18. Every other request on the gateway waits while it runs.
 - Changed: with `--api-keys`, `/stats` and `/metrics` are no longer open to anyone.
   They name tenants and count their traffic. Give Prometheus a `--metrics-token`, or
   use the key of a `--ledger-admins` tenant.

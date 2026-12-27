@@ -1,3 +1,5 @@
+import random
+
 import pytest
 
 from softmaxx.gateway.semantic import NgramEmbedder, SemanticCache, cosine, split_request
@@ -115,3 +117,31 @@ def test_different_questions_about_a_long_document_are_not_mixed_up():
     cache.put(ask("Who signed it?"), {"id": "signed"})
     assert cache.get(ask("When does it end?")) is None
     assert cache.get(ask("Who signed it?"))[0] == {"id": "signed"}
+
+
+def test_indexed_search_finds_what_comparing_with_every_entry_finds():
+    rng = random.Random(3)
+    words = "card pin reset change lost top up transfer fee my the how do i when".split()
+    embed = NgramEmbedder()
+    cache = SemanticCache(threshold=0.6, max_entries=150)
+    kept: dict[str, dict] = {}  # what an LRU of 150 holds
+    found = 0
+    for _ in range(600):
+        text = " ".join(rng.choices(words, k=rng.randint(2, 6)))
+        best = max((cosine(embed(text), v) for v in kept.values()), default=0.0)
+        hit = cache.get(body(text))
+        if best >= 0.6:
+            found += 1
+            assert hit is not None and hit[1] == best
+            served = hit[0]["answer"]
+            assert cosine(embed(text), embed(served)) == best
+            kept[served] = kept.pop(served)
+        else:
+            assert hit is None
+        cache.put(body(text), {"answer": text})
+        kept.pop(text, None)
+        kept[text] = embed(text)
+        if len(kept) > 150:
+            del kept[next(iter(kept))]
+    assert found > 100
+    assert len(cache) == 150

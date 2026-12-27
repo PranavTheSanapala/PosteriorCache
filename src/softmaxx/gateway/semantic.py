@@ -20,7 +20,7 @@ import math
 import os
 import re
 from collections import OrderedDict
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterable, Iterator, Sequence
 from typing import Protocol
 
 from .backends import ChatRequest, ChatResponse
@@ -34,6 +34,8 @@ SEMANTIC_SNAPSHOT_VERSION = 1
 
 
 class Embedder(Protocol):
+    """Text to a sparse vector of length 1, so that a dot product is a cosine."""
+
     def __call__(self, text: str) -> Vector: ...
 
 
@@ -115,6 +117,69 @@ def split_request(body: ChatRequest) -> tuple[str, str] | None:
     return key, last
 
 
+class _Bucket:
+    """The vectors of one context, searched for the nearest to a query.
+
+    Comparing the query with every stored vector takes milliseconds per
+    thousand entries, on the event loop that serves everyone else. Sparse
+    vectors share few dimensions, so past ``INDEX_FROM`` entries the bucket
+    keeps, per dimension, the entries that use it, and only touches those."""
+
+    INDEX_FROM = 32
+
+    def __init__(self) -> None:
+        self.vectors: dict[str, Vector] = {}
+        self._index: dict[int, dict[str, float]] | None = None
+
+    def __len__(self) -> int:
+        return len(self.vectors)
+
+    def add(self, message: str, vector: Vector) -> None:
+        self.remove(message)
+        self.vectors[message] = vector
+        if self._index is not None:
+            self._post(message, vector)
+        elif len(self.vectors) >= self.INDEX_FROM:
+            self._index = {}
+            for m, v in self.vectors.items():
+                self._post(m, v)
+
+    def _post(self, message: str, vector: Vector) -> None:
+        assert self._index is not None
+        for dim, weight in vector.items():
+            self._index.setdefault(dim, {})[message] = weight
+
+    def remove(self, message: str) -> None:
+        vector = self.vectors.pop(message, None)
+        if vector is None or self._index is None:
+            return
+        for dim in vector:
+            posting = self._index[dim]
+            del posting[message]
+            if not posting:
+                del self._index[dim]
+
+    def nearest(self, query: Vector, floor: float) -> tuple[str, float] | None:
+        """The message closest to ``query``, if its cosine is ``floor`` or more."""
+        candidates: Iterable[str] = self.vectors
+        if self._index is not None:
+            scores: dict[str, float] = {}
+            for dim, q in query.items():
+                for message, weight in self._index.get(dim, {}).items():
+                    scores[message] = scores.get(message, 0.0) + q * weight
+            # These sums carry rounding errors, so they only pick who is compared
+            # exactly. What shares no dimension with the query scores 0.
+            cut = max(floor, max(scores.values(), default=0.0)) - 1e-9
+            if cut > 0:
+                candidates = [m for m, score in scores.items() if score >= cut]
+        best, best_sim = None, floor
+        for message in candidates:
+            sim = cosine(query, self.vectors[message])
+            if sim >= best_sim:
+                best, best_sim = message, sim
+        return None if best is None else (best, best_sim)
+
+
 class SemanticCache:
     def __init__(
         self,
@@ -137,7 +202,7 @@ class SemanticCache:
         self.embed = embedder or NgramEmbedder()
         # (context key, message) -> (vector, response), in LRU order
         self._entries: OrderedDict[tuple[str, str], tuple[Vector, ChatResponse]] = OrderedDict()
-        self._by_context: dict[str, set[tuple[str, str]]] = {}
+        self._by_context: dict[str, _Bucket] = {}
         self.hits = 0
         self.misses = 0
         self.verifier_bins_restored = 0
@@ -157,15 +222,12 @@ class SemanticCache:
         context, message = parts
         query = self.embed(message)
         floor = self.verifier.min_sim if self.verifier is not None else self.threshold
-        best, best_sim = None, floor
-        for entry_key in self._by_context.get(context, ()):
-            vec, _ = self._entries[entry_key]
-            sim = cosine(query, vec)
-            if sim >= best_sim:
-                best, best_sim = entry_key, sim
-        if best is None:
+        bucket = self._by_context.get(context)
+        nearest = bucket.nearest(query, floor) if bucket is not None else None
+        if nearest is None:
             self.misses += 1
             return None
+        best, best_sim = (context, nearest[0]), nearest[1]
         self._entries.move_to_end(best)
         cached = self._entries[best][1]
         if self.verifier is not None and self.verifier.decide(category, best_sim) != "serve":
@@ -196,13 +258,14 @@ class SemanticCache:
         if waiting is not None and self.verifier is not None:
             category, sim, cached, cached_prompt = waiting
             self.verifier.observe(category, sim, cached, response, prompts=(cached_prompt, parts[1]))
-        self._entries[parts] = (self.embed(parts[1]), response)
+        vector = self.embed(parts[1])
+        self._entries[parts] = (vector, response)
         self._entries.move_to_end(parts)
-        self._by_context.setdefault(parts[0], set()).add(parts)
+        self._by_context.setdefault(parts[0], _Bucket()).add(parts[1], vector)
         while len(self._entries) > self.max_entries:
             old, _ = self._entries.popitem(last=False)
             bucket = self._by_context[old[0]]
-            bucket.discard(old)
+            bucket.remove(old[1])
             if not bucket:
                 del self._by_context[old[0]]
 
@@ -266,6 +329,6 @@ class SemanticCache:
         while len(self._entries) > self.max_entries:
             self._entries.popitem(last=False)  # oldest first: restored before live
             restored = max(0, restored - 1)
-        for parts in self._entries:
-            self._by_context.setdefault(parts[0], set()).add(parts)
+        for (context, message), (vector, _) in self._entries.items():
+            self._by_context.setdefault(context, _Bucket()).add(message, vector)
         return restored
