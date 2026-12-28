@@ -26,7 +26,7 @@ Take the first open item. Split it if it is larger than one session.
 - [x] First published numbers from a real model ([results](docs/results/real-model.md))
 - [x] Semantic cache on real answers: 3,080 questions customers really asked, answered by Qwen3-1.7B ([results](docs/results/semantic-real.md)). At 0.85 it saves 4.5% of calls and 4.5% of what it serves is wrong; the learned threshold serves nothing
 - [x] Semantic cache by meaning (`--semantic-embeddings`): at the same error rate as the text comparison it saves 36% of calls instead of 4.5% ([results](docs/results/semantic-real.md))
-- [ ] Cache-aware routing over two real vLLM replicas, reading `cached_tokens` from the servers instead of our own estimate
+- [x] Cache-aware routing over two real vLLM replicas, by the `cached_tokens` the servers report ([results](docs/results/routing-real.md)): 44% to 70% of prompt tokens reused, 47% more requests per second; nothing gained when every server can cache every prompt
 - [ ] Model cascade with two real models (Qwen3 0.6B and 1.7B), on questions with checkable answers
 - [ ] The same real-model suite against a second server (SGLang or llama.cpp)
 - [ ] `softmaxx-compare` on a real GPU (needs a GPU; see [the guide](docs/gpu-benchmark.md))

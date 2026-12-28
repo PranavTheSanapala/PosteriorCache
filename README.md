@@ -48,6 +48,7 @@ likely each one is to be reused, learned online per traffic category.
 | Streaming (SSE) through the gateway with the response cache, Zipf FAQ mix | 2.6x req/s, p50 TTFT 7x lower, 63% fewer GPU calls ([results](docs/results/gateway-streaming.md)) |
 | Bursts of identical streamed misses, one upstream stream fanned out | 16x fewer backend calls, p50 TTFT 5.9x lower, 3.1x req/s ([results](docs/results/gateway-fanout.md)) |
 | Cache-aware routing over 4 replicas vs. round robin | prefill tokens halved, p50 TTFT 36% lower, 35% more req/s ([results](docs/results/gateway-routing.md)) |
+| Cache-aware routing over 2 **real vLLM servers** vs. round robin (12 system prompts, Qwen3-0.6B on CPUs) | prompt tokens reused 44% to 70% as reported by the servers, 47% more req/s; no gain when every server can cache every prompt ([results](docs/results/routing-real.md)) |
 | Failover when 1 of 4 replicas hangs (retry + ejection vs. none) | 87.5% to 100% success, 8x fewer calls to the dead replica than retries alone ([results](docs/results/gateway-failover.md)) |
 | Hedged requests with 3% straggling calls (p95, per-token delay) | p99 slowdown 10x to 2.6x for 3.4% extra backend calls ([results](docs/results/gateway-hedging.md)) |
 | Cost-aware SLO routing, 1 fast + 2 spot replicas | 26-50% cheaper than least-loaded at 98.8%+ in SLO (3 ms/token); 19% cheaper at 99.3% (2 ms/token) ([results](docs/results/cost-routing.md)) |
@@ -165,7 +166,9 @@ Several upstreams: `--upstream http://gpu0:8000/v1,http://gpu1:8000/v1` puts a
 replica router in front of them. `--route cache_aware` (the default) sends each
 prompt to the replica that already holds its prefix in KV cache and falls back
 to least loaded when the fleet is imbalanced; `round_robin` and `least_loaded`
-are there for comparison ([results](docs/results/gateway-routing.md)). Try it
+are there for comparison ([on real servers](docs/results/routing-real.md),
+[simulated](docs/results/gateway-routing.md)). Start vLLM with
+`--enable-prompt-tokens-details` and `/stats` shows what each server reused. Try it
 without GPUs with `--upstream mock --mock-replicas 4`. A replica that fails
 `--fail-threshold` calls in a row is ejected for `--eject-seconds` and failed
 calls are retried on another replica (`--max-attempts`); if every try fails
