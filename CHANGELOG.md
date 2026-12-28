@@ -7,6 +7,8 @@ minor versions.
 
 ## Unreleased
 
+- New: `--reasoning-control llamacpp`. The `vllm` setting turns reasoning off on llama.cpp
+  too, but llama.cpp ignored its thinking budget and reasoned on.
 - Fixed: in front of llama.cpp, `count_tokens` and quotes were estimates. The gateway now
   asks llama.cpp's own counting endpoints and the numbers are exact.
 - New: a model cascade shows how sure its small model usually is (`small_logprob` in

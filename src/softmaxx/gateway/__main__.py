@@ -78,7 +78,7 @@ def build_parser() -> argparse.ArgumentParser:
         default="off",
         help="how the upstream is told how much to reason, so that `thinking` and "
         "`output_config.effort` on /v1/messages take effect: openai (reasoning_effort), vllm "
-        "(also a thinking token budget) or deepseek; off sends neither, for servers that "
+        "or llamacpp (also a thinking token budget) or deepseek; off sends neither, for servers that "
         "refuse fields they do not know (default)",
     )
     p.add_argument(

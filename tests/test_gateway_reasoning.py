@@ -200,6 +200,9 @@ def test_reasoning_settings_in_each_servers_words(settings, openai, vllm, deepse
     assert controls("openai", **settings) == openai
     assert controls("vllm", **settings) == vllm
     assert controls("deepseek", **settings) == deepseek
+    # the words of vLLM, except for the budget
+    names = {"thinking_token_budget": "thinking_budget_tokens"}
+    assert controls("llamacpp", **settings) == {names.get(k, k): v for k, v in vllm.items()}
 
 
 @pytest.mark.parametrize("dialect", DIALECTS)
@@ -335,7 +338,8 @@ def test_stored_reasoning_is_not_sent_without_tools():
     assert backend.bodies[-1]["messages"][1] == {"role": "assistant", "content": "It is 4."}
 
 
-@pytest.mark.parametrize(("dialect", "none"), [("off", NONE), ("openai", NONE), ("vllm", VLLM_NONE), ("deepseek", OFF)])
+@pytest.mark.parametrize(("dialect", "none"), [("off", NONE), ("openai", NONE), ("vllm", VLLM_NONE),
+                                               ("llamacpp", VLLM_NONE), ("deepseek", OFF)])
 def test_responses_effort_in_each_servers_words(dialect, none):
     backend = Reasoner()
     client = TestClient(create_app(backend, reasoning_control=dialect))

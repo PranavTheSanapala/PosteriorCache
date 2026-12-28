@@ -144,12 +144,12 @@ By default those settings stop at the gateway, because a server may refuse
 fields it does not know. Say which server you run with `--reasoning-control`
 (`reasoning_control` in the TOML file) and they are sent on in its words:
 
-| Messages request | `openai` | `vllm` | `deepseek` |
-| --- | --- | --- | --- |
-| `output_config.effort` | `reasoning_effort` | `reasoning_effort` | `reasoning_effort` |
-| `thinking: disabled` or `between_tools` | `reasoning_effort: "none"` | `reasoning_effort: "none"` and `chat_template_kwargs: {"enable_thinking": false}` | `thinking: disabled` |
-| `thinking: enabled` with `budget_tokens` | nothing sent | `thinking_token_budget` | `thinking: enabled` |
-| `thinking: adaptive` | nothing sent | nothing sent | `thinking: enabled` |
+| Messages request | `openai` | `vllm` | `llamacpp` | `deepseek` |
+| --- | --- | --- | --- | --- |
+| `output_config.effort` | `reasoning_effort` | `reasoning_effort` | `reasoning_effort` | `reasoning_effort` |
+| `thinking: disabled` or `between_tools` | `reasoning_effort: "none"` | `reasoning_effort: "none"` and `chat_template_kwargs: {"enable_thinking": false}` | `reasoning_effort: "none"` and `chat_template_kwargs: {"enable_thinking": false}` | `thinking: disabled` |
+| `thinking: enabled` with `budget_tokens` | nothing sent | `thinking_token_budget` | `thinking_budget_tokens` | `thinking: enabled` |
+| `thinking: adaptive` | nothing sent | nothing sent | nothing sent | `thinking: enabled` |
 
 - Turning thinking off wins over an effort in the same request.
 - What is sent is part of the cache key, so an answer the model reasoned about
@@ -160,6 +160,8 @@ fields it does not know. Say which server you run with `--reasoning-control`
   `enable_thinking`; other templates keep reasoning. vLLM 0.19.1 ignores the
   effort `none`, so the template switch is sent with it. 0.19.1 also refuses
   `budget_tokens` with a 400 unless it was started with `--reasoning-config`.
+- llama.cpp ignores vLLM's name for the budget and reasons on, so it has a setting of
+  its own. Checked on build b12359.
 - DeepSeek has [three levels](https://api-docs.deepseek.com/guides/thinking_mode)
   and maps `medium` and `xhigh` to `high`.
 - The setting covers every upstream behind the gateway, both cascade models
