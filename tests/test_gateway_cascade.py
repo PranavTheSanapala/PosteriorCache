@@ -298,3 +298,33 @@ def test_cascade_has_no_embed_when_no_tier_serves_it():
     only_small = CascadeBackend(small, ChatOnly())
     asyncio.run(only_small.embed({"model": "x", "input": "a"}))
     assert small.embed_calls == 1
+
+
+def mixed_pair(unsure_every: int):
+    """A small model that is unsure (-2.5) of one question in ``unsure_every``."""
+    def quality(prompt: str) -> float:
+        return 0.0 if int(prompt.split("q")[-1]) % unsure_every == 0 else 1.0
+
+    return MockBackend(time_scale=0, quality=quality), MockBackend(time_scale=0)
+
+
+@pytest.mark.parametrize("commit", [0, 2])
+def test_stats_show_how_sure_the_small_model_usually_is(commit):
+    c = CascadeBackend(*mixed_pair(5), policy="cascade", stream_commit_tokens=commit)
+    assert c.cascade_stats()["small_logprob"] is None
+    for i in range(20):
+        _stream(c, {**body(f"q{i}"), "stream": True})
+    stats = c.cascade_stats()
+    assert stats["small_logprob"]["p10"] == pytest.approx(-2.5)
+    assert stats["small_logprob"]["p30"] == pytest.approx(-0.05)
+    assert stats["min_logprob"] == -1.0 and stats["escalated"] == 4
+
+
+@pytest.mark.parametrize("bar, warned", [(-3.0, 1), (-1.0, 0)])
+def test_warns_once_about_a_bar_that_stops_nothing(bar, warned, caplog):
+    c = CascadeBackend(*mixed_pair(5), policy="cascade", min_logprob=bar)
+    run(c, [body(f"q{i}") for i in range(450)])
+    found = [r for r in caplog.records if "--cascade-min-logprob" in r.getMessage()]
+    assert len(found) == warned
+    if warned:
+        assert "lowest was -2.500" in found[0].getMessage()

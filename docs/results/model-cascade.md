@@ -1,5 +1,8 @@
 # Model cascade routing
 
+**This is a simulation in which the small model knows exactly when it is wrong. Real
+models do not: [measured with two of them](cascade-real.md), the saving mostly disappears.**
+
 4000 requests, mix {'faq': 0.4, 'chat': 0.3, 'code': 0.2, 'math': 0.1}, small-model quality per category {'faq': 0.95, 'chat': 0.75, 'code': 0.3, 'math': 0.05}. Cost is relative to sending everything to the large model; quality is the share of answers that are good (large-model answers count as good).
 
 ## cost ratio 0.1, verifier noise 0%

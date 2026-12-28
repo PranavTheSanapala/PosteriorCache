@@ -7,6 +7,10 @@ minor versions.
 
 ## Unreleased
 
+- New: a model cascade shows how sure its small model usually is (`small_logprob` in
+  `/stats`), and logs a warning if `--cascade-min-logprob` stopped none of the first 200
+  small replies. With two real models the default never did. See
+  [docs/results/cascade-real.md](docs/results/cascade-real.md).
 - New: behind several servers, `/stats` and `/metrics` show how many prompt tokens each
   server says it had cached, next to what the router expected. vLLM reports them when
   started with `--enable-prompt-tokens-details`.

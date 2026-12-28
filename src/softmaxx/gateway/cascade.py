@@ -189,6 +189,11 @@ REFRESH_PART = 0.1
 # How long an overtaken small call may run on, in multiples of the patience it
 # exceeded. A server slower than that is as good as silent.
 LATE_REPLY_LIMIT = 10
+# How sure the small model was of its latest replies, for ``/stats``: what is usual
+# differs from model to model, and the bar has to be set by it.
+MAX_CONFIDENCES = 1000
+# Replies after which a bar that none of them fell below is worth a warning.
+IDLE_BAR_REPLIES = 200
 # Overtaken waits set aside until the small model replies.
 MAX_UNSETTLED_WAITS = 512
 
@@ -366,6 +371,8 @@ class CascadeBackend:
         }
         self.small_tokens = 0
         self.large_tokens = 0
+        self._confidences: deque[float] = deque(maxlen=MAX_CONFIDENCES)
+        self._bar_checked = False  # whether an idle bar has been looked for
 
     # -- decision -------------------------------------------------------
     def _posterior(self, category: str) -> _Posterior:
@@ -710,6 +717,24 @@ class CascadeBackend:
             return f"{category}:json"
         return f"{category}:tools" if body.get("tools") else category
 
+    def _note_confidence(self, logprob: float | None) -> None:
+        """Remember the mean logprob a small reply was judged by, and say so once
+        if the bar turns out to be too low to stop anything."""
+        if logprob is None:
+            return
+        self._confidences.append(logprob)
+        if self._bar_checked or len(self._confidences) < IDLE_BAR_REPLIES:
+            return
+        self._bar_checked = True
+        lowest = min(self._confidences)
+        if self.policy != "small" and lowest >= self.min_logprob:
+            log.warning(
+                "cascade: none of the small model's first %d replies had a mean logprob below "
+                "the bar of %g (the lowest was %.3f), so none was sent on for being unsure. "
+                "Set --cascade-min-logprob by the small_logprob percentiles in /stats.",
+                len(self._confidences), self.min_logprob, lowest,
+            )
+
     def _accepts(self, body: ChatRequest, reply: ChatResponse) -> bool:
         if self.policy == "small":
             return True
@@ -746,6 +771,7 @@ class CascadeBackend:
             return None
         self._note_reply(attempt)
         self._small_is_up(attempt)
+        self._note_confidence(mean_logprob(reply))
         ok = self._accepts(body, reply)
         self.observe(attempt.category, ok)
         if ok:
@@ -999,6 +1025,11 @@ class CascadeBackend:
                 self.small_tokens += int(seen)
         if failure is None:
             self._small_is_up(attempt)
+            means = [
+                _choice_logprob({"logprobs": {"content": a.logprobs[: self.stream_commit_tokens]}})
+                for a in acc.answers.values()
+            ]
+            self._note_confidence(min((m for m in means if m is not None), default=None))
         else:
             if attempt.late:  # counted when it was overtaken
                 return
@@ -1151,11 +1182,23 @@ class CascadeBackend:
                 out.setdefault(wait_for, {})[category] = round(seconds, 3)
         return out
 
+    def _confidence_percentiles(self) -> dict[str, float] | None:
+        """Mean logprob of the latest small replies: a bar at ``p30`` would have
+        sent 30% of them on to the large model. None before the first reply."""
+        if not self._confidences:
+            return None
+        ranked = sorted(self._confidences)
+        return {
+            f"p{p}": round(ranked[len(ranked) * p // 100], 4) for p in (5, 10, 30, 50, 70, 90)
+        }
+
     def cascade_stats(self) -> dict[str, Any]:
         return {
             "policy": self.policy,
             "cost_ratio": self.cost_ratio,
             **self.counts,
+            "min_logprob": self.min_logprob,
+            "small_logprob": self._confidence_percentiles(),
             "small_tokens": self.small_tokens,
             "large_tokens": self.large_tokens,
             "check_formats": self.check_formats,
