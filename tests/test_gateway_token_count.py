@@ -16,6 +16,7 @@ from softmaxx.gateway.backends import (
     prompt_tokens,
 )
 from softmaxx.gateway.cascade import CascadeBackend
+from softmaxx.gateway.completions import PROMPT_FIELD
 from softmaxx.gateway.router import ReplicaRouter
 
 CHAT = {"model": "m", "messages": [{"role": "user", "content": "Name three primary colors."}]}
@@ -68,6 +69,51 @@ async def test_an_unknown_model_does_not_stop_the_counting_of_others():
     assert (await count_prompt(server.backend, CHAT))[1] is False
     server.reply = answer(200, {"count": 13})
     assert await count_prompt(server.backend, CHAT) == (13, True)
+
+
+class LlamaCpp(Server):
+    """Answers as llama.cpp b12359 did: its ``/tokenize`` reads ``content`` only."""
+
+    def __init__(self, counts_chats=True):
+        super().__init__(self.count)
+        self.counts_chats = counts_chats
+
+    def count(self, request):
+        body = json.loads(request.content)
+        if request.url.path == "/tokenize":
+            return httpx.Response(200, json={"tokens": body.get("content", "").split()})
+        if not self.counts_chats:
+            return httpx.Response(404, json={"error": {"code": 404, "message": "File Not Found"}})
+        return httpx.Response(200, json={"input_tokens": 13, "object": "response.input_tokens"})
+
+
+@runs_async
+async def test_llama_cpp_counts_chats_and_prompts_elsewhere():
+    server = LlamaCpp()
+    shaped = {**CHAT, "chat_template_kwargs": {"enable_thinking": False}}
+    for _ in range(2):
+        assert await count_prompt(server.backend, {**shaped, "temperature": 0}) == (13, True)
+    count = ("http://up/v1/chat/completions/input_tokens", shaped)
+    assert server.asked == [("http://up/tokenize", shaped), count, count]  # found out once
+    assert await count_prompt(server.backend, {"model": "m", PROMPT_FIELD: "the sky is"}) == (3, True)
+
+
+@runs_async
+async def test_an_older_llama_cpp_that_cannot_count_chats_is_left_alone():
+    server = LlamaCpp(counts_chats=False)
+    for _ in range(3):
+        assert await count_prompt(server.backend, CHAT) == (prompt_tokens(CHAT), False)
+    assert len(server.asked) == 2
+
+
+@runs_async
+async def test_another_server_at_the_address_of_a_llama_cpp():
+    server = LlamaCpp()
+    await count_prompt(server.backend, CHAT)
+    server.reply = answer(500)
+    assert (await count_prompt(server.backend, CHAT))[1] is False
+    server.reply = answer(200, {"count": 21})
+    assert await count_prompt(server.backend, CHAT) == (21, True)
 
 
 def refuse(request):

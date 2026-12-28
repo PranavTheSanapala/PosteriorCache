@@ -22,7 +22,7 @@ from collections.abc import Iterable
 REASONING_FIELDS = ("reasoning_content", "reasoning")
 
 # What ``--reasoning-control`` accepts. ``off`` sends nothing.
-DIALECTS = ("off", "openai", "vllm", "deepseek")
+DIALECTS = ("off", "openai", "vllm", "llamacpp", "deepseek")
 
 
 def reasoning_controls(
@@ -32,7 +32,7 @@ def reasoning_controls(
 
     ``enabled`` is None when the client left that to the model. Turning
     reasoning off wins over ``effort`` and ``budget``. A dialect without a word
-    for a setting leaves it out: only vLLM takes a token budget."""
+    for a setting leaves it out: only vLLM and llama.cpp take a token budget."""
     if dialect not in DIALECTS:
         raise ValueError(f"reasoning control must be one of {', '.join(DIALECTS)}")
     if dialect == "off":
@@ -41,8 +41,8 @@ def reasoning_controls(
         if dialect == "deepseek":
             return {"thinking": {"type": "disabled"}}
         off: dict = {"reasoning_effort": "none"}
-        if dialect == "vllm":
-            # Older releases (seen on 0.19.1) take the effort and reason anyway.
+        if dialect in ("vllm", "llamacpp"):
+            # Older releases (seen on vLLM 0.19.1) take the effort and reason anyway.
             # Chat templates without this switch ignore it.
             off["chat_template_kwargs"] = {"enable_thinking": False}
         return off
@@ -53,6 +53,8 @@ def reasoning_controls(
         out["thinking"] = {"type": "enabled"}
     if dialect == "vllm" and budget is not None:
         out["thinking_token_budget"] = budget
+    if dialect == "llamacpp" and budget is not None:
+        out["thinking_budget_tokens"] = budget
     return out
 
 

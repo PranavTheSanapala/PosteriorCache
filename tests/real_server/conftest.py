@@ -2,8 +2,8 @@
 
     SOFTMAXX_REAL_UPSTREAM=http://localhost:8000/v1 pytest tests/real_server
 
-The server must serve one reasoning model that can call tools. CI starts vLLM on
-a CPU with Qwen3-0.6B (.github/workflows/real-model.yml). The checks are about the
+The server must serve one reasoning model that can call tools. CI starts vLLM and
+llama.cpp on a CPU with Qwen3-0.6B (.github/workflows/real-model.yml). The checks are about the
 protocol, not about how clever a small model's answers are.
 """
 
@@ -35,8 +35,19 @@ def upstream():
 
 
 @pytest.fixture(scope="session")
-def model():
-    return httpx.get(f"{UPSTREAM}/models", timeout=30).json()["data"][0]["id"]
+def served():
+    return httpx.get(f"{UPSTREAM}/models", timeout=30).json()["data"][0]
+
+
+@pytest.fixture(scope="session")
+def model(served):
+    return served["id"]
+
+
+@pytest.fixture(scope="session")
+def dialect(served):
+    """The ``--reasoning-control`` for this server."""
+    return "llamacpp" if served.get("owned_by") == "llamacpp" else "vllm"
 
 
 @contextlib.contextmanager
@@ -65,8 +76,8 @@ def running_gateway(*flags):
 
 
 @pytest.fixture(scope="session")
-def gateway():
-    with running_gateway("--upstream", UPSTREAM, "--reasoning-control", "vllm") as url:
+def gateway(dialect):
+    with running_gateway("--upstream", UPSTREAM, "--reasoning-control", dialect) as url:
         yield url
 
 

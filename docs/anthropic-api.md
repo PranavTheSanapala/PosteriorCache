@@ -144,12 +144,12 @@ By default those settings stop at the gateway, because a server may refuse
 fields it does not know. Say which server you run with `--reasoning-control`
 (`reasoning_control` in the TOML file) and they are sent on in its words:
 
-| Messages request | `openai` | `vllm` | `deepseek` |
-| --- | --- | --- | --- |
-| `output_config.effort` | `reasoning_effort` | `reasoning_effort` | `reasoning_effort` |
-| `thinking: disabled` or `between_tools` | `reasoning_effort: "none"` | `reasoning_effort: "none"` and `chat_template_kwargs: {"enable_thinking": false}` | `thinking: disabled` |
-| `thinking: enabled` with `budget_tokens` | nothing sent | `thinking_token_budget` | `thinking: enabled` |
-| `thinking: adaptive` | nothing sent | nothing sent | `thinking: enabled` |
+| Messages request | `openai` | `vllm` | `llamacpp` | `deepseek` |
+| --- | --- | --- | --- | --- |
+| `output_config.effort` | `reasoning_effort` | `reasoning_effort` | `reasoning_effort` | `reasoning_effort` |
+| `thinking: disabled` or `between_tools` | `reasoning_effort: "none"` | `reasoning_effort: "none"` and `chat_template_kwargs: {"enable_thinking": false}` | `reasoning_effort: "none"` and `chat_template_kwargs: {"enable_thinking": false}` | `thinking: disabled` |
+| `thinking: enabled` with `budget_tokens` | nothing sent | `thinking_token_budget` | `thinking_budget_tokens` | `thinking: enabled` |
+| `thinking: adaptive` | nothing sent | nothing sent | nothing sent | `thinking: enabled` |
 
 - Turning thinking off wins over an effort in the same request.
 - What is sent is part of the cache key, so an answer the model reasoned about
@@ -160,6 +160,8 @@ fields it does not know. Say which server you run with `--reasoning-control`
   `enable_thinking`; other templates keep reasoning. vLLM 0.19.1 ignores the
   effort `none`, so the template switch is sent with it. 0.19.1 also refuses
   `budget_tokens` with a 400 unless it was started with `--reasoning-config`.
+- llama.cpp ignores vLLM's name for the budget and reasons on, so it has a setting of
+  its own. Checked on build b12359.
 - DeepSeek has [three levels](https://api-docs.deepseek.com/guides/thinking_mode)
   and maps `medium` and `xhigh` to `high`.
 - The setting covers every upstream behind the gateway, both cascade models
@@ -211,8 +213,8 @@ turns and tool schemas. It never runs the model.
 `X-Softmaxx-Token-Count` says where the number comes from:
 
 - `exact`: the model server counted, with its own chat template and tokenizer.
-  This needs vLLM's `/tokenize` endpoint, and is the number `usage.input_tokens`
-  will report.
+  This is the number `usage.input_tokens` will report. vLLM and llama.cpp have
+  the endpoints for it.
 - `estimate`: about 4 characters per token, plus an estimate for images, sound,
   video and files. Used when the server has no such endpoint, takes over 2
   seconds, or the request has media in it. Against Qwen3's tokenizer the
@@ -279,8 +281,8 @@ It runs on the same store as the OpenAI [Batch API](results/batch-api.md):
 * Whether a [schema](#structured-outputs) is enforced is up to the model server.
 * `redacted_thinking` blocks, and blocks from Anthropic's API whose text was
   omitted, cannot be read here and are dropped.
-* Token counts are estimates (about 4 characters per token), not the target
-  model's tokenizer. An image counts one token per 28x28 pixels, at most 4,784,
+* Token counts are exact only where the model server can count; otherwise they
+  are estimates (about 4 characters per token). An image counts one token per 28x28 pixels, at most 4,784,
   read from the size in its header; one given as a URL is not fetched and counts
   as 1024x1024 (1,369 tokens). Models that shrink or tile images differently
   will bill differently. A PDF counts 3,818 tokens per page, for its text and a

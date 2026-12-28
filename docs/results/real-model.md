@@ -47,6 +47,25 @@ Two bugs that the tests with stand-in servers had missed, both fixed:
 
 `tests/real_server` runs against a real vLLM in CI since then.
 
+## A second server: llama.cpp
+
+On Dec 28, 2026 the same tests ran against llama.cpp (build b12359, Qwen3-0.6B at 8
+bits, on a CPU). 11 of 16 passed at once: caching, streams, tools, JSON schemas,
+Responses, Messages and cache-aware routing. The failures:
+
+- `count_tokens` and quotes were guesses again (4 tests). llama.cpp has a `/tokenize`
+  like vLLM's, but it answered a chat with an empty list instead of an error. The
+  gateway now asks the endpoint llama.cpp counts chats with, and the counts are exact.
+- The last was the test's mistake: llama.cpp answers a request for a model it does
+  not have, with the one it has.
+
+Trying what the tests did not cover found one more: llama.cpp ignores vLLM's name for a
+thinking budget. Allowed 1,024 tokens of thinking and 1,500 in all, the model thought for
+1,498 and gave no answer. With `--reasoning-control llamacpp` it stopped at 1,023 and
+answered. That is one prompt at temperature 0; it is a test now.
+
+SGLang has not been tried.
+
 ## Full report
 
 - Hardware: 3 cores of an Intel Xeon (AMX) for the model, 1 for the gateway and the client; no GPU

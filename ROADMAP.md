@@ -28,7 +28,7 @@ Take the first open item. Split it if it is larger than one session.
 - [x] Semantic cache by meaning (`--semantic-embeddings`): at the same error rate as the text comparison it saves 36% of calls instead of 4.5% ([results](docs/results/semantic-real.md))
 - [x] Cache-aware routing over two real vLLM replicas, by the `cached_tokens` the servers report ([results](docs/results/routing-real.md)): 44% to 70% of prompt tokens reused, 47% more requests per second; nothing gained when every server can cache every prompt
 - [x] Model cascade with two real models, on 600 questions with checkable answers ([results](docs/results/cascade-real.md)): the default bar never triggered, and a tuned one hardly beats random routing, because the small model does not know when it is wrong. `/stats` and a warning now show an idle bar
-- [ ] The same real-model suite against a second server (SGLang or llama.cpp)
+- [x] The same real-model suite against a second server, llama.cpp ([what it found](docs/results/real-model.md#a-second-server-llamacpp)): token counts were guesses and thinking budgets were ignored. Both fixed, and it runs in CI
 - [ ] `softmaxx-compare` on a real GPU (needs a GPU; see [the guide](docs/gpu-benchmark.md))
 
 - [ ] The learned semantic threshold works with labels that are right and with none of our judges. Try a larger model as judge; if that fails too, take `--semantic-max-error` and its flags out

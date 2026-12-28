@@ -402,37 +402,55 @@ class OpenAICompatibleBackend:
         # Says which server this is, in files too, so without any password in it.
         self.base_url = str(self.client.base_url.copy_with(userinfo=b""))
         self._no_count_until = 0.0
+        self._llama_cpp = False  # it counts tokens in a way of its own
 
     async def count_tokens(self, body: ChatRequest) -> int | None:
-        """The prompt's exact length from vLLM's ``/tokenize``, which applies the
-        model's chat template. None if the server cannot say, for any reason."""
+        """The prompt's exact length as this server counts it, with the model's
+        chat template. None if the server cannot say, for any reason.
+
+        vLLM and SGLang answer on ``/tokenize``. llama.cpp has an endpoint of that
+        name too, for bare text only: it answers a chat with an empty list, and
+        counts chats elsewhere."""
         import httpx
 
         if is_completion(body) and isinstance(raw_prompt(body), list):
             return len(raw_prompt(body))
         if time.monotonic() < self._no_count_until:
             return None
-        if is_completion(body):
-            ask = {"prompt": raw_prompt(body)}
-        else:
-            ask = {"messages": body.get("messages", [])}
-            ask |= {k: body[k] for k in PROMPT_OPTIONS if body.get(k) is not None}
-        if body.get("model") is not None:
-            ask["model"] = body["model"]
-        # It sits next to /v1, not under it.
-        url = self.client.base_url.copy_with(
-            path=self.client.base_url.path.rstrip("/").removesuffix("/v1") + "/tokenize"
-        )
+        raw = is_completion(body)
+        keep = ("model",) if raw else ("model", "messages", *PROMPT_OPTIONS)
+        ask = {k: body[k] for k in keep if body.get(k) is not None}
+        if raw:
+            ask["prompt"] = raw_prompt(body)
         try:
-            resp = await self.client.post(url, json=ask, timeout=self.COUNT_TIMEOUT)
-            if resp.is_success:
-                count = resp.json().get("count")
-                return count if type(count) is int else None
-        except (httpx.HTTPError, ValueError, AttributeError):
+            if not self._llama_cpp:
+                resp = await self._post_beside_v1("/tokenize", ask)
+                if resp.is_success:
+                    reply = resp.json()
+                    if type(reply.get("count")) is int:
+                        return reply["count"]
+                    self._llama_cpp = isinstance(reply.get("tokens"), list)
+            if self._llama_cpp:
+                if raw:
+                    text = {"content": raw_prompt(body), "add_special": True, "parse_special": True}
+                    resp = await self._post_beside_v1("/tokenize", text)
+                    count = len(resp.json()["tokens"]) if resp.is_success else None
+                else:
+                    resp = await self._post_beside_v1("/v1/chat/completions/input_tokens", ask)
+                    count = resp.json().get("input_tokens") if resp.is_success else None
+                if type(count) is int:
+                    return count
+                self._llama_cpp = False  # another server may have taken over the address
+        except (httpx.HTTPError, ValueError, AttributeError, KeyError, TypeError):
             return None
         if resp.status_code in (401, 403, 404, 405, 501) and not _names_the_model(resp):
             self._no_count_until = time.monotonic() + self.COUNT_RETRY
         return None
+
+    async def _post_beside_v1(self, path: str, body: dict) -> Any:
+        base = self.client.base_url
+        url = base.copy_with(path=base.path.rstrip("/").removesuffix("/v1") + path)
+        return await self.client.post(url, json=body, timeout=self.COUNT_TIMEOUT)
 
     async def complete(self, body: ChatRequest) -> ChatResponse:
         if is_completion(body):

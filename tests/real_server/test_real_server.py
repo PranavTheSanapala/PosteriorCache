@@ -100,6 +100,18 @@ def test_messages_with_thinking_show_it(anthropic_client, model):
     assert reply.content[0].type == "thinking" and reply.content[0].thinking
 
 
+def test_a_thinking_budget_leaves_room_for_the_answer(anthropic_client, model, dialect):
+    if dialect == "vllm":
+        pytest.skip("vLLM 0.19.1 takes a budget only with --reasoning-config")
+    # Left to itself the model thinks about this one past 1,400 tokens.
+    puzzle = ("Find all integer solutions of x^3 + y^3 + z^3 = 42 with |x|,|y|,|z| < 100, "
+              "or prove there are none. Check carefully.")
+    reply = anthropic_client.messages.create(
+        model=model, max_tokens=1100, messages=ask(puzzle, fresh=False),
+        thinking={"type": "enabled", "budget_tokens": 1024}, extra_body={"temperature": 0})
+    assert [b.type for b in reply.content] == ["thinking", "text"] and reply.content[1].text.strip()
+
+
 def test_a_tool_loop_over_messages(anthropic_client, model):
     tools = [{"name": "get_weather", "description": "Current weather in a city", "input_schema": CITY}]
     messages = ask("What is the weather in Paris? Use the tool.")
@@ -127,9 +139,11 @@ def test_token_counts_are_the_servers_own(gateway, upstream, model, text):
     assert ours.json()["input_tokens"] == used.json()["usage"]["prompt_tokens"]
 
 
-def test_the_servers_errors_reach_the_client(gateway, upstream, model):
-    for body in ({"model": "no-such-model", "messages": ask("hi")},
-                 {"model": model, "messages": ask("hi " * 50_000)}):
+def test_the_servers_errors_reach_the_client(gateway, upstream, model, dialect):
+    bad = [{"model": model, "messages": ask("hi " * 50_000)}]
+    if dialect == "vllm":  # llama.cpp answers with the model it has, whatever the name
+        bad.append({"model": "no-such-model", "messages": ask("hi")})
+    for body in bad:
         ours, theirs = (httpx.post(f"{url}/v1/chat/completions", json=body, timeout=60)
                         for url in (gateway, upstream))
         assert ours.status_code == theirs.status_code >= 400
@@ -137,7 +151,7 @@ def test_the_servers_errors_reach_the_client(gateway, upstream, model):
 
 
 def test_the_router_counts_what_the_server_had_cached(routing_gateway, model):
-    """Needs vLLM's ``--enable-prompt-tokens-details``."""
+    """vLLM needs ``--enable-prompt-tokens-details`` for this; llama.cpp always tells."""
     guide = f"Guide {uuid.uuid4().hex}. " + "Answer politely and keep it short. " * 60
     for question in ("What is a cache?", "What is a queue?", "What is a stream?"):
         messages = [{"role": "system", "content": guide}, *ask(question)]
