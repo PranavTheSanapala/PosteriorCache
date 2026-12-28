@@ -7,6 +7,8 @@ minor versions.
 
 ## Unreleased
 
+- Fixed: in front of llama.cpp, `count_tokens` and quotes were estimates. The gateway now
+  asks llama.cpp's own counting endpoints and the numbers are exact.
 - New: a model cascade shows how sure its small model usually is (`small_logprob` in
   `/stats`), and logs a warning if `--cascade-min-logprob` stopped none of the first 200
   small replies. With two real models the default never did. See

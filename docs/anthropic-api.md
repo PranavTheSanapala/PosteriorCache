@@ -211,8 +211,8 @@ turns and tool schemas. It never runs the model.
 `X-Softmaxx-Token-Count` says where the number comes from:
 
 - `exact`: the model server counted, with its own chat template and tokenizer.
-  This needs vLLM's `/tokenize` endpoint, and is the number `usage.input_tokens`
-  will report.
+  This is the number `usage.input_tokens` will report. vLLM and llama.cpp have
+  the endpoints for it.
 - `estimate`: about 4 characters per token, plus an estimate for images, sound,
   video and files. Used when the server has no such endpoint, takes over 2
   seconds, or the request has media in it. Against Qwen3's tokenizer the
@@ -279,8 +279,8 @@ It runs on the same store as the OpenAI [Batch API](results/batch-api.md):
 * Whether a [schema](#structured-outputs) is enforced is up to the model server.
 * `redacted_thinking` blocks, and blocks from Anthropic's API whose text was
   omitted, cannot be read here and are dropped.
-* Token counts are estimates (about 4 characters per token), not the target
-  model's tokenizer. An image counts one token per 28x28 pixels, at most 4,784,
+* Token counts are exact only where the model server can count; otherwise they
+  are estimates (about 4 characters per token). An image counts one token per 28x28 pixels, at most 4,784,
   read from the size in its header; one given as a URL is not fetched and counts
   as 1024x1024 (1,369 tokens). Models that shrink or tile images differently
   will bill differently. A PDF counts 3,818 tokens per page, for its text and a
