@@ -1,6 +1,6 @@
-from softmax.cache import BlockHashCache
-from softmax.cache.blockhash import chain_hashes
-from softmax.workload import Request
+from softmaxx.cache import BlockHashCache
+from softmaxx.cache.blockhash import chain_hashes
+from softmaxx.workload import Request
 
 
 def test_chain_hash_depends_on_whole_prefix():

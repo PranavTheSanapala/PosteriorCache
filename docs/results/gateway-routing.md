@@ -32,5 +32,5 @@ Latencies are in simulated milliseconds.
   to avoid querying servers on the request path.
 
 Run it yourself against real servers with
-`softmax-gateway --upstream http://gpu0:8000/v1,http://gpu1:8000/v1 --route cache_aware`;
+`softmaxx-gateway --upstream http://gpu0:8000/v1,http://gpu1:8000/v1 --route cache_aware`;
 `/stats` and `/metrics` show affinity vs. balanced routes and per-replica counts.

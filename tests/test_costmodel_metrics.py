@@ -2,9 +2,9 @@ import math
 
 import pytest
 
-from softmax.costmodel import CostModel
-from softmax.metrics import percentile, summarize
-from softmax.workload import Request
+from softmaxx.costmodel import CostModel
+from softmaxx.metrics import percentile, summarize
+from softmaxx.workload import Request
 
 
 def test_prefill_scales_linearly():
@@ -63,7 +63,7 @@ def test_summarize_requires_completed():
 
 
 def test_attention_makes_deep_tokens_costlier():
-    from softmax.costmodel import attn_pairs
+    from softmaxx.costmodel import attn_pairs
 
     assert attn_pairs(0, 4) == 0 + 1 + 2 + 3
     assert attn_pairs(5, 5) == 0

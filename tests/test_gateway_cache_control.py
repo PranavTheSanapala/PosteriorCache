@@ -1,9 +1,9 @@
 from fastapi.testclient import TestClient
 
-from softmax.gateway.app import create_app
-from softmax.gateway.backends import MockBackend
-from softmax.gateway.response_cache import ResponseCache
-from softmax.gateway.semantic import SemanticCache
+from softmaxx.gateway.app import create_app
+from softmaxx.gateway.backends import MockBackend
+from softmaxx.gateway.response_cache import ResponseCache
+from softmaxx.gateway.semantic import SemanticCache
 
 URL = "/v1/chat/completions"
 
@@ -35,11 +35,11 @@ def test_no_cache_refreshes_entry():
     client.post(URL, json=body())
     clock.t = 50
     r = client.post(URL, json=body(), headers={"Cache-Control": "no-cache"})
-    assert r.headers["x-softmax"] == "miss"
+    assert r.headers["x-softmaxx"] == "miss"
     assert backend.calls == 2
     clock.t = 60
     hit = client.post(URL, json=body())
-    assert hit.headers["x-softmax"] == "hit"
+    assert hit.headers["x-softmaxx"] == "hit"
     assert hit.headers["age"] == "10"  # the refreshed entry, not the original
 
 
@@ -48,10 +48,10 @@ def test_max_age_serves_fresh_and_skips_stale():
     client.post(URL, json=body())
     clock.t = 20
     fresh = client.post(URL, json=body(), headers={"Cache-Control": "max-age=30"})
-    assert fresh.headers["x-softmax"] == "hit" and fresh.headers["age"] == "20"
+    assert fresh.headers["x-softmaxx"] == "hit" and fresh.headers["age"] == "20"
     clock.t = 45
     stale = client.post(URL, json=body(), headers={"Cache-Control": "max-age=30"})
-    assert stale.headers["x-softmax"] == "miss"
+    assert stale.headers["x-softmaxx"] == "miss"
     assert backend.calls == 2
     stats = client.get("/stats").json()
     assert stats["cache"]["stale"] == 1
@@ -62,17 +62,17 @@ def test_no_store_does_not_cache():
     _, backend, client = setup()
     client.post(URL, json=body(), headers={"Cache-Control": "no-store"})
     r = client.post(URL, json=body())
-    assert r.headers["x-softmax"] == "miss"
+    assert r.headers["x-softmaxx"] == "miss"
     assert backend.calls == 2
 
 
 def test_ttl_header_shortens_lifetime():
     clock, backend, client = setup()
-    client.post(URL, json=body(), headers={"X-Softmax-TTL": "5"})
+    client.post(URL, json=body(), headers={"X-Softmaxx-TTL": "5"})
     clock.t = 4
-    assert client.post(URL, json=body()).headers["x-softmax"] == "hit"
+    assert client.post(URL, json=body()).headers["x-softmaxx"] == "hit"
     clock.t = 6
-    assert client.post(URL, json=body()).headers["x-softmax"] == "miss"
+    assert client.post(URL, json=body()).headers["x-softmaxx"] == "miss"
     assert backend.calls == 2
 
 
@@ -81,9 +81,9 @@ def test_streaming_honours_directives():
     client.post(URL, json=body())
     clock.t = 40
     hit = client.post(URL, json=body(stream=True))
-    assert hit.headers["x-softmax"] == "hit" and hit.headers["age"] == "40"
+    assert hit.headers["x-softmaxx"] == "hit" and hit.headers["age"] == "40"
     r = client.post(URL, json=body(stream=True), headers={"Cache-Control": "max-age=10"})
-    assert r.headers["x-softmax"] == "miss"
+    assert r.headers["x-softmaxx"] == "miss"
     assert "[DONE]" in r.text
     assert backend.calls == 2
     clock.t = 41
@@ -95,15 +95,15 @@ def test_max_age_skips_semantic_cache():
     clock, backend, client = setup(semantic=SemanticCache(threshold=0.5))
     client.post(URL, json=body("price of AAPL today?"))
     near = client.post(URL, json=body("price of AAPL today"))
-    assert near.headers["x-softmax"] == "semantic"
+    assert near.headers["x-softmaxx"] == "semantic"
     r = client.post(URL, json=body("price of AAPL today"), headers={"Cache-Control": "max-age=60"})
-    assert r.headers["x-softmax"] == "miss"
+    assert r.headers["x-softmaxx"] == "miss"
 
 
 def test_metrics_expose_directives():
     _, _, client = setup()
     client.post(URL, json=body(), headers={"Cache-Control": "no-cache, no-store"})
     text = client.get("/metrics").text
-    assert 'softmax_cache_control_total{directive="no_cache"} 1' in text
-    assert 'softmax_cache_control_total{directive="no_store"} 1' in text
-    assert "softmax_cache_stale_total 0" in text
+    assert 'softmaxx_cache_control_total{directive="no_cache"} 1' in text
+    assert 'softmaxx_cache_control_total{directive="no_store"} 1' in text
+    assert "softmaxx_cache_stale_total 0" in text

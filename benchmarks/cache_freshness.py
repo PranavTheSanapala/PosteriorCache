@@ -21,8 +21,8 @@ from __future__ import annotations
 import argparse
 import random
 
-from softmax.gateway.cache_control import parse_cache_control
-from softmax.gateway.response_cache import ResponseCache
+from softmaxx.gateway.cache_control import parse_cache_control
+from softmaxx.gateway.response_cache import ResponseCache
 
 DURATION_S = 3600.0
 RATE = 5.0  # requests per second

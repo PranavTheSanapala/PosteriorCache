@@ -1,14 +1,14 @@
 from collections import deque
 
-from softmax.costmodel import CostModel
-from softmax.metrics import summarize
-from softmax.schedulers import (
+from softmaxx.costmodel import CostModel
+from softmaxx.metrics import summarize
+from softmaxx.schedulers import (
     ContinuousBatcher,
     OutputLengthPredictor,
     ShortestJobFirstBatcher,
 )
-from softmax.simulator import simulate
-from softmax.workload import Request, poisson_workload
+from softmaxx.simulator import simulate
+from softmaxx.workload import Request, poisson_workload
 
 
 def req(i, out, arrival=0.0, suffix=10, category="default"):

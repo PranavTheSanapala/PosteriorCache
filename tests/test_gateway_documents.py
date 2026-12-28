@@ -8,12 +8,12 @@ import openai
 import pytest
 from fastapi.testclient import TestClient
 
-from softmax.gateway.anthropic import BadMessagesRequest, messages_to_chat
-from softmax.gateway.app import create_app
-from softmax.gateway.backends import MockBackend
-from softmax.gateway.media import FILES_BELOW, PAGE_TOKENS, part_tokens
-from softmax.gateway.pdf import page_count
-from softmax.gateway.responses import BadResponsesRequest, items_to_messages
+from softmaxx.gateway.anthropic import BadMessagesRequest, messages_to_chat
+from softmaxx.gateway.app import create_app
+from softmaxx.gateway.backends import MockBackend
+from softmaxx.gateway.media import FILES_BELOW, PAGE_TOKENS, part_tokens
+from softmaxx.gateway.pdf import page_count
+from softmaxx.gateway.responses import BadResponsesRequest, items_to_messages
 
 
 def b64(data):
@@ -187,7 +187,7 @@ def test_openai_sdk_and_anthropic_sdk_share_a_document_answer():
         bodies = len(backend.bodies)
         chat = {"model": "m", "max_completion_tokens": 8, "temperature": 0,
                 "messages": [{"role": "user", "content": TERMS + "\nWhen?"}]}
-        assert client.post("/v1/chat/completions", json=chat).headers["X-Softmax"] == "hit"
+        assert client.post("/v1/chat/completions", json=chat).headers["X-Softmaxx"] == "hit"
     assert bodies == len(backend.bodies) == 1
 
 
@@ -206,7 +206,7 @@ def test_page_count(data, pages):
 
 
 def test_pdf_compression_bomb_is_cut_short(monkeypatch):
-    monkeypatch.setattr("softmax.gateway.pdf.MAX_INFLATED", 1_000)
+    monkeypatch.setattr("softmaxx.gateway.pdf.MAX_INFLATED", 1_000)
     assert 0 < page_count(pdf(100_000, compressed=True)) < 100
 
 

@@ -1,15 +1,15 @@
-# Softmax
+# Softmaxx
 
 Cheaper, faster LLM inference through smarter caching and scheduling.
 
-**[See it working: the one-minute interactive explainer](https://pranavthesanapala.github.io/Softmax/)**
+**[See it working: the one-minute interactive explainer](https://pranavthesanapala.github.io/softmaxx/)**
 
 **In plain words:** every question sent to an AI model costs money and time,
-even when someone asked the same thing a minute ago. Softmax sits
+even when someone asked the same thing a minute ago. Softmaxx sits
 between an app and its model, reuses answers when it can, and learns which
 answers are worth keeping in limited memory.
 
-Softmax has two parts:
+Softmaxx has two parts:
 
 1. **A serving simulator** (pure Python, no GPU needed) that models an LLM
    engine's batching, prefix/KV caching, GPU memory and cost, and replays both
@@ -74,7 +74,7 @@ built-in A100 estimates, see [docs/calibration.md](docs/calibration.md).
 
 ## Gateway (the product)
 
-`softmax-gateway` is a drop-in OpenAI-compatible endpoint you put in
+`softmaxx-gateway` is a drop-in OpenAI-compatible endpoint you put in
 front of vLLM, SGLang or any OpenAI-style API. Point your client's base URL at
 it and it:
 
@@ -87,20 +87,20 @@ it and it:
   ([judges](docs/results/semantic-judges.md)),
 - coalesces identical requests that arrive while one is already in flight,
 - uses the Bayesian admission policy (optional) so one-off traffic does not
-  flush hot entries; tag traffic with an `X-Softmax-Category` header,
+  flush hot entries; tag traffic with an `X-Softmaxx-Category` header,
 - lints prompt layout: `POST /v1/lint` flags timestamps, IDs and unsorted tool
   schemas placed before the final user turn, which silently turn every request
   into a prefix-cache miss upstream; the gateway counts them in `/metrics`,
-- tags every response `X-Softmax: hit | semantic | miss | coalesced | bypass`, and
+- tags every response `X-Softmaxx: hit | semantic | miss | coalesced | bypass`, and
   exposes `/stats` (JSON) and `/metrics` (Prometheus).
 
 ```bash
 pip install -e ".[gateway]"
-softmax-gateway --upstream http://localhost:8000/v1 --admission-threshold 0.3
+softmaxx-gateway --upstream http://localhost:8000/v1 --admission-threshold 0.3
 # or try it without a GPU:
-softmax-gateway --upstream mock
+softmaxx-gateway --upstream mock
 # or keep settings in a file (flags still override it):
-softmax-gateway --config examples/gateway.toml
+softmaxx-gateway --config examples/gateway.toml
 
 curl localhost:8080/v1/chat/completions -H 'content-type: application/json' \
   -d '{"model":"m","messages":[{"role":"user","content":"What is KV caching?"}],"temperature":0}'
@@ -129,7 +129,7 @@ batch prompts tagged with their category. The cache holds only 20 responses.
 
 `--max-concurrency N` caps backend calls in flight and queues the rest in the
 gateway, earliest deadline first. Clients set a budget per request with
-`X-Softmax-Deadline-Ms` (or a default with `--slo-ms`); a request that
+`X-Softmaxx-Deadline-Ms` (or a default with `--slo-ms`); a request that
 cannot get a slot in time, or arrives to a queue longer than `--max-queue`,
 gets an OpenAI-style 429 with `Retry-After` instead of a slow timeout. Cache
 hits skip the queue. `/stats` and `/metrics` report queue depth, wait time and
@@ -171,10 +171,10 @@ latency (scaled by `max_tokens`) to a second replica and keeps the first
 answer, capped by `--hedge-budget` ([results](docs/results/gateway-hedging.md)).
 For a mixed fleet, `--route cost_slo --replica-prices 3,1,1` sends each call
 to the cheapest replica whose learned latency bound meets its deadline
-(`X-Softmax-Deadline-Ms` or `--slo-ms`) ([results](docs/results/cost-routing.md)).
+(`X-Softmaxx-Deadline-Ms` or `--slo-ms`) ([results](docs/results/cost-routing.md)).
 
 Multi-tenant: `--tenant-rps 50 --tenant-tpm 200000` gives each tenant (bearer
-key or `X-Softmax-Tenant`) a request bucket and a per-minute token
+key or `X-Softmaxx-Tenant`) a request bucket and a per-minute token
 budget; `--api-keys sk-a=alice,sk-b=bob` makes keys mandatory. Only backend
 tokens are charged, so cached answers are free. Over-limit requests get a 429
 with `Retry-After`, and per-tenant usage is on `/stats` and `/metrics`
@@ -204,7 +204,7 @@ seconds before the snapshot is saved. A rolling restart of two gateways under
 load drops 0 requests instead of 40 ([results, Kubernetes settings](docs/results/rolling-restart.md)).
 
 Per-request freshness: clients send `Cache-Control: no-cache`, `no-store` or
-`max-age=N` (and `X-Softmax-TTL: N` to shorten an answer's life), and
+`max-age=N` (and `X-Softmaxx-TTL: N` to shorten an answer's life), and
 hits carry an `Age` header. Freshness-sensitive callers can share a long-TTL
 cache safely: max-age on 20% of traffic keeps 80% hits with no stale answers,
 where a short global TTL drops to 52% ([results](docs/results/cache-freshness.md)).
@@ -212,7 +212,7 @@ where a short global TTL drops to 52% ([results](docs/results/cache-freshness.md
 Model cascade: `--cascade-small URL` puts a cheap model in front of
 `--upstream` for requests with `"model": "auto"`. The small reply is kept when
 its mean token logprob is confident, otherwise the request escalates; a Beta
-posterior per `X-Softmax-Category` learns where the small attempt is
+posterior per `X-Softmaxx-Category` learns where the small attempt is
 worth its price, so hopeless categories go straight to the large model
 ([results](docs/results/model-cascade.md)). Add `--cascade-stream-commit 16`
 so streamed requests relay the small model live once its first 16 tokens look
@@ -260,9 +260,9 @@ per model and hour, and `--tenant-daily-dollars` caps backend spend per UTC day
 while cache answers stay free: at 70% repeats a $0.02 cap answers 27x more
 requests ([docs](docs/usage-accounting.md#spend-ledger-and-daily-dollar-caps)).
 
-Docker: `docker build -t softmax . && docker run -p 8080:8080 -e SOFTMAX_UPSTREAM=http://host:8000/v1 softmax`
+Docker: `docker build -t softmaxx . && docker run -p 8080:8080 -e SOFTMAXX_UPSTREAM=http://host:8000/v1 softmaxx`
 
-**Try it in 30 seconds**, no GPU or server needed: `softmax-demo` sends a
+**Try it in 30 seconds**, no GPU or server needed: `softmaxx-demo` sends a
 support-bot workload through an in-process gateway and prints what it saved
 (80% of 200 requests never reach the model; hits answer 17x faster). The full
 stack with Prometheus is one command:
@@ -279,7 +279,7 @@ the fleet.
 
 ### Independent requests
 
-`softmax-bench --seed 5`: 1,000 requests at 4 req/s, 8 shared 1K-token
+`softmaxx-bench --seed 5`: 1,000 requests at 4 req/s, 8 shared 1K-token
 system prompts.
 
 ```
@@ -298,7 +298,7 @@ continuous+lru+posterior | 616.12 |         54.48 |        307.63 |         15.8
 
 ### Multi-turn chat sessions
 
-`softmax-bench --workload sessions --rate 1 --seed 0`: 300 sessions
+`softmaxx-bench --workload sessions --rate 1 --seed 0`: 300 sessions
 (about 1,300 turns), each turn's prompt is the full conversation so far.
 
 ```
@@ -326,7 +326,7 @@ continuous+lru+posterior | 447.94 |        312.97 |      6,531.14 |         69.0
 
 ### Posterior admission with one-off traffic
 
-`softmax-bench --requests 2000 --rate 4 --prefixes 16 --one-off-frac 0.5 --seed 5`:
+`softmaxx-bench --requests 2000 --rate 4 --prefixes 16 --one-off-frac 0.5 --seed 5`:
 half the requests carry a unique prompt that is never reused (think batch jobs
 with per-item prompts), mixed with chat traffic on 16 shared system prompts.
 
@@ -347,7 +347,7 @@ continuous+lru+posterior | 625.57 |        154.74 |        586.54 |         25.0
 
 ### Longest-prefix-match scheduling under overload
 
-`softmax-bench --requests 2000 --rate 5 --prefixes 32 --zipf 0.8 --prefix-len 2048 --cache-tokens 8192 --max-batch 32 --seed 1`: 32 shared 2K-token prefixes with a mild skew, a cache that holds 4
+`softmaxx-bench --requests 2000 --rate 5 --prefixes 32 --zipf 0.8 --prefix-len 2048 --cache-tokens 8192 --max-batch 32 --seed 1`: 32 shared 2K-token prefixes with a mild skew, a cache that holds 4
 of them, and more traffic than FCFS can serve.
 
 ```
@@ -374,7 +374,7 @@ continuous+lru+posterior | 467.52 |    110,501.21 |    233,759.93 |         67.0
 
 ### GPU memory pressure
 
-`softmax-bench --requests 1500 --rate 4 --kv-capacity N --seed 3`, where N
+`softmaxx-bench --requests 1500 --rate 4 --kv-capacity N --seed 3`, where N
 is GPU KV memory in tokens (paged in 16-token blocks, recompute preemption):
 
 | KV memory (tokens) | continuous: TTFT p50 / p99 | lpm+lru: TTFT p50 / p99 |
@@ -486,10 +486,10 @@ GPU-only, paying only the copy time.
 | `simulator.py` | Discrete-event engine loop |
 | `cache/` | Prefix caches (LRU, LFU, radix, block-hash, tenant-fair, GPU+DRAM tiers) and Bayesian admission |
 | `metrics.py` | TTFT, TPOT, latency percentiles, throughput, $ per 1M tokens |
-| `cli.py` | `softmax-bench` comparison table |
-| `calibrate.py` | `softmax-calibrate`: fit cost-model constants to `vllm bench serve` runs ([guide](docs/calibration.md)) |
-| `loadgen.py` | `softmax-loadgen`: streaming TTFT/TPOT benchmark of any live OpenAI-compatible endpoint ([guide](docs/live-endpoint.md)) |
-| `compare.py` | `softmax-compare`: a real model server with and without the gateway ([guide](docs/gpu-benchmark.md)) |
+| `cli.py` | `softmaxx-bench` comparison table |
+| `calibrate.py` | `softmaxx-calibrate`: fit cost-model constants to `vllm bench serve` runs ([guide](docs/calibration.md)) |
+| `loadgen.py` | `softmaxx-loadgen`: streaming TTFT/TPOT benchmark of any live OpenAI-compatible endpoint ([guide](docs/live-endpoint.md)) |
+| `compare.py` | `softmaxx-compare`: a real model server with and without the gateway ([guide](docs/gpu-benchmark.md)) |
 | `traces.py` | Loader for the Qwen Bailian production traces |
 | `plots.py` | Dependency-free SVG charts rebuilt from `docs/results/` tables (`benchmarks/make_figures.py`) |
 | `entrypoints.py` | Console-command wrappers: `--version` and the missing-extra hint |

@@ -26,7 +26,7 @@ Every upstream call is priced by the cost model as one batched prefill.
 - Upstream calls stay batched: the misses of one request go up in one call, so
   the call count matches the whole-request cache.
 
-**How it works** (`src/softmax/gateway/embeddings.py`). Each input is
+**How it works** (`src/softmaxx/gateway/embeddings.py`). Each input is
 keyed on `(model, dimensions, input)` (plus the tenant under
 `--cache-scope tenant`). A request is split into hits, inputs another request is
 already embedding (awaited, not re-sent) and misses; duplicates within a request
@@ -37,12 +37,12 @@ reports every input's tokens; tenants are charged only the upstream tokens.
 
 **Using it.**
 ```bash
-softmax-gateway --upstream http://vllm:8000/v1 --embedding-cache-size 200000
+softmaxx-gateway --upstream http://vllm:8000/v1 --embedding-cache-size 200000
 curl localhost:8080/v1/embeddings -d '{"model": "bge-m3", "input": ["a", "b"]}' -i
-# X-Softmax: partial   X-Softmax-Inputs-Cached: 1/2
+# X-Softmaxx: partial   X-Softmaxx-Inputs-Cached: 1/2
 ```
 `Cache-Control: no-cache` or `no-store` bypasses the cache. `/stats` has an
-`embeddings` section; `/metrics` exports `softmax_embedding_inputs_total`
+`embeddings` section; `/metrics` exports `softmaxx_embedding_inputs_total`
 by outcome, upstream calls and cache entries.
 
 ## Surviving a restart
@@ -68,7 +68,7 @@ your disk.
 **Using it.** `--cache-snapshot /data/cache.jsonl` now also writes
 `/data/cache.jsonl.embeddings` and restores it at startup; `/stats` reports
 `snapshot.embeddings_restored` and `/metrics` exports
-`softmax_snapshot_restored_embeddings`.
+`softmaxx_snapshot_restored_embeddings`.
 
 **Cascade.** Behind `--cascade-small`, `/v1/embeddings` is no longer a 404:
 requests naming the small model go to the small tier and everything else to the

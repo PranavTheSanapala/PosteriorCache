@@ -2,14 +2,14 @@ import json
 
 import pytest
 
-from softmax.gateway.anthropic import (
+from softmaxx.gateway.anthropic import (
     BadMessagesRequest,
     MessageStream,
     chat_error_to_message,
     chat_to_message,
     messages_to_chat,
 )
-from softmax.gateway.streaming import response_to_chunks
+from softmaxx.gateway.streaming import response_to_chunks
 
 
 def events(raw: list[bytes]) -> list[tuple[str, dict]]:
@@ -152,9 +152,9 @@ def test_errors_reshaped():
 
 from fastapi.testclient import TestClient  # noqa: E402
 
-from softmax.gateway.app import create_app  # noqa: E402
-from softmax.gateway.backends import MockBackend  # noqa: E402
-from softmax.gateway.tenants import TenantLimiter  # noqa: E402
+from softmaxx.gateway.app import create_app  # noqa: E402
+from softmaxx.gateway.backends import MockBackend  # noqa: E402
+from softmaxx.gateway.tenants import TenantLimiter  # noqa: E402
 
 
 def message_body(text="hi", **extra):
@@ -166,7 +166,7 @@ def test_messages_route_shares_cache_with_chat():
     backend = MockBackend(time_scale=0)
     client = TestClient(create_app(backend))
     r1 = client.post("/v1/messages", json=message_body())
-    assert r1.status_code == 200 and r1.headers["x-softmax"] == "miss"
+    assert r1.status_code == 200 and r1.headers["x-softmaxx"] == "miss"
     msg = r1.json()
     assert msg["type"] == "message" and msg["role"] == "assistant"
     assert msg["content"][0]["type"] == "text" and msg["id"].startswith("msg_")
@@ -176,19 +176,19 @@ def test_messages_route_shares_cache_with_chat():
     chat = {"model": "m", "max_tokens": 16, "temperature": 0,
             "messages": [{"role": "user", "content": "hi"}]}
     r2 = client.post("/v1/chat/completions", json=chat)
-    assert r2.headers["x-softmax"] == "hit"
+    assert r2.headers["x-softmaxx"] == "hit"
     assert r2.json()["choices"][0]["message"]["content"] == msg["content"][0]["text"]
     assert backend.calls == 1
     stats = client.get("/stats").json()
     assert stats["gateway"]["requests_by_api"] == {"openai": 1, "anthropic": 1, "responses": 0, "completions": 0}
-    assert 'softmax_api_requests_total{api="anthropic"} 1' in client.get("/metrics").text
+    assert 'softmaxx_api_requests_total{api="anthropic"} 1' in client.get("/metrics").text
 
 
 def test_messages_stream_replays_hit_as_events():
     client = TestClient(create_app(MockBackend(time_scale=0)))
     plain = client.post("/v1/messages", json=message_body("tell me")).json()
     with client.stream("POST", "/v1/messages", json=message_body("tell me", stream=True)) as r:
-        assert r.headers["x-softmax"] == "hit"
+        assert r.headers["x-softmaxx"] == "hit"
         assert r.headers["content-type"].startswith("text/event-stream")
         raw = r.read().decode()
     parsed = [(b.split("\n")[0][7:], json.loads(b.split("\n")[1][6:]))
@@ -241,20 +241,20 @@ def test_count_tokens_counts_and_previews_cache():
         "input_tokens"] > r.json()["input_tokens"]
     full = message_body("hello " * 40)
     assert client.post("/v1/messages/count_tokens", json=full).headers[
-        "x-softmax-preview"] == "miss"
+        "x-softmaxx-preview"] == "miss"
     sent = client.post("/v1/messages", json=full).json()
     assert sent["usage"]["input_tokens"] == r.json()["input_tokens"]
     hit = client.post("/v1/messages/count_tokens", json=full)
-    assert hit.headers["x-softmax-preview"] == "hit" and "age" in hit.headers
+    assert hit.headers["x-softmaxx-preview"] == "hit" and "age" in hit.headers
     no_cache = client.post("/v1/messages/count_tokens", json=full, headers={"cache-control": "no-cache"})
-    assert no_cache.headers["x-softmax-preview"] == "bypass"
+    assert no_cache.headers["x-softmaxx-preview"] == "bypass"
     hot = client.post("/v1/messages/count_tokens", json={**full, "temperature": 0.7})
-    assert hot.headers["x-softmax-preview"] == "bypass"
+    assert hot.headers["x-softmaxx-preview"] == "bypass"
     assert backend.calls == 1  # counting never reaches the backend
     stats = client.get("/stats").json()["gateway"]
     assert stats["count_tokens_previews"] == {"hit": 1, "miss": 3, "bypass": 2}
     assert stats["requests_by_api"]["anthropic"] == 1
-    assert 'softmax_count_tokens_total{preview="hit"} 1' in client.get("/metrics").text
+    assert 'softmaxx_count_tokens_total{preview="hit"} 1' in client.get("/metrics").text
     assert client.get("/stats").json()["cache"]["hits"] == 0  # previews are read-only
 
 

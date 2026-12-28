@@ -22,9 +22,9 @@ import hashlib
 import random
 import statistics
 
-from softmax.costmodel import CostModel
-from softmax.gateway.backends import approx_tokens, prompt_text
-from softmax.gateway.cascade import CascadeBackend, current_category
+from softmaxx.costmodel import CostModel
+from softmaxx.gateway.backends import approx_tokens, prompt_text
+from softmaxx.gateway.cascade import CascadeBackend, current_category
 
 QUALITY = {"faq": 0.95, "chat": 0.75, "code": 0.3, "math": 0.05}
 MIX = {"faq": 0.4, "chat": 0.3, "code": 0.2, "math": 0.1}
@@ -81,7 +81,7 @@ class SimBackend:
         yield {**base, "choices": [], "usage": {**usage, "total_tokens": n_prompt + n_out}}
 
     async def complete(self, body):
-        from softmax.gateway.streaming import StreamAccumulator
+        from softmaxx.gateway.streaming import StreamAccumulator
 
         acc = StreamAccumulator()
         async for chunk in self.stream(body):

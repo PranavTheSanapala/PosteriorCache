@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from softmax.gateway.response_cache import ResponseCache
+from softmaxx.gateway.response_cache import ResponseCache
 
 ROOT = Path(__file__).resolve().parent.parent
 PAGE = (ROOT / "docs" / "index.html").read_text(encoding="utf-8")
@@ -60,8 +60,17 @@ def test_results_match_the_files_they_cite():
 
 
 def test_links_into_the_repo_exist():
-    paths = re.findall(r"Softmax/blob/main/([\w./-]+)", PAGE)
+    paths = re.findall(r"softmaxx/blob/main/([\w./-]+)", PAGE)
     assert paths
     assert [p for p in paths if not (ROOT / p).exists()] == []
     ids = set(re.findall(r'id="([\w-]+)"', PAGE))
     assert set(re.findall(r'href="#([\w-]+)"', PAGE)) <= ids
+
+
+def test_request_log_totals_match_its_rows():
+    text = (ROOT / "docs" / "demo-log.js").read_text(encoding="utf-8")
+    log = json.loads(text[text.index("{") : text.rindex("}") + 1])
+    rows = log["rows"]
+    assert log["requests"] == len(rows)
+    assert log["backend_calls"] == sum(r["how"] == "miss" for r in rows)
+    assert {r["how"] for r in rows} <= {"hit", "semantic", "miss"}

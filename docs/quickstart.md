@@ -6,10 +6,10 @@ Three ways to see the gateway work, from zero setup to a real model.
 
 ```bash
 pip install -e ".[gateway]"
-softmax-demo
+softmaxx-demo
 ```
 
-`softmax-demo` builds a gateway in front of the mock backend (whose
+`softmaxx-demo` builds a gateway in front of the mock backend (whose
 latency follows the simulator's cost model) and sends 200 support-bot
 requests: a shared system prompt, twelve FAQ questions with Zipf popularity,
 paraphrases of some of them, one-off order questions nobody asks twice, and
@@ -36,8 +36,8 @@ docker compose -f examples/docker-compose.yml up --build
   routing, posterior admission, the semantic cache and a warm-restart snapshot
   on a named volume (restart the gateway container and the cache survives).
 - Prometheus on `http://localhost:9090`, scraping `/metrics` every 5 s. Useful
-  queries: `rate(softmax_requests_total[1m])` by outcome,
-  `softmax_saved_tokens_total`, and the latency histograms.
+  queries: `rate(softmaxx_requests_total[1m])` by outcome,
+  `softmaxx_saved_tokens_total`, and the latency histograms.
 - The `demo` service waits for the gateway healthcheck, sends 500 requests and
   exits; rerun it with `docker compose -f examples/docker-compose.yml run demo`.
 
@@ -45,15 +45,15 @@ docker compose -f examples/docker-compose.yml up --build
 
 ```bash
 # any OpenAI-compatible server: vLLM, SGLang, a hosted API
-SOFTMAX_UPSTREAM=http://host.docker.internal:8000/v1 \
+SOFTMAXX_UPSTREAM=http://host.docker.internal:8000/v1 \
   docker compose -f examples/docker-compose.yml up --build gateway prometheus
 # or without docker
-softmax-gateway --config examples/gateway.toml
-softmax-demo --url http://localhost:8080
+softmaxx-gateway --config examples/gateway.toml
+softmaxx-demo --url http://localhost:8080
 ```
 
 Then point your application's OpenAI base URL at `http://localhost:8080/v1`.
 To measure what the gateway changes on your model server, use
-`softmax-compare` ([gpu-benchmark.md](gpu-benchmark.md)); for one endpoint on
-its own, `softmax-loadgen` ([live-endpoint.md](live-endpoint.md)); to fit the simulator's cost model to
+`softmaxx-compare` ([gpu-benchmark.md](gpu-benchmark.md)); for one endpoint on
+its own, `softmaxx-loadgen` ([live-endpoint.md](live-endpoint.md)); to fit the simulator's cost model to
 your hardware, see [calibration.md](calibration.md).

@@ -34,6 +34,6 @@ Takeaways:
   real server a cancelled request may keep its GPU slot until the engine sees
   the disconnect, so budget conservatively (`--hedge-budget 0.05`).
 
-Usage: `softmax-gateway --upstream http://a:8000,http://b:8000
+Usage: `softmaxx-gateway --upstream http://a:8000,http://b:8000
 --hedge-quantile 0.95 --hedge-budget 0.05`. Only non-streamed calls are
-hedged. `/metrics` exports `softmax_hedges_total{outcome=won|lost|over_budget}`.
+hedged. `/metrics` exports `softmaxx_hedges_total{outcome=won|lost|over_budget}`.

@@ -7,15 +7,15 @@ import pytest
 from fastapi.testclient import TestClient
 from test_gateway_cascade_patience import SILENT, Server, ask, virtual, warm
 
-from softmax.gateway.__main__ import build_app, build_parser
-from softmax.gateway.backends import OpenAICompatibleBackend
-from softmax.gateway.cascade import (
+from softmaxx.gateway.__main__ import build_app, build_parser
+from softmaxx.gateway.backends import OpenAICompatibleBackend
+from softmaxx.gateway.cascade import (
     MAX_SAVED_CATEGORIES,
     PATIENCE_SAMPLES,
     CascadeBackend,
 )
-from softmax.gateway.response_cache import ResponseCache
-from softmax.gateway.snapshot import CacheSnapshotter
+from softmaxx.gateway.response_cache import ResponseCache
+from softmaxx.gateway.snapshot import CacheSnapshotter
 
 
 def cascade(small=None, **kwargs):
@@ -229,7 +229,7 @@ def fail_math(client, n=30):
     for i in range(n):
         body = {"model": "auto", "messages": [{"role": "user", "content": f"sum {i}"}]}
         r = client.post(
-            "/v1/chat/completions", json=body, headers={"X-Softmax-Category": "math"}
+            "/v1/chat/completions", json=body, headers={"X-Softmaxx-Category": "math"}
         )
         assert r.status_code == 200
 
@@ -246,7 +246,7 @@ def test_the_gateway_saves_and_restores_it_with_the_caches(tmp_path):
     assert stats["cascade"]["acceptance"] == learned
     assert stats["snapshot"]["cascade_restored"] == 1
     assert stats["snapshot"]["cascade_path"] == f"{path}.cascade"
-    assert "softmax_snapshot_restored_cascade 1" in metrics
+    assert "softmaxx_snapshot_restored_cascade 1" in metrics
 
     with gateway(path, "--cascade-restore-weight", "0") as client:
         assert client.get("/stats").json()["cascade"]["acceptance"] == {}

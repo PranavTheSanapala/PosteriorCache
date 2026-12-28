@@ -21,9 +21,9 @@ import asyncio
 import json
 import random
 
-from softmax.gateway.app import create_app
-from softmax.gateway.backends import MockBackend
-from softmax.gateway.response_cache import ResponseCache
+from softmaxx.gateway.app import create_app
+from softmaxx.gateway.backends import MockBackend
+from softmaxx.gateway.response_cache import ResponseCache
 
 
 def paced_backend(counter: dict) -> MockBackend:
@@ -41,7 +41,7 @@ def paced_backend(counter: dict) -> MockBackend:
 
 
 async def stream_once(app, request: dict, leave_early: bool, category: str | None = None) -> str:
-    """Drive the ASGI app; returns the X-Softmax outcome header."""
+    """Drive the ASGI app; returns the X-Softmaxx outcome header."""
     payload = json.dumps(request).encode()
     got_body = asyncio.Event()
     finished = asyncio.Event()
@@ -59,7 +59,7 @@ async def stream_once(app, request: dict, leave_early: bool, category: str | Non
     async def send(message):
         nonlocal outcome
         if message["type"] == "http.response.start":
-            outcome = dict(message["headers"]).get(b"x-softmax", b"").decode()
+            outcome = dict(message["headers"]).get(b"x-softmaxx", b"").decode()
         elif message["type"] == "http.response.body":
             if message.get("body"):
                 got_body.set()
@@ -71,7 +71,7 @@ async def stream_once(app, request: dict, leave_early: bool, category: str | Non
         "method": "POST", "scheme": "http", "path": "/v1/chat/completions",
         "raw_path": b"/v1/chat/completions", "query_string": b"", "root_path": "",
         "headers": [(b"content-type", b"application/json")]
-        + ([(b"x-softmax-category", category.encode())] if category else []),
+        + ([(b"x-softmaxx-category", category.encode())] if category else []),
         "server": ("gw", 80), "client": ("bench", 1),
     }
     await app(scope, receive, send)

@@ -2,12 +2,12 @@ from pathlib import Path
 
 import pytest
 
-from softmax.cache import BlockHashCache, RadixCache
-from softmax.costmodel import CostModel
-from softmax.metrics import summarize
-from softmax.schedulers import ContinuousBatcher
-from softmax.simulator import simulate
-from softmax.traces import BlockUnitCache, load_bailian_trace
+from softmaxx.cache import BlockHashCache, RadixCache
+from softmaxx.costmodel import CostModel
+from softmaxx.metrics import summarize
+from softmaxx.schedulers import ContinuousBatcher
+from softmaxx.simulator import simulate
+from softmaxx.traces import BlockUnitCache, load_bailian_trace
 
 FIXTURE = Path(__file__).parent / "data" / "bailian_traceA_head300.jsonl"
 

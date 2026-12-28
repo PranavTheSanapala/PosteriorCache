@@ -7,14 +7,14 @@ import time
 import pytest
 from fastapi.testclient import TestClient
 
-from softmax.gateway.app import create_app
-from softmax.gateway.audio import cache_lifetime, join_base64
-from softmax.gateway.cascade import default_accept
-from softmax.gateway.ledger import SpendLedger
-from softmax.gateway.response_cache import ResponseCache
-from softmax.gateway.semantic import SemanticCache
-from softmax.gateway.streaming import StreamAccumulator, response_to_chunks
-from softmax.gateway.verified import response_text
+from softmaxx.gateway.app import create_app
+from softmaxx.gateway.audio import cache_lifetime, join_base64
+from softmaxx.gateway.cascade import default_accept
+from softmaxx.gateway.ledger import SpendLedger
+from softmaxx.gateway.response_cache import ResponseCache
+from softmaxx.gateway.semantic import SemanticCache
+from softmaxx.gateway.streaming import StreamAccumulator, response_to_chunks
+from softmaxx.gateway.verified import response_text
 
 PCM = bytes(range(256)) * 250  # 64,000 bytes, 1.33 s
 ASK = {
@@ -64,10 +64,10 @@ def ask(client, stream, **extra):
     reply = client.post("/v1/chat/completions", json={**ASK, **extra, "stream": stream})
     assert reply.status_code == 200
     if not stream:
-        return reply.headers["X-Softmax"], reply.json()["choices"][0]["message"]
+        return reply.headers["X-Softmaxx"], reply.json()["choices"][0]["message"]
     lines = [line[6:] for line in reply.text.splitlines() if line.startswith("data: ")]
     chunks = [json.loads(line) for line in lines if line != "[DONE]"]
-    return reply.headers["X-Softmax"], folded(chunks).response()["choices"][0]["message"]
+    return reply.headers["X-Softmaxx"], folded(chunks).response()["choices"][0]["message"]
 
 
 def test_a_replayed_answer_folds_back_into_itself():

@@ -2,185 +2,130 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<title>Softmax explained</title>
-<meta name="claude:search" content="Interactive explainer for Softmax, an open-source gateway that makes AI chatbots cheaper by remembering answers worth reusing. Two memories race on the same live traffic, a reader can follow one question through the system, and measured results link to their sources. White page with black type and yellow tiles.">
-<meta name="description" content="Softmax sits between an app and its AI model and learns which answers are worth remembering. See it work, live, in one minute.">
-<meta property="og:title" content="Softmax: a memory for AI apps that learns what to keep">
-<meta property="og:description" content="Watch two caches race on the same traffic, then follow one question through the system.">
+<title>Softmaxx AI gateway</title>
+<meta name="claude:search" content="Product site for Softmaxx, an open-source AI gateway that answers repeat questions from memory. A window replays a recorded request log and compares two memories side by side; below are a code change, a layered drawing of the six checks, a learning chart, a results table and plain-language answers. Light plaster, black bars, one cobalt accent.">
+<meta name="description" content="Softmaxx is an open-source gateway that sits between your app and its AI model, answers repeat questions from memory and learns which answers are worth keeping.">
+<meta property="og:title" content="Softmaxx: stop paying twice for the same answer">
+<meta property="og:description" content="An open-source AI gateway that learns which answers are worth keeping.">
+<meta property="og:image" content="https://pranavthesanapala.github.io/softmaxx/social.png">
+<meta name="twitter:card" content="summary_large_image">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath fill='%23101418' d='M0 0h16v16H0z'/%3E%3Cpath fill='%23ffd84a' d='M3 3h4v4H3zM9 9h4v4H9z'/%3E%3C/svg%3E">
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;600;700&display=swap">
-<style>
-:root{color-scheme:light dark;--bg:light-dark(#fff,#101418);--ink:light-dark(#101418,#f3f5f6);--soft:light-dark(#4d5860,#aab4bb);--line:light-dark(#d5dadd,#38424a);--grey:light-dark(#dfe3e6,#38424a);--slab:light-dark(#101418,#1b2228);--hot:#ffd84a}
-:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
-*{box-sizing:border-box;min-width:0}
-html{scroll-padding-top:20px}
-body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Manrope,system-ui,sans-serif;overflow-x:clip}
-.band{padding:clamp(36px,5vw,72px) max(5vw,16px)}
-.in{max-width:1180px;margin:auto}
-h1,h2,h3,p,ol,ul,dl,dd,figure{margin:0;padding:0}
-h1{font-size:clamp(32px,4.6vw,52px);line-height:1.05;letter-spacing:-.025em;max-width:24ch;text-wrap:balance}
-h2{font-size:clamp(27px,3.4vw,38px);line-height:1.1;letter-spacing:-.02em;max-width:26ch;text-wrap:balance}
-h3{font-size:17px;line-height:1.3}
-p{max-width:68ch}
-.lead{font-size:17px;margin-top:16px}
-.soft{color:var(--soft)}
-.small{font-size:14px;line-height:1.5}
-a{color:inherit;text-underline-offset:3px}
-a:hover{text-decoration-thickness:2px}
-:focus-visible{outline:3px solid var(--hot);outline-offset:2px;box-shadow:0 0 0 6px #101418}
-button{font:600 16px/1.2 Manrope,system-ui,sans-serif;min-height:44px;padding:10px 16px;border:1.5px solid var(--ink);background:none;color:inherit;border-radius:6px;cursor:pointer}
-button[aria-pressed=true],button.main{background:var(--ink);color:var(--bg)}
-.top{padding-top:24px}
-.nav{display:flex;flex-wrap:wrap;gap:4px 24px;justify-content:space-between;align-items:baseline;margin-bottom:clamp(24px,4vw,48px)}
-.nav b{font-size:18px}
-.nav a{display:inline-block;padding:8px 0;margin-left:20px}
-.nav a:first-child{margin-left:0}
-.race{margin-top:32px}
-.now{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center;min-height:52px;font-size:15px}
-.tile{display:block;border-radius:6px;padding:10px 12px;font-weight:600;font-size:15px;line-height:1.25;background:var(--grey)}
-.tile.popular{background:var(--hot);color:#101418}
-.tile.empty{background:none;box-shadow:inset 0 0 0 1.5px var(--line)}
-.tile.hit{box-shadow:0 0 0 3px var(--ink)}
-.pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:clamp(16px,4vw,56px);margin-top:14px}
-.slots{display:grid;grid-template-columns:repeat(auto-fill,minmax(135px,1fr));gap:8px;margin:12px 0 16px}
-.count{font-size:clamp(34px,5vw,54px);font-weight:700;line-height:1;letter-spacing:-.03em;font-variant-numeric:tabular-nums}
-.ours .count span{background:var(--hot);color:#101418;padding:0 .12em;border-radius:4px}
-.count{margin-bottom:12px}
-.last{min-height:3em;margin-top:8px}
-.verdict{margin-top:20px;font-weight:600}
-.dials{display:flex;flex-wrap:wrap;gap:16px 28px;align-items:end;margin-top:20px;padding-top:20px;border-top:1.5px solid var(--line)}
-.dials label{flex:1 1 210px;font-size:15px;font-weight:600}
-input[type=range]{display:block;width:100%;height:44px;margin:0;accent-color:var(--ink)}
-.dark{background:var(--slab);color:#f3f5f6}
-.dark .soft{color:#b9c2c8}
-.idea{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:clamp(28px,5vw,72px);align-items:center}
-.idea p{margin-top:16px}
-.belief{margin-top:22px}
-.belief div{display:flex;justify-content:space-between;gap:12px;font-weight:600}
-.track{position:relative;display:block!important;height:34px;background:#38424a;border-radius:4px;margin-top:6px}
-.track i{display:block;height:100%;border-radius:4px;background:#8d9aa3;transition:width .4s}
-.track i.popular{background:var(--hot)}
-.track u{position:absolute;left:30%;top:-5px;bottom:-5px;border-left:2px dashed #fff}
-.picks{display:flex;flex-wrap:wrap;gap:8px;margin:24px 0}
-.walk{display:grid;grid-template-columns:minmax(0,3fr) minmax(0,2fr);gap:clamp(24px,4vw,56px)}
-.walk ol{list-style:none}
-.walk li{display:grid;grid-template-columns:190px 1fr;gap:4px 18px;padding:12px 14px;border-top:1.5px solid var(--line)}
-.walk li.off{opacity:.42}
-.walk li.end{background:var(--hot);color:#101418;border-radius:6px;border-color:transparent}
-.out b{display:block;font-size:clamp(24px,3vw,34px);line-height:1.12;letter-spacing:-.02em;margin-bottom:12px}
-.res{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:40px clamp(28px,5vw,72px);margin-top:32px}
-.bar{display:grid;grid-template-columns:minmax(0,1fr) 76px;gap:10px;align-items:center;margin-top:8px}
-.bar span{display:block;font-size:14px;grid-column:1/-1;margin-bottom:-6px}
-.bar i{display:block;height:26px;border-radius:3px;background:var(--grey)}
-.bar b{font-variant-numeric:tabular-nums;font-size:18px}
-.bar.new i{background:var(--hot)}
-.res p{margin-top:10px}
-.cols{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:36px clamp(28px,5vw,72px);margin-top:28px}
-.cols ul{list-style:none}
-.cols li{padding:12px 0;border-top:1.5px solid var(--line)}
-dl{columns:2;column-gap:clamp(28px,5vw,72px);margin-top:24px}
-dl div{break-inside:avoid;padding:12px 0;border-top:1.5px solid var(--line)}
-dt{font-weight:700}
-.yellow{background:var(--hot);color:#101418}
-pre{overflow-x:auto;background:#101418;color:#f3f5f6;padding:16px;border-radius:6px;font-size:14px;margin:18px 0}
-.go{display:flex;flex-wrap:wrap;gap:6px 24px;font-weight:600}
-.go a{padding:10px 0}
-@media(max-width:760px){.idea,.walk,.res,.cols{grid-template-columns:minmax(0,1fr)}.walk li{grid-template-columns:1fr}dl{columns:1}.out{order:-1}}
-@media(max-width:480px){.slots{grid-template-columns:1fr;gap:6px}.tile{padding:8px 10px;font-size:14px}.last{min-height:4.5em}}
-@media(prefers-reduced-motion:reduce){*{transition:none!important}}
-</style>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='-12 -12 72 72'%3E%3Cpath fill='%23151513' d='M-12-12h72v72h-72z'/%3E%3Cpath fill='%23f6f5f2' d='M0 45h8v3H0zM10 42h8v6h-8zM20 36h8v12h-8zM30 24h8v24h-8zM40 0h8v48h-8z'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="brand/brand.css">
+<link rel="stylesheet" href="site.css">
 </head>
 <body>
-<header class="band top"><div class="in">
-  <nav class="nav"><b>Softmax</b><span><a href="#results">Results</a><a href="#words">Glossary</a><a href="https://github.com/PranavTheSanapala/Softmax">Code on GitHub</a></span></nav>
-  <h1>A memory for AI apps that learns what is worth keeping</h1>
-  <p class="lead">Every question sent to an AI model costs money and takes time, even when someone asked the same thing a minute ago. Softmax sits between an app and its model. It reuses answers when it can, and it learns which answers deserve a place in limited memory.</p>
-
-  <section class="race" aria-label="Live comparison of two memories">
-    <div class="now"><span>Incoming question</span><span id="in" class="tile">&nbsp;</span><span id="kind" class="soft"></span></div>
-    <div class="pair">
-      <div><h2 style="font-size:19px">Ordinary memory</h2><p class="small soft">Keeps every new answer, drops the one used longest ago.</p>
-        <div class="slots" id="s0"></div><div class="count"><span id="c0">0</span></div><p class="small">paid model calls</p><p class="small soft last" id="l0"></p></div>
-      <div class="ours"><h2 style="font-size:19px">Softmax</h2><p class="small soft">Keeps an answer only if it is likely to be asked for again.</p>
-        <div class="slots" id="s1"></div><div class="count"><span id="c1">0</span></div><p class="small">paid model calls</p><p class="small soft last" id="l1"></p></div>
-    </div>
-    <p class="verdict" id="verdict"></p>
-    <div class="dials">
-      <button id="play" class="main">Pause</button><button id="step">Next question</button>
-      <label for="oneoff"><span id="oneoffv"></span><input type="range" id="oneoff" min="0" max="80" step="10" value="40"></label>
-      <label for="size"><span id="sizev"></span><input type="range" id="size" min="3" max="8" value="6"></label>
-    </div>
-    <p class="small soft" style="margin-top:14px">Yellow is a popular question. Grey is a one-off that nobody will ask again. This is a simulation in your browser with made-up questions, using the same keep-or-skip rule as the Python code. It has already run 300 questions so the learning has settled.</p>
-  </section>
+<header class="nav on-black"><div class="wrap">
+  <a class="logo" href="#top"><svg width="18" height="18" viewBox="0 0 48 48" aria-hidden="true"><path fill="currentColor" d="M0 45h8v3H0zM10 42h8v6h-8zM20 36h8v12h-8zM30 24h8v24h-8zM40 0h8v48h-8z"/></svg>Softmaxx</a>
+  <a class="hide" href="#how">How it works</a><a class="hide" href="#results">Results</a><a href="#plain">In plain words</a>
+  <a class="btn" style="background:none" href="https://github.com/PranavTheSanapala/softmaxx">GitHub</a>
 </div></header>
+<div class="on-black ticker-box" role="region" aria-label="Measured results" tabindex="0"><div class="ticker"><ul class="mono"><li>Prefix-cache hits, real Qwen chat log <b>20.3% to 25.0%</b></li><li>Model calls, FAQ traffic <b>2,456 to 1,713</b></li><li>Chat on time at 2x load <b>4% to 100%</b></li><li>Typical first-word wait, 4 servers <b>909 to 581 ms</b></li><li>Calls for 12 bursts of 16 <b>192 to 12</b></li><li>Requests dropped in a rolling restart <b>40 to 0</b></li></ul><ul class="mono" aria-hidden="true"><li>Prefix-cache hits, real Qwen chat log <b>20.3% to 25.0%</b></li><li>Model calls, FAQ traffic <b>2,456 to 1,713</b></li><li>Chat on time at 2x load <b>4% to 100%</b></li><li>Typical first-word wait, 4 servers <b>909 to 581 ms</b></li><li>Calls for 12 bursts of 16 <b>192 to 12</b></li><li>Requests dropped in a rolling restart <b>40 to 0</b></li></ul></div></div>
 
-<section class="band dark"><div class="in idea">
-  <div><h2>The idea: guess the odds of a repeat, then update the guess</h2>
-    <p>A normal cache treats every answer the same, so a flood of one-off questions pushes out the useful ones.</p>
-    <p>Softmax starts out unsure about each type of traffic. Each time a question comes back, its odds go up. Each time one never returns, its odds go down. Answers below the cutoff are still delivered to the user. They just do not take up memory.</p>
-    <p>In statistics the updated guess is called the <b>posterior</b>, a word you will see across the code and results.</p></div>
-  <div><h3>What the demo above has learned so far</h3>
-    <div class="belief"><div><span>Popular questions</span><span id="p0"></span></div><div class="track"><i class="popular" id="b0"></i><u></u></div></div>
-    <div class="belief"><div><span>One-off questions</span><span id="p1"></span></div><div class="track"><i id="b1"></i><u></u></div></div>
-    <p class="small soft">Chance that a question of this type comes back within 40 seconds. The dashed line is the 30% cutoff.</p></div>
+<main id="top">
+<section class="plaster hero"><canvas class="light" aria-hidden="true"></canvas><div class="wrap">
+  <h1>Stop paying twice for the same answer</h1>
+  <p class="lede">Softmaxx is an open-source gateway between your app and its AI model. It answers repeat questions from memory, and learns which answers are worth keeping.</p>
+  <div class="cta"><a class="btn btn-ink" href="https://github.com/PranavTheSanapala/softmaxx">View the code</a><a class="btn" href="#how">See how it works</a></div>
+
+  <div class="window settle">
+    <div class="bar-top">
+      <p class="mono soft" id="what"></p>
+      <div class="segment" role="radiogroup" aria-label="View"><label><input type="radio" name="view" value="log" id="v-log" checked>Request log</label><label><input type="radio" name="view" value="mem" id="v-mem">What it keeps</label></div>
+    </div>
+    <div id="log">
+      <div class="stats" id="stats"></div>
+      <div class="log">
+        <div><div class="cols mono"><span>#</span><span>Question</span><span>Answered by</span><span>Time</span><span class="r">Tokens</span></div>
+        <ol class="rows" id="rows"></ol></div>
+        <aside class="look" id="look" aria-label="Selected request"></aside>
+      </div>
+      <div class="strip"><p class="small soft">A recording of <span class="mono">softmaxx-demo</span>: 200 support questions through the real gateway. The model behind it is a stand-in with simulated speed.</p><button class="btn" id="play-log">Pause</button></div>
+    </div>
+    <div id="mem" hidden>
+      <div class="pair">
+        <div><h3>Ordinary memory</h3><p class="small soft">Keeps every new answer and drops the one used longest ago.</p><div class="slots" id="s0"></div><div class="score"><div><p class="num" id="c0" style="text-align:left;min-height:0"></p><p class="mono soft" style="text-align:left;min-height:0;margin-top:6px">model calls</p></div><p class="small soft" id="l0"></p></div></div>
+        <div><h3>Softmaxx</h3><p class="small soft">Keeps an answer only if it is likely to be needed again.</p><div class="slots" id="s1"></div><div class="score"><div><p class="num" id="c1" style="text-align:left;min-height:0"></p><p class="mono soft" style="text-align:left;min-height:0;margin-top:6px">model calls</p></div><p class="small soft" id="l1"></p></div></div>
+      </div>
+      <div class="dials"><p id="verdict"></p>
+        <label for="oneoff"><span id="oneoffv"></span><input type="range" id="oneoff" min="0" max="80" step="10" value="40"></label>
+        <label for="size"><span id="sizev"></span><input type="range" id="size" min="3" max="8" value="6"></label></div>
+      <div class="strip"><p class="small soft">Blue is a popular question. Grey is a one-off nobody will ask again. Taller means just reused. A simulation in your browser, running the same keep-or-skip rule as the Python code.</p><button class="btn" id="play-mem">Pause</button></div>
+    </div>
+  </div>
 </div></section>
 
-<section class="band"><div class="in">
-  <h2>Follow one question through the system</h2>
-  <p class="lead">Memory is the first of several ways the gateway avoids work or shortens the wait. Pick a situation to see where it gets handled. Every step after exact memory and shared answers is optional and switched on in settings.</p>
-  <div class="picks" id="picks" role="group" aria-label="Situation"></div>
-  <div class="walk"><ol id="walk"></ol><div class="out" id="out" aria-live="polite"></div></div>
+<section class="section"><div class="wrap split">
+  <div><h2 class="reveal">Change one line and keep your code</h2>
+    <p class="lede soft" style="margin-top:20px">Point your client at the gateway instead of the model. It speaks the OpenAI and Anthropic formats, and works in front of vLLM, SGLang or any OpenAI-style API.</p>
+    <ul class="facts"><li><b>Repeats need temperature 0.</b> <span class="soft">Above 0 a model varies its answers on purpose, so those go straight through.</span></li>
+    <li><b>Every reply says where it came from.</b> <span class="soft">Read the <span class="mono">X-Softmaxx</span> header: hit, semantic, coalesced or miss.</span></li></ul></div>
+  <div><div class="segment tabs" role="radiogroup" aria-label="Client"><label><input type="radio" name="code" value="0" id="k0" checked>OpenAI</label><label><input type="radio" name="code" value="1" id="k1">Anthropic</label><label><input type="radio" name="code" value="2" id="k2">Server</label></div>
+    <pre class="code on-black" tabindex="0"><code id="code"></code></pre></div>
 </div></section>
 
-<section class="band" id="results" style="padding-top:0"><div class="in">
-  <h2>What it changed, and how that was measured</h2>
-  <p class="lead">No result here comes from a live GPU. The simulator models a 7-billion-parameter AI model on one data-center GPU. The gateway tests run the real gateway code against a stand-in model. The numbers compare one strategy with another and do not promise production savings.</p>
-  <div class="res" id="res"></div>
+<section class="section stone" id="how"><div class="wrap">
+  <div class="head"><h2 class="reveal">Six chances to skip the expensive part</h2><p class="lede soft">Each question passes these checks in order, and the model is the last resort. The first and third are always on. You switch on the rest in settings.</p></div>
+  <div class="how"><div><ol class="steps"><li><button>Has this been asked before?</button><div><p>An exact repeat is answered from memory in about 2 ms. The model never sees it.</p></div></li><li><button>Has something close been asked?</button><div><p>“reset my password” and “reset my pasword” deserve one answer. “5 km to miles” and “15 km to miles” do not, though they look just as close. The gateway checks its matches against real answers and learns how strict to be for each kind of question.</p></div></li><li><button>Is someone else asking right now?</button><div><p>When a crowd sends the same question at once, one request goes to the model and everyone watches that answer arrive.</p></div></li><li><button>Who needs an answer first?</button><div><p>If the model is full, the tightest deadline goes next. A request that can no longer make its deadline is told to retry at once, so it wastes no model time.</p></div></li><li><button>Could a smaller model do it?</button><div><p>A cheap model tries first and keeps the job if it is confident. The gateway learns which topics are worth that try.</p></div></li><li><button>Which server is already warm?</button><div><p>The question goes to the GPU server that has already read the same instructions, which shortens the wait for the first word.</p></div></li></ol><button class="btn play" id="play-steps" style="background:none">Pause</button></div>
+  <svg class="stack" id="stack" viewBox="0 0 460 560" role="img" aria-label="Six stacked plates, one for each check. The current check is lit."></svg></div>
 </div></section>
 
-<section class="band" style="padding-top:0"><div class="in cols">
-  <div><h2>What was built</h2><ul style="margin-top:20px">
-    <li><b>A gateway.</b> A server that apps talk to in place of the AI provider. It accepts OpenAI and Anthropic request formats, so an app only changes its web address.</li>
-    <li><b>A simulator.</b> A model of how an AI server spends its time, memory and money, used to test an idea before building it. No GPU needed.</li>
-    <li><b>The evidence.</b> Repeatable benchmark scripts, written-up results and more than 500 automated tests that run on every change.</li></ul></div>
-  <div><h2>What did not work</h2><ul style="margin-top:20px">
-    <li><b>Keeping the most-used items lost on chats.</b> It trailed the simple approach by up to 23 points, because finished conversations still look popular. <a href="https://github.com/PranavTheSanapala/Softmax/blob/main/docs/results/session-policy-sweep.md">Details</a></li>
-    <li><b>Charging for slowing others down did not help.</b> Two routing rules built on that idea moved work to the expensive server, so they are off by default. <a href="https://github.com/PranavTheSanapala/Softmax/blob/main/docs/results/cost-routing.md">Details</a></li>
-    <li><b>Better memory barely cut GPU time on real traffic.</b> Writing long answers dominates the work there, so the gain is shorter waits. <a href="https://github.com/PranavTheSanapala/Softmax#replaying-a-real-production-trace">Details</a></li></ul></div>
+<section class="section"><div class="wrap split">
+  <div class="prose"><h2 class="reveal" style="margin-bottom:22px">It learns what comes back</h2>
+    <p>Memory is limited. A normal cache keeps everything, so a flood of one-off questions pushes out the useful answers.</p>
+    <p>Softmaxx starts each kind of traffic at even odds. When a question returns, the odds for its kind go up. When one never returns, they go down. Below the 30% cutoff, the user still gets the answer but it takes up no memory.</p>
+    <p class="soft">On the real Qwen chat log, this lifted reuse of already-read text from 20.3% to 25.0% with the same memory.</p>
+    <p><a class="link" href="https://github.com/PranavTheSanapala/softmaxx/blob/main/src/softmaxx/cache/posterior.py">Read the algorithm</a></p></div>
+  <div class="figure"><p style="font-weight:500">Learned chance that a question comes back within 40 seconds</p><svg class="chart" id="chart" role="img" aria-label="Line chart. Popular questions climb from 50% to nearly 90%. One-off questions fall from 50% to under 1%, crossing the 30% cutoff early."></svg><p class="small soft">Computed on this page from the first 300 questions of the memory demo above.</p></div>
 </div></section>
 
-<section class="band" id="words" style="padding-top:0"><div class="in">
-  <h2>The jargon, in plain words</h2>
-  <dl>
-    <div><dt>Inference</dt><dd>Running a trained AI model to get an answer. This project is about making inference cheaper and faster.</dd></div>
-    <div><dt>Token</dt><dd>A chunk of text, roughly three quarters of an English word. Models read, write and charge by the token.</dd></div>
-    <div><dt>Cache, hit and miss</dt><dd>A cache is a small, fast memory. A hit means the answer was there. A miss means doing the work.</dd></div>
-    <div><dt>Prefix (KV) cache</dt><dd>The model's notes on text it has already read. If two prompts start the same way, the second can skip rereading that part.</dd></div>
-    <div><dt>Throughput</dt><dd>How much work gets done per second across all users.</dd></div>
-    <div><dt>Latency and TTFT</dt><dd>Latency is how long one user waits. TTFT, time to first token, is the wait until the first word appears.</dd></div>
-    <div><dt>p50 and p99</dt><dd>p50 is the typical wait. p99 is the wait that only the slowest 1 in 100 requests exceed.</dd></div>
-    <div><dt>SLO</dt><dd>A promised speed, such as "chat replies within 4 seconds".</dd></div>
-    <div><dt>Beta posterior</dt><dd>A running estimate of a probability, built from counts of yes and no. It starts uncertain and sharpens with evidence.</dd></div>
-    <div><dt>Gateway</dt><dd>A server in the middle that every request passes through.</dd></div>
-  </dl>
+<section class="section mist" id="results"><div class="wrap">
+  <div class="head"><h2 class="reveal">Measured, with the setup next to every number</h2><p class="lede soft">None of this ran on a live GPU. Tests use the real gateway in front of a stand-in model, or a simulator of a 7-billion-parameter model. They compare strategies and don't promise production savings.</p></div>
+  <table class="table res"><thead><tr><th>What changed</th><th>Before and after</th><th>How it was tested</th><th>Source</th></tr></thead><tbody id="res"></tbody></table>
 </div></section>
 
-<footer class="band yellow"><div class="in">
-  <h2>Try the real thing without a GPU</h2>
-  <pre><code>git clone https://github.com/PranavTheSanapala/Softmax
-cd Softmax
+<section class="section"><div class="wrap split">
+  <div><h2 class="reveal">What didn't work is written up too</h2><p class="lede soft" style="margin-top:20px">Three ideas that sounded right and lost when tested.</p></div>
+  <ul class="lost"><li><p class="num">−23 points</p><div><h3>Keeping the most-used items</h3><p class="soft">Reuse fell on multi-turn chats, because finished conversations still look popular.</p><a class="link" href="https://github.com/PranavTheSanapala/softmaxx/blob/main/docs/results/session-policy-sweep.md" aria-label="Read the test: Keeping the most-used items">Read the test</a></div></li><li><p class="num">Off by default</p><div><h3>Charging for slowing others down</h3><p class="soft">Two routing rules built on this moved work to the expensive server and saved nothing.</p><a class="link" href="https://github.com/PranavTheSanapala/softmaxx/blob/main/docs/results/cost-routing.md" aria-label="Read the test: Charging for slowing others down">Read the test</a></div></li><li><p class="num">2,517 to 2,516 s</p><div><h3>Cutting GPU time on real chats</h3><p class="soft">Better memory shortened waits but barely moved GPU time. Writing long answers dominates the work.</p><a class="link" href="https://github.com/PranavTheSanapala/softmaxx#replaying-a-real-production-trace" aria-label="Read the test: Cutting GPU time on real chats">Read the test</a></div></li></ul>
+</div></section>
+
+<section class="section plaster" style="overflow:visible"><div class="wrap">
+  <div class="head"><h2 class="reveal">The rest of the gateway</h2><p class="lede soft">Everything a team would need to run it, each with its own write-up.</p></div>
+  <div class="grid"><a href="https://github.com/PranavTheSanapala/softmaxx/blob/main/docs/completions-api.md"><b>OpenAI chat</b><span class="soft small">Streaming, tools and JSON mode, unchanged.</span></a><a href="https://github.com/PranavTheSanapala/softmaxx/blob/main/docs/anthropic-api.md"><b>Anthropic messages</b><span class="soft small">Both kinds of client share one cache.</span></a><a href="https://github.com/PranavTheSanapala/softmaxx/blob/main/docs/responses-api.md"><b>Responses API</b><span class="soft small">Stored conversations on any chat model.</span></a><a href="https://github.com/PranavTheSanapala/softmaxx/blob/main/docs/results/embedding-cache.md"><b>Embeddings</b><span class="soft small">Re-index documents and pay only for edits.</span></a><a href="https://github.com/PranavTheSanapala/softmaxx/blob/main/docs/results/batch-restart.md"><b>Batch jobs</b><span class="soft small">Run in the gaps and survive a restart.</span></a><a href="https://github.com/PranavTheSanapala/softmaxx/blob/main/docs/usage-accounting.md"><b>Team budgets</b><span class="soft small">Daily dollar caps. Cached answers stay free.</span></a><a href="https://github.com/PranavTheSanapala/softmaxx/blob/main/docs/results/gateway-tenants.md"><b>Noisy neighbors</b><span class="soft small">One team's flood can't slow the others.</span></a><a href="https://github.com/PranavTheSanapala/softmaxx/blob/main/docs/results/gateway-failover.md"><b>Failover</b><span class="soft small">A dead server is dropped and calls retried.</span></a><a href="https://github.com/PranavTheSanapala/softmaxx/blob/main/docs/results/gateway-hedging.md"><b>Hedged calls</b><span class="soft small">A slow request gets a second runner.</span></a><a href="https://github.com/PranavTheSanapala/softmaxx/blob/main/docs/results/cache-freshness.md"><b>Fresh answers</b><span class="soft small">Each request can set a maximum age.</span></a><a href="https://github.com/PranavTheSanapala/softmaxx/blob/main/docs/results/gateway-restart.md"><b>Warm restarts</b><span class="soft small">The memory is saved and restored.</span></a><a href="https://github.com/PranavTheSanapala/softmaxx/blob/main/docs/results/rolling-restart.md"><b>Clean deploys</b><span class="soft small">Rolling restarts without dropped requests.</span></a></div>
+</div></section>
+
+<section class="section" id="plain"><div class="wrap split">
+  <div><h2 class="reveal">In plain words</h2><p class="lede soft" style="margin-top:20px">New to this? Imagine a help desk where one expert charges for every question. Softmaxx is the person at the front who remembers what the expert said, and only knocks on the door for something new.</p></div>
+  <div><details class="faq" open><summary>Why is it called Softmaxx?</summary>
+    <p style="padding-bottom:6px">Softmax is the formula a model uses to pick each next word. It turns scores into chances. Temperature sets how strictly the top word wins.</p>
+    <div class="temp" id="temp" aria-hidden="true"></div>
+    <label for="heat" style="display:block;max-width:520px"><span class="mono" id="heatv"></span><input type="range" id="heat" min="0" max="2" step="0.1" value="0.7"></label>
+    <p id="heatsay" style="min-height:4.6em"></p></details>
+  <details class="faq"><summary>What is inference?</summary><p>Running a trained AI model to get an answer. Every chat reply is one inference, and each one uses time on an expensive chip. Softmaxx is about doing less of that work for the same answers.</p></details><details class="faq"><summary>What are a cache, a hit and a miss?</summary><p>A cache is a small, fast memory. A hit means the answer was already there. A miss means doing the work.</p></details><details class="faq"><summary>What is a token?</summary><p>A chunk of text, roughly three quarters of an English word. Models read, write and charge by the token.</p></details><details class="faq"><summary>What is a prefix cache?</summary><p>The model's notes on text it has already read. If two prompts start the same way, the second can skip rereading that part. It is separate from saved answers, and Softmaxx helps with both.</p></details><details class="faq"><summary>What do p50 and p99 mean?</summary><p>p50 is the typical wait. p99 is the wait that only the slowest 1 in 100 requests exceed.</p></details><details class="faq"><summary>What is the learning method called?</summary><p>A Beta posterior: a running estimate of a probability, built from counts of yes and no. It starts uncertain and sharpens with evidence. Here the question is “will this come back?”</p></details></div>
+</div></section>
+</main>
+
+<div class="foot"></div>
+<footer class="on-black"><div class="wrap" style="padding-block:clamp(56px,7vw,104px) 0">
+  <div class="links">
+    <div><h3 style="margin-bottom:16px">Try it without a GPU</h3><pre class="code" style="background:#201f1c;min-height:0"><code>git clone https://github.com/PranavTheSanapala/softmaxx
+cd softmaxx
 pip install -e ".[gateway]"
-softmax-demo</code></pre>
-  <p>It sends 200 support questions through the gateway and prints how many never reached the model.</p>
-  <div class="go" style="margin-top:12px"><a href="https://github.com/PranavTheSanapala/Softmax">Source code</a><a href="https://github.com/PranavTheSanapala/Softmax/blob/main/docs/report.md">Full results report</a><a href="https://github.com/PranavTheSanapala/Softmax/blob/main/docs/research-notes.md">Research notes</a><a href="https://github.com/PranavTheSanapala/Softmax/blob/main/src/softmax/cache/posterior.py">The core algorithm</a></div>
+softmaxx-demo</code></pre></div>
+    <div><p class="mono">Project</p><ul><li><a href="https://github.com/PranavTheSanapala/softmaxx">Source code</a></li><li><a href="https://github.com/PranavTheSanapala/softmaxx/blob/main/docs/quickstart.md">Quickstart</a></li><li><a href="https://github.com/PranavTheSanapala/softmaxx/blob/main/ROADMAP.md">Roadmap</a></li></ul></div>
+    <div><p class="mono">Research</p><ul><li><a href="https://github.com/PranavTheSanapala/softmaxx/blob/main/docs/report.md">Results report</a></li><li><a href="https://github.com/PranavTheSanapala/softmaxx/blob/main/docs/research-notes.md">Research notes</a></li><li><a href="https://github.com/PranavTheSanapala/softmaxx/blob/main/docs/gpu-benchmark.md">GPU benchmark kit</a></li></ul></div>
+    <div><p class="mono">Sister project</p><ul><li><a href="https://github.com/PranavTheSanapala/waitstate">Waitstate</a></li></ul></div>
+  </div>
+  <p class="small soft honest">Softmaxx is an independent open-source project under the MIT license. Its results come from simulations and stand-in models, not customers.</p>
+  <div class="word" aria-hidden="true"><svg viewBox="0 0 1200 236"><defs><pattern id="sl" width="7" height="10" patternUnits="userSpaceOnUse"><path fill="#fff" d="M0 0h4v10H0z"/></pattern><mask id="wm"><rect width="1200" height="260" fill="url(#sl)"/></mask><linearGradient id="gl"><stop offset="0" stop-color="#fff" stop-opacity="0"/><stop offset=".5" stop-color="#fff"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></linearGradient><clipPath id="wc"><text x="600" y="222" text-anchor="middle" textLength="1200" lengthAdjust="spacingAndGlyphs" style="font:560 296px var(--font-sans)">Softmaxx</text></clipPath></defs>
+  <g mask="url(#wm)"><g clip-path="url(#wc)"><rect width="1200" height="260" fill="#6a665d"/><rect class="footer-light" width="160" height="260" fill="url(#gl)"/></g></g></svg></div>
 </div></footer>
 
 <!-- Every figure below is checked against the file it cites by tests/test_explainer.py. -->
 <script type="application/json" id="data">
 [
- {"title":"More reuse on real chat traffic","how":"Replay of 3,000 requests from Alibaba's public Qwen chat log, on a simulated GPU","unit":"%","max":100,"rows":[["Ordinary memory",20.3],["Softmax",25.0]],"note":"Share of prompt text that did not need rereading, with the same amount of memory.","src":"README.md","anchor":"#replaying-a-real-production-trace","proof":["| continuous + radix | 20.3 |","| radix + posterior admission | 25.0 |"]},
- {"title":"Fewer paid model calls","how":"Real gateway, stand-in model, 3,000 requests with 40% one-offs","unit":"","max":2456,"rows":[["No memory",2456],["Ordinary memory",1937],["Softmax",1713]],"note":"Both memories hold only 20 answers.","src":"README.md","anchor":"#gateway-load-test","proof":["| no cache | 2,456 |","| LRU (20 entries) | 1,937 |","| LRU + posterior (20 entries) | 1,713 |"]},
+ {"title":"More reuse on real chat traffic","how":"Replay of 3,000 requests from Alibaba's public Qwen chat log, on a simulated GPU","unit":"%","max":100,"rows":[["Ordinary memory",20.3],["Softmaxx",25.0]],"note":"Share of prompt text that did not need rereading, with the same amount of memory.","src":"README.md","anchor":"#replaying-a-real-production-trace","proof":["| continuous + radix | 20.3 |","| radix + posterior admission | 25.0 |"]},
+ {"title":"Fewer paid model calls","how":"Real gateway, stand-in model, 3,000 requests with 40% one-offs","unit":"","max":2456,"rows":[["No memory",2456],["Ordinary memory",1937],["Softmaxx",1713]],"note":"Both memories hold only 20 answers.","src":"README.md","anchor":"#gateway-load-test","proof":["| no cache | 2,456 |","| LRU (20 entries) | 1,937 |","| LRU + posterior (20 entries) | 1,713 |"]},
  {"title":"Chat stays fast when demand is double capacity","how":"Real gateway, stand-in model","unit":"%","max":100,"rows":[["First come, first served",4],["Most urgent first",100]],"note":"Share of chat replies inside their 4-second promise. The cost: 9% of background jobs were turned away to retry later.","src":"docs/results/gateway-scheduling.md","proof":["| 2.0x | fifo | 4% |","| 2.0x | edf+shed | 100% | 0% | 72% | 9% |"]},
  {"title":"A shorter wait for the first word","how":"Real gateway, four stand-in servers","unit":" ms","max":909,"rows":[["Take turns",909],["Send to the server that knows the prompt",581]],"note":"Typical wait, in simulated milliseconds, when many requests share 16 long instructions.","src":"docs/results/gateway-routing.md","proof":["| round_robin | 1,358,979 | 23% | 80/80/80/80 | 909 |","| cache_aware | 640,515 | 64% | 77/82/78/83 | 581 |"]},
  {"title":"Cheaper answers from a small model first","how":"Simulated models where the small one costs a tenth as much","unit":"%","max":100,"rows":[["Always the large model",100],["Small first, large if unsure",41.9]],"note":"Relative cost. Quality stayed at 100% here because the test assumes a perfect check on the small model's answers.","src":"docs/results/model-cascade.md","proof":["| large | 100.0% | 100.0% | 1.210 |","| posterior | 41.9% | 100.0% |"]},
@@ -188,116 +133,6 @@ softmax-demo</code></pre>
 ]
 </script>
 <script src="explainer-sim.js"></script>
-<script>
-{
-const $ = id => document.getElementById(id);
-const REPO = "https://github.com/PranavTheSanapala/Softmax";
-let caches, slots, next, seen, timer;
-
-const chance = p => (p < 0.01 ? "under 1" : Math.round(p * 100)) + "%";
-const said = {
-  hit: () => "Already in memory. Answered at once, no model call.",
-  stored: () => "Not in memory. Called the model and kept the answer.",
-  skipped: p => `Called the model but did not keep the answer: ${chance(p)} chance of a repeat.`,
-};
-
-function advance() {
-  const q = next();
-  seen += 1;
-  return caches.map((cache, i) => {
-    const p = () => cache.model.probability(q.key, q.category);
-    const what = cache.request(q);
-    // Keep each answer in a fixed place on screen for as long as it is stored.
-    slots[i] = slots[i].map(k => (cache.entries.has(k) ? k : null));
-    if (what === "stored") slots[i][slots[i].indexOf(null)] = q.key;
-    return { q, what, text: said[what](p()) };
-  });
-}
-
-function draw(last) {
-  const { q } = last[0];
-  $("in").textContent = q.key;
-  $("in").className = "tile " + q.category;
-  $("kind").textContent = q.category === "popular" ? "popular question" : "one-off question";
-  caches.forEach((cache, i) => {
-    $("s" + i).innerHTML = slots[i].map(k => k
-      ? `<span class="tile ${cache.entries.get(k)} ${k === q.key && last[i].what === "hit" ? "hit" : ""}">${k}</span>`
-      : `<span class="tile empty">Empty</span>`).join("");
-    $("c" + i).textContent = cache.calls;
-    $("l" + i).textContent = last[i].text;
-  });
-  const [a, b] = caches.map(c => c.calls);
-  const cut = Math.round((1 - b / a) * 100);
-  $("verdict").textContent = `After ${seen} questions: ` + (cut > 0
-    ? `Softmax made ${cut}% fewer model calls with the same memory.`
-    : "it is a tie. With so few one-offs there is nothing to filter out.");
-  ["popular", "oneoff"].forEach((c, i) => {
-    const known = caches[1].model.categories.has(c), p = caches[1].model.categoryMean(c);
-    $("p" + i).textContent = known ? chance(p) : "none seen yet";
-    $("b" + i).style.width = known ? p * 100 + "%" : "0";
-  });
-}
-
-function reset() {
-  const size = +$("size").value, oneOff = +$("oneoff").value;
-  $("sizev").textContent = `Memory holds ${size} answers`;
-  $("oneoffv").textContent = `${oneOff}% of traffic is one-off`;
-  caches = [new Cache(size, false), new Cache(size, true)];
-  slots = caches.map(() => Array(size).fill(null));
-  next = traffic(oneOff / 100, 3);
-  seen = 0;
-  let last;
-  for (let i = 0; i < 300; i++) last = advance();
-  draw(last);
-}
-
-function play(on) {
-  clearInterval(timer);
-  timer = on ? setInterval(() => document.hidden || draw(advance()), 1300) : 0;
-  $("play").textContent = on ? "Pause" : "Play";
-}
-$("play").onclick = () => play(!timer);
-$("step").onclick = () => { play(false); draw(advance()); };
-$("size").oninput = $("oneoff").oninput = reset;
-reset();
-play(!matchMedia("(prefers-reduced-motion:reduce)").matches);
-
-const steps = [
-  ["Exact memory", "Has this same question been answered already?"],
-  ["Similar question", "Is it a rewording of one already answered, and has that proved safe?"],
-  ["Shared answer", "Is the same question being answered right now?"],
-  ["Urgency line", "If the model is busy, who has the tightest deadline?"],
-  ["Small model first", "Can a cheaper model answer this confidently?"],
-  ["Pick a server", "Which GPU server has already read this prompt's opening?"],
-  ["Large model", "Do the full work, then decide whether to remember the answer."],
-];
-// [button, where it ends, steps that matter, headline, explanation]
-const cases = [
-  ["Asked before", 0, "Answered from memory", "No model call at all. The saved answer goes straight back, and the user is not billed for new model work."],
-  ["Asked in other words", 1, "Matched to a similar question", "\u201cHow do I reset my password\u201d and \u201creset my pasword\u201d deserve the same answer. \u201c5 km to miles\u201d and \u201c15 km to miles\u201d look just as close and do not. The gateway checks its matches against real answers and learns how strict to be for each type of question."],
-  ["Many people at once", 2, "One model call, many readers", "The first request goes to the model. Everyone else asking the same thing watches that same answer arrive."],
-  ["New and easy", 4, "Handled by the small model", "The small model's own confidence decides whether its answer is good enough. The gateway learns which topics it handles well and stops wasting tries on the others."],
-  ["New and hard", 6, "Sent to the large model", "Every shortcut was checked first. The request goes to the server that has already read the same instructions, which shortens the wait."],
-  ["Model is overloaded", 3, "Turned away quickly, with a time to retry", "Urgent chats go ahead of background jobs. A request that can no longer meet its deadline gets a fast \u201ctry again shortly\u201d so it does not waste model time."],
-];
-function show(n) {
-  $("picks").innerHTML = cases.map((c, i) => `<button data-n="${i}" aria-pressed="${i === n}">${c[0]}</button>`).join("");
-  const [, end, head, text] = cases[n];
-  $("walk").innerHTML = steps.map(([name, ask], i) =>
-    `<li class="${i === end ? "end" : i > end ? "off" : ""}"><b>${name}</b><span>${ask}</span></li>`).join("");
-  $("out").innerHTML = `<b>${head}</b><p>${text}</p>`;
-}
-$("picks").onclick = e => {
-  const n = e.target.dataset.n;
-  if (n !== undefined) { show(+n); $("picks").children[n].focus(); }
-};
-show(1);
-
-$("res").innerHTML = JSON.parse($("data").textContent).map(r => `<article><h3>${r.title}</h3>
-  <p class="small soft" style="margin-top:2px">${r.how}</p>
-  ${r.rows.map(([name, v], i) => `<div class="bar ${i === r.rows.length - 1 ? "new" : ""}"><span>${name}</span><i style="width:${v / r.max * 100}%"></i><b>${v.toLocaleString("en-US")}${r.unit}</b></div>`).join("")}
-  <p class="small">${r.note} <a href="${r.anchor ? REPO + r.anchor : REPO + "/blob/main/" + r.src}">Source</a></p></article>`).join("");
-}
-</script>
+<script type="module" src="site.js"></script>
 </body>
 </html>

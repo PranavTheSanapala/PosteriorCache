@@ -27,7 +27,7 @@ summarisation) keeps 32 requests of 256 tokens outstanding for the whole
   (a bare vLLM endpoint) fills the GPU but wrecks chat: every turn waits
   behind ~32 long summaries, p50 latency goes from 0.7 s to 10 s and no
   turn meets its SLO.
-- `X-Softmax-Priority: batch` puts batch work in its own queue that
+- `X-Softmaxx-Priority: batch` puts batch work in its own queue that
   only drains when no chat request waits. With no reserved slots (r=0) a chat
   turn still has to wait for a 256-token batch call to finish, so 8-12% miss.
 - Reserving slots that batch work may never take (`--batch-reserve 4`)
@@ -40,12 +40,12 @@ summarisation) keeps 32 requests of 256 tokens outstanding for the whole
 Use it from any OpenAI client by adding the header to offline requests:
 
 ```bash
-softmax-gateway --max-concurrency 32 --batch-reserve 8 --upstream http://vllm:8000
-curl localhost:8080/v1/chat/completions -H 'X-Softmax-Priority: batch' -d @job.json
+softmaxx-gateway --max-concurrency 32 --batch-reserve 8 --upstream http://vllm:8000
+curl localhost:8080/v1/chat/completions -H 'X-Softmaxx-Priority: batch' -d @job.json
 ```
 
 Batch requests get no default deadline (`--slo-ms` applies to interactive
 traffic only), are not shed unless `--max-batch-queue` is set, and with
 `--route cost_slo` go to the cheapest replica since they carry no deadline.
-`/metrics` exports `softmax_priority_requests_total`,
-`softmax_batch_active` and `softmax_batch_queue_depth`.
+`/metrics` exports `softmaxx_priority_requests_total`,
+`softmaxx_batch_active` and `softmaxx_batch_queue_depth`.

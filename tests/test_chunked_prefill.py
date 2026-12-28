@@ -1,10 +1,10 @@
 import pytest
 
-from softmax.costmodel import CostModel
-from softmax.metrics import summarize
-from softmax.schedulers import ChunkedPrefillBatcher, ContinuousBatcher
-from softmax.simulator import simulate
-from softmax.workload import Request, poisson_workload
+from softmaxx.costmodel import CostModel
+from softmaxx.metrics import summarize
+from softmaxx.schedulers import ChunkedPrefillBatcher, ContinuousBatcher
+from softmaxx.simulator import simulate
+from softmaxx.workload import Request, poisson_workload
 
 
 def mixed_workload():

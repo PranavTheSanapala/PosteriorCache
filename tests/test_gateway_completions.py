@@ -6,13 +6,13 @@ import json
 import httpx
 import pytest
 
-from softmax.gateway.backends import (
+from softmaxx.gateway.backends import (
     MockBackend,
     OpenAICompatibleBackend,
     prompt_text,
     prompt_tokens,
 )
-from softmax.gateway.completions import (
+from softmaxx.gateway.completions import (
     CompletionStream,
     join_replies,
     reply_from_chat,
@@ -21,9 +21,9 @@ from softmax.gateway.completions import (
     to_chat,
     upstream_body,
 )
-from softmax.gateway.errors import BadRequest
-from softmax.gateway.response_cache import request_key
-from softmax.gateway.streaming import StreamAccumulator, response_to_chunks
+from softmaxx.gateway.errors import BadRequest
+from softmaxx.gateway.response_cache import request_key
+from softmaxx.gateway.streaming import StreamAccumulator, response_to_chunks
 
 ASK = {"model": "m", "prompt": "def add(a, b):", "max_tokens": 8, "temperature": 0}
 LOGPROBS = {
@@ -115,12 +115,12 @@ def test_missing_offsets_are_counted_across_chunks():
 
 def test_join_replies_numbers_answers_and_sums_usage():
     def reply(source, n):
-        usage = {"total_tokens": n, "softmax": {"source": source, "saved_tokens": n}}
+        usage = {"total_tokens": n, "softmaxx": {"source": source, "saved_tokens": n}}
         return {"id": source, "choices": [{"index": 0, "text": "a"}, {"index": 1, "text": "b"}], "usage": usage}
 
     out = join_replies([reply("hit", 3), reply("miss", 4)], 2)
     assert [c["index"] for c in out["choices"]] == [0, 1, 2, 3]
-    assert out["usage"] == {"total_tokens": 7, "softmax": {"source": "partial", "saved_tokens": 7}}
+    assert out["usage"] == {"total_tokens": 7, "softmaxx": {"source": "partial", "saved_tokens": 7}}
 
 
 class Upstream:

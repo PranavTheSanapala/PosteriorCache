@@ -1,7 +1,7 @@
 """Install the built wheel the way a user would and check that it works.
 
     python -m build
-    python scripts/smoke_install.py dist/softmax-*.whl
+    python scripts/smoke_install.py dist/softmaxx-*.whl
 
 The test suite runs from the source tree with every dev dependency present, so
 it cannot see a file missing from the wheel or a dependency missing from an
@@ -41,12 +41,12 @@ def make_env(root: Path, name: str, requirement: str) -> Path:
 def run(bin_dir: Path, command: str, *args: str, ok: bool = True) -> str:
     # Run outside the checkout, so the source tree cannot stand in for the wheel.
     done = subprocess.run(
-        [bin_dir / f"softmax-{command}", *args],
+        [bin_dir / f"softmaxx-{command}", *args],
         cwd=bin_dir, capture_output=True, text=True, timeout=120,
     )
     output = done.stdout + done.stderr
     if (done.returncode == 0) != ok or "Traceback" in output:
-        sys.exit(f"softmax-{command} {' '.join(args)}: exit {done.returncode}\n{output}")
+        sys.exit(f"softmaxx-{command} {' '.join(args)}: exit {done.returncode}\n{output}")
     return output
 
 
@@ -60,7 +60,7 @@ def check_bare(bin_dir: Path, version: str) -> None:
     expect(version, run(bin_dir, "calibrate", "--version"))
     run(bin_dir, "bench", "--requests", "50")
     for command in ("gateway", "demo"):
-        expect("softmax[gateway]", run(bin_dir, command, ok=False))
+        expect("softmaxx[gateway]", run(bin_dir, command, ok=False))
     print("bare install: simulator runs, gateway commands explain the missing extra")
 
 
@@ -72,7 +72,7 @@ def check_gateway(bin_dir: Path, version: str) -> None:
         port = s.getsockname()[1]
     url = f"http://127.0.0.1:{port}"
     server = subprocess.Popen(
-        [bin_dir / "softmax-gateway", "--upstream", "mock", "--read-pdfs", "--port", str(port)],
+        [bin_dir / "softmaxx-gateway", "--upstream", "mock", "--read-pdfs", "--port", str(port)],
         cwd=bin_dir, stdout=subprocess.DEVNULL,  # the access log; errors go to stderr
     )
     try:

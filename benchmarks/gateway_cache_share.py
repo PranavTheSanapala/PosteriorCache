@@ -19,10 +19,10 @@ import random
 
 from fastapi.testclient import TestClient
 
-from softmax.gateway.app import create_app
-from softmax.gateway.backends import MockBackend
-from softmax.gateway.response_cache import ResponseCache
-from softmax.gateway.tenants import TenantLimiter
+from softmaxx.gateway.app import create_app
+from softmaxx.gateway.backends import MockBackend
+from softmaxx.gateway.response_cache import ResponseCache
+from softmaxx.gateway.tenants import TenantLimiter
 
 QUIET = ("alpha", "beta", "gamma")
 PER_QUIET = 500
@@ -60,10 +60,10 @@ def run(scope: str, fair: bool, reqs: list[tuple[str, str]]) -> dict:
             "/v1/chat/completions",
             json={"model": "m", "temperature": 0, "max_tokens": 16,
                   "messages": [{"role": "user", "content": prompt}]},
-            headers={"X-Softmax-Tenant": tenant},
+            headers={"X-Softmaxx-Tenant": tenant},
         )
         group = hits["noisy" if tenant == "noisy" else "quiet"]
-        group[0] += r.headers["x-softmax"] == "hit"
+        group[0] += r.headers["x-softmaxx"] == "hit"
         group[1] += 1
     stats = client.get("/stats").json()
     return {

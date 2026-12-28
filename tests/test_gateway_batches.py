@@ -5,11 +5,11 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from softmax.gateway.app import create_app
-from softmax.gateway.backends import MockBackend
-from softmax.gateway.batches import BatchStore, parse_batch_file
-from softmax.gateway.scheduler import DeadlineScheduler
-from softmax.gateway.tenants import TenantLimiter
+from softmaxx.gateway.app import create_app
+from softmaxx.gateway.backends import MockBackend
+from softmaxx.gateway.batches import BatchStore, parse_batch_file
+from softmaxx.gateway.scheduler import DeadlineScheduler
+from softmaxx.gateway.tenants import TenantLimiter
 
 URL = "/v1/chat/completions"
 
@@ -170,7 +170,7 @@ def test_store_rejects_bad_concurrency(concurrency):
 
 
 def test_cli_batch_concurrency_flag():
-    from softmax.gateway.__main__ import build_app, parse_args
+    from softmaxx.gateway.__main__ import build_app, parse_args
 
     assert build_app(parse_args(["--batch-concurrency", "4"])).state.batches.concurrency == 4
     assert build_app(parse_args(["--batch-concurrency", "0"])).state.batches is None
@@ -227,7 +227,7 @@ def test_unescaped_line_separators_do_not_split_a_line(newline):
 def test_lines_are_billed_to_the_tenant_named_in_the_header():
     tenants = TenantLimiter()
     app = create_app(MockBackend(time_scale=0), tenants=tenants)
-    asyncio.run(run_batch(app, jsonl(line("a", "hi")), headers={"X-Softmax-Tenant": "alice"}))
+    asyncio.run(run_batch(app, jsonl(line("a", "hi")), headers={"X-Softmaxx-Tenant": "alice"}))
     assert set(tenants.usage) == {"alice"}
 
 

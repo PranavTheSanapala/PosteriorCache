@@ -40,7 +40,7 @@ import random
 import httpx
 from cost_routing import VirtualTimeLoop
 
-from softmax.gateway.cascade import CascadeBackend
+from softmaxx.gateway.cascade import CascadeBackend
 
 RATE = 5.0  # requests per second
 DURATION_S = 300.0

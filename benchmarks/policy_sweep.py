@@ -7,12 +7,12 @@ from __future__ import annotations
 
 import itertools
 
-from softmax.cache import LFUPrefixCache, LRUPrefixCache, PosteriorAdmissionCache
-from softmax.costmodel import CostModel
-from softmax.metrics import summarize
-from softmax.schedulers import ContinuousBatcher
-from softmax.simulator import simulate
-from softmax.workload import poisson_workload
+from softmaxx.cache import LFUPrefixCache, LRUPrefixCache, PosteriorAdmissionCache
+from softmaxx.costmodel import CostModel
+from softmaxx.metrics import summarize
+from softmaxx.schedulers import ContinuousBatcher
+from softmaxx.simulator import simulate
+from softmaxx.workload import poisson_workload
 
 CAPACITY = 4096  # 4 of the 32 prefixes fit
 POLICIES = {
