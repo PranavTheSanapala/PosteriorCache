@@ -24,7 +24,6 @@ from .scheduler import DeadlineScheduler
 from .semantic import SemanticCache
 from .snapshot import CacheSnapshotter
 from .tenants import TenantLimiter
-from .verified import JUDGES, VerifiedThreshold, make_judge
 
 
 def positive_seconds(raw: str) -> float:
@@ -390,52 +389,6 @@ def build_parser() -> argparse.ArgumentParser:
         help="the embedding model's name on that server",
     )
     p.add_argument(
-        "--semantic-max-error",
-        type=float,
-        default=None,
-        metavar="RATE",
-        help="enable the verified semantic cache: learn per-category thresholds that keep "
-        "wrong near-duplicate answers under RATE (e.g. 0.02); replaces --semantic-threshold",
-    )
-    p.add_argument(
-        "--semantic-min-sim",
-        type=float,
-        default=0.7,
-        help="verified semantic cache: lowest similarity ever considered (default 0.7)",
-    )
-    p.add_argument(
-        "--semantic-audit",
-        type=float,
-        default=0.02,
-        metavar="RATE",
-        help="verified semantic cache: share of confident hits spot-checked upstream",
-    )
-    p.add_argument(
-        "--semantic-judge",
-        choices=JUDGES,
-        default="anchored",
-        help="verified semantic cache: how a cached answer is compared with the backend's "
-        "fresh one. anchored (default) checks the words that tell the two prompts apart and "
-        "the numbers, so sampled rewordings still count as agreeing; jaccard compares word "
-        "sets (fine for temperature 0); embedding/idf compare n-gram / TF-IDF vectors",
-    )
-    p.add_argument(
-        "--semantic-judge-min-sim",
-        type=float,
-        default=None,
-        metavar="S",
-        help="verified semantic cache: the judge's agreement cut-off (jaccard 0.8, embedding "
-        "0.8, idf 0.6; for anchored, its jaccard fallback when no prompts are known)",
-    )
-    p.add_argument(
-        "--semantic-restore-weight",
-        type=float,
-        default=1.0,
-        metavar="W",
-        help="with --cache-snapshot: weight of verifier labels restored at startup "
-        "(1 keeps them all, <1 discounts them, e.g. after a model upgrade; 0 relearns)",
-    )
-    p.add_argument(
         "--price-per-mtok",
         type=float,
         default=0.0,
@@ -722,17 +675,7 @@ def build_app(args: argparse.Namespace):
         fair_share=args.cache_fair_share,
     )
     meaning = _meaning(args) if args.semantic_embeddings else None
-    if args.semantic_max_error is not None:
-        semantic = SemanticCache(
-            meaning=meaning,
-            verifier=VerifiedThreshold(
-                max_error=args.semantic_max_error,
-                min_sim=args.semantic_min_sim,
-                audit_rate=args.semantic_audit,
-                judge=make_judge(args.semantic_judge, args.semantic_judge_min_sim),
-            )
-        )
-    elif args.semantic_threshold is not None or meaning is not None:
+    if args.semantic_threshold is not None or meaning is not None:
         threshold = 0.95 if args.semantic_threshold is None else args.semantic_threshold
         semantic = SemanticCache(threshold=threshold, meaning=meaning)
     else:
@@ -765,7 +708,7 @@ def build_app(args: argparse.Namespace):
         else None
     )
     if snapshot is not None and semantic is not None:
-        snapshot.attach_semantic(semantic, verifier_weight=args.semantic_restore_weight)
+        snapshot.attach_semantic(semantic)
     if snapshot is not None and isinstance(backend, CascadeBackend):
         snapshot.attach_cascade(backend, weight=args.cascade_restore_weight)
     ledger_flags = (args.usage_ledger, args.model_prices, args.tenant_daily_dollars, args.tenant_caps)

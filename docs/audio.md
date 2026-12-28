@@ -41,7 +41,7 @@ With `modalities: ["text", "audio"]` the answer comes with an `audio` object: an
 - **Billing.** When the server reports no usage, or the client leaves early, the
   sound counts as 20 tokens a second (OpenAI's rate), plus its transcript.
   This assumes `pcm16`, the only format OpenAI streams, or a WAV header.
-- **Model cascade and semantic judge.** Both read the transcript.
+- **Model cascade.** It judges the small model's answer by the transcript.
 
 An earlier spoken answer in a conversation counts as no tokens, as the request
 holds only its id.

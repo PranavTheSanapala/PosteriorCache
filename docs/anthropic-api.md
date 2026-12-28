@@ -78,7 +78,7 @@ Tools may return documents too.
 * PDFs given as a URL or a file id are refused with a 400: the chat API takes
   neither a URL nor another service's id.
 * `citations` is ignored. The answer comes back without them.
-* The [semantic cache](results/verified-semantic-cache.md) compares only the
+* The [semantic cache](results/semantic-real.md) compares only the
   question. The documents must be the same to the letter.
 
 ### PDFs for servers that cannot read them

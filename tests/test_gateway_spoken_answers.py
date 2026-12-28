@@ -8,13 +8,12 @@ import pytest
 from fastapi.testclient import TestClient
 
 from softmaxx.gateway.app import create_app
-from softmaxx.gateway.audio import cache_lifetime, join_base64
+from softmaxx.gateway.audio import cache_lifetime, join_base64, message_text
 from softmaxx.gateway.cascade import default_accept
 from softmaxx.gateway.ledger import SpendLedger
 from softmaxx.gateway.response_cache import ResponseCache
 from softmaxx.gateway.semantic import SemanticCache
 from softmaxx.gateway.streaming import StreamAccumulator, response_to_chunks
-from softmaxx.gateway.verified import response_text
 
 PCM = bytes(range(256)) * 250  # 64,000 bytes, 1.33 s
 ASK = {
@@ -149,7 +148,7 @@ def test_a_stream_without_usage_is_billed_for_its_sound():
     assert totals["billed_output_tokens"] == 27 + 4  # the sound, and its transcript
 
 
-def test_transcripts_are_compared_and_judged_like_text():
-    assert response_text(spoken()) == "hello there world"
+def test_the_cascade_judges_transcripts_like_text():
+    assert message_text(spoken()["choices"][0]["message"]) == "hello there world"
     assert default_accept(spoken())
     assert not default_accept(spoken(transcript=" "))

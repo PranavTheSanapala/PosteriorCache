@@ -1,3 +1,4 @@
+import json
 import random
 
 import pytest
@@ -145,3 +146,43 @@ def test_indexed_search_finds_what_comparing_with_every_entry_finds():
             del kept[next(iter(kept))]
     assert found > 100
     assert len(cache) == 150
+
+
+def test_snapshot_round_trip_keeps_live_entries(tmp_path):
+    path = tmp_path / "s"
+    cache = SemanticCache(threshold=0.9)
+    cache.put(body("How do I reset my password?"), {"a": 1})
+    assert cache.save(path) == 1
+    restored = SemanticCache(threshold=0.9)
+    restored.put(body("convert 5 km to miles"), {"a": 2})
+    assert restored.load(path) == 1 and len(restored) == 2
+    assert restored.get(body("how do i reset my password"))[0] == {"a": 1}
+    assert restored.get(body("convert 5 km to miles"))[0] == {"a": 2}
+
+
+def test_snapshot_written_when_thresholds_were_learned_still_loads(tmp_path):
+    cache = SemanticCache(threshold=0.9)
+    cache.put(body("hello there"), {"a": 1})
+    cache.save(tmp_path / "s")
+    header, entries = (tmp_path / "s").read_text().split("\n", 1)
+    learned = {"min_sim": 0.7, "bin_width": 0.02, "bins": [["faq", 10, 5, 0]]}
+    (tmp_path / "old").write_text(json.dumps({**json.loads(header), "verifier": learned}) + "\n" + entries)
+    assert SemanticCache(threshold=0.9).load(tmp_path / "old") == 1
+
+
+def test_missing_and_foreign_snapshots(tmp_path):
+    assert SemanticCache().load(tmp_path / "missing") == 0
+    (tmp_path / "bad").write_text('{"version": 9}\n')
+    with pytest.raises(ValueError):
+        SemanticCache().load(tmp_path / "bad")
+
+
+def test_snapshot_trims_to_capacity(tmp_path):
+    cache = SemanticCache(threshold=0.9)
+    for i in range(5):
+        cache.put(body(f"question number {i}"), {"a": i})
+    cache.save(tmp_path / "s")
+    small = SemanticCache(threshold=0.9, max_entries=3)
+    assert small.load(tmp_path / "s") == 3
+    assert small.get(body("question number 4")) is not None
+    assert small.get(body("question number 0")) is None

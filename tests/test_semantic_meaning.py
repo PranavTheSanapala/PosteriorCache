@@ -10,7 +10,6 @@ from softmaxx.gateway.app import create_app
 from softmaxx.gateway.backends import MockBackend
 from softmaxx.gateway.meaning import DenseBucket, ServerEmbedder
 from softmaxx.gateway.semantic import SemanticCache
-from softmaxx.gateway.verified import VerifiedThreshold
 
 # Two questions about a lost card, and one about something else.
 VECTORS = {
@@ -137,15 +136,6 @@ def test_a_refreshed_answer_replaces_the_old_one_without_a_lookup():
     assert ask(cache, "My card got lost")[0] == {"a": "new"}
 
 
-def test_the_learned_threshold_works_on_vectors_too():
-    cache = meaning_cache(FakeServer(), verifier=VerifiedThreshold(max_error=0.2, audit_rate=0))
-    answer = {"choices": [{"message": {"content": "Block it in the app."}}]}
-    ask(cache, "What is the exchange rate?", answer)
-    ask(cache, "I lost my card", answer)
-    assert ask(cache, "My card got lost", answer) is None
-    assert cache.stats()["verifier"]["labels"] == {"correct": 1, "wrong": 0}
-
-
 def test_snapshot_keeps_the_vectors_and_belongs_to_one_model(tmp_path):
     path = tmp_path / "semantic.jsonl"
     cache = meaning_cache(FakeServer())
@@ -202,5 +192,3 @@ def test_flags():
         build_app(parse_args(url))
     app = build_app(parse_args([*url, "--semantic-embedding-model", "e"]))
     assert app.state.semantic.threshold == 0.95 and app.state.semantic.meaning.model == "e"
-    app = build_app(parse_args([*url, "--semantic-embedding-model", "e", "--semantic-max-error", "0.05"]))
-    assert app.state.semantic.verifier.max_error == 0.05 and app.state.semantic.meaning is not None

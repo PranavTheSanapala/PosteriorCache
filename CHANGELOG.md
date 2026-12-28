@@ -7,6 +7,12 @@ minor versions.
 
 ## Unreleased
 
+- Removed: the semantic cache's learned threshold (`--semantic-max-error`,
+  `--semantic-min-sim`, `--semantic-audit`, `--semantic-judge`,
+  `--semantic-judge-min-sim`, `--semantic-restore-weight` and their metrics). On real
+  answers it never served any, and an 8B model as judge did not change that. Use
+  `--semantic-embeddings` with a fixed `--semantic-threshold`; old snapshots still load. See
+  [docs/results/semantic-real.md](docs/results/semantic-real.md#a-larger-model-as-the-judge).
 - New: `--reasoning-control llamacpp`. The `vllm` setting turns reasoning off on llama.cpp
   too, but llama.cpp ignored its thinking budget and reasoned on.
 - Fixed: in front of llama.cpp, `count_tokens` and quotes were estimates. The gateway now

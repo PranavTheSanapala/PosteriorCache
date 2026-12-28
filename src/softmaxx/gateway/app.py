@@ -730,7 +730,7 @@ def create_app(
                 response_to_chunks(found[0]), "hit", body, request=request, age=found[1]
             )
         if semantic is not None and cc.semantic_lookup and not is_completion(body):
-            near = await semantic.lookup(body, namespace, category)
+            near = await semantic.lookup(body, namespace)
             if near is not None:
                 return stream_reply(response_to_chunks(near[0]), "semantic", body, request=request)
 
@@ -985,7 +985,7 @@ def create_app(
         if found is not None:
             return reply(found[0], "hit", request, age=found[1])
         if semantic is not None and cc.semantic_lookup and not is_completion(body):
-            near = await semantic.lookup(body, namespace, category)
+            near = await semantic.lookup(body, namespace)
             if near is not None:
                 return reply(near[0], "semantic", request)
 
@@ -1850,11 +1850,9 @@ def render_prometheus(
             "# HELP softmaxx_snapshot_restored_rerank Rerank scores restored at startup.",
             "# TYPE softmaxx_snapshot_restored_rerank gauge",
             f"softmaxx_snapshot_restored_rerank {snapshot.rerank_restored}",
-            "# HELP softmaxx_snapshot_restored_semantic Semantic cache entries and verifier bins restored at startup.",
+            "# HELP softmaxx_snapshot_restored_semantic Semantic cache entries restored at startup.",
             "# TYPE softmaxx_snapshot_restored_semantic gauge",
             f'softmaxx_snapshot_restored_semantic{{kind="entries"}} {snapshot.semantic_restored}',
-            "softmaxx_snapshot_restored_semantic{kind=\"verifier_bins\"} "
-            f"{snapshot.semantic.verifier_bins_restored if snapshot.semantic is not None else 0}",
             "# HELP softmaxx_snapshot_restored_responses Stored /v1/responses conversations restored at startup.",
             "# TYPE softmaxx_snapshot_restored_responses gauge",
             f"softmaxx_snapshot_restored_responses {snapshot.responses_restored}",
@@ -1938,34 +1936,6 @@ def render_prometheus(
             "# HELP softmaxx_semantic_embedding_seconds_total Time spent waiting for those embeddings.",
             "# TYPE softmaxx_semantic_embedding_seconds_total counter",
             f"softmaxx_semantic_embedding_seconds_total {es['seconds']}",
-        ]
-    if semantic is not None and semantic.verifier is not None:
-        vs = semantic.verifier.stats()
-        lines += [
-            "# HELP softmaxx_semantic_decisions_total Verified semantic candidates by decision.",
-            "# TYPE softmaxx_semantic_decisions_total counter",
-        ]
-        lines += [
-            f'softmaxx_semantic_decisions_total{{decision="{d}"}} {n}'
-            for d, n in vs["decisions"].items()
-        ]
-        lines += [
-            "# HELP softmaxx_semantic_labels_total Candidates labelled by a backend answer.",
-            "# TYPE softmaxx_semantic_labels_total counter",
-        ]
-        lines += [f'softmaxx_semantic_labels_total{{label="{k}"}} {n}' for k, n in vs["labels"].items()]
-        lines += [
-            "# HELP softmaxx_semantic_judge_info Judge that labels verified semantic candidates.",
-            "# TYPE softmaxx_semantic_judge_info gauge",
-            f'softmaxx_semantic_judge_info{{judge="{vs["judge"]}"}} 1',
-        ]
-        lines += [
-            "# HELP softmaxx_semantic_threshold Lowest similarity served per category.",
-            "# TYPE softmaxx_semantic_threshold gauge",
-        ]
-        lines += [
-            f'softmaxx_semantic_threshold{{category="{c}"}} {t}'
-            for c, t in vs["thresholds"].items() if t is not None
         ]
     if cascade is not None:  # a CascadeBackend's cascade_stats() method
         cs = cascade()

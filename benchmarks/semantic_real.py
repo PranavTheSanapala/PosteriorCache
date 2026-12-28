@@ -1,7 +1,6 @@
 """The semantic cache on questions people really asked, answered by a real model.
 
-``semantic_verify.py`` invents its questions and its answers. Here the questions
-are the 3,080 test questions of BANKING77 (Casanueva et al., 2020, CC BY 4.0):
+The questions are the 3,080 test questions of BANKING77 (Casanueva et al., 2020, CC BY 4.0):
 real customers of a banking app, each labelled by hand with one of 77 intents.
 The answers come from a real model server. A cached answer that was written for
 a question with another intent counts as wrong.
@@ -17,8 +16,7 @@ Two steps, so that every policy is judged on the same answers:
 ``replay`` sends the questions through ``SemanticCache`` in random order, each
 question once, and hands a miss the recorded answer. ``--show`` lists the pairs a
 fixed threshold gets wrong, to read for yourself: some labels are debatable.
-``judge`` asks a model which reworded questions mean the same, and ``learn`` replays
-the learned threshold with that model as its judge.
+``judge`` asks a model which reworded questions mean the same.
 
 To compare by meaning instead of spelling, record the questions' vectors from a
 server with ``/v1/embeddings`` (under a minute), and replay with them:
@@ -42,8 +40,8 @@ import statistics
 import urllib.request
 from concurrent.futures import ProcessPoolExecutor
 
+from softmaxx.gateway.audio import message_text
 from softmaxx.gateway.semantic import SemanticCache
-from softmaxx.gateway.verified import JUDGES, VerifiedThreshold, make_judge, response_text
 
 QUESTIONS = "https://raw.githubusercontent.com/PolyAI-LDN/task-specific-datasets/master/banking_data/test.csv"
 SYSTEM = (
@@ -51,8 +49,6 @@ SYSTEM = (
     "Answer the customer's question in one short, specific sentence."
 )
 
-HUMAN = "human labels"  # a judge that is always right, to tell the judge's faults from the learning's
-MODEL = "a model"  # a judge that asks a model whether the two questions are the same
 SAME = (  # the fixed part first, so that a server can keep it in its prefix cache
     "Do these two questions to a bank ask for exactly the same thing, so that a correct answer to one is a "
     "correct answer to the other? If they differ in what is asked, which product, or which problem, say no. "
@@ -98,7 +94,7 @@ async def record(args) -> None:
                         **chat(question), "model": args.model, "temperature": args.temperature,
                         "max_tokens": 80, "chat_template_kwargs": {"enable_thinking": False}})
                 r.raise_for_status()
-                out.write(json.dumps({"q": question, "a": response_text(r.json())}) + "\n")
+                out.write(json.dumps({"q": question, "a": message_text(r.json()["choices"][0]["message"])}) + "\n")
                 out.flush()
 
             await asyncio.gather(*map(ask, todo))
@@ -214,57 +210,12 @@ def score_judge(questions: dict[str, str], pairs: list[tuple[str, str]], path: s
     print(f"\nchance that a same pair scores above an other pair: {wins / (len(said[True]) * len(said[False])):.2f}")
 
 
-def learn(args, questions: dict[str, str]) -> None:
-    """Replay one order with the model as judge. What was served before decides which
-    pairs come up next, so replay and ask for what is missing until nothing is."""
-    answers = {q: {} for q in questions}
-    for budget in (0.02, 0.05, 0.1):
-        while True:
-            run = replay(questions, answers, 0, max_error=budget, judge=MODEL, vectors=args.vectors,
-                         min_sim=args.min_sim, verdicts=load_verdicts(args.verdicts))
-            if not run["missing"]:
-                break
-            asyncio.run(ask_judge(args, sorted(run["missing"])))
-        print(row(f"learned, {MODEL}, at most {budget:.0%} wrong", [run]), flush=True)
-
-
-class Scored:
-    """A judge whose labels are compared with the human ones."""
-
-    uses_prompts = True
-
-    def __init__(self, name: str, intents: dict[str, str], verdicts: dict[tuple[str, str], float] | None = None):
-        self.intents = intents
-        self.judge = None if name in (HUMAN, MODEL) else make_judge(name)
-        self.verdicts = verdicts if name == MODEL else None
-        self.missing: set[tuple[str, str]] = set()
-        self.said_same = {True: 0, False: 0}  # by whether the intents are the same
-        self.seen = {True: 0, False: 0}
-
-    def __call__(self, cached: dict, fresh: dict, prompts: tuple[str, str]) -> bool:
-        extra = (prompts,) if getattr(self.judge, "uses_prompts", False) else ()
-        same = self.intents[prompts[0]] == self.intents[prompts[1]]
-        if self.verdicts is not None:
-            if prompts not in self.verdicts:
-                self.missing.add(prompts)
-            ok = self.verdicts.get(prompts, 0.0) >= 0.5
-        else:
-            ok = same if self.judge is None else self.judge(cached, fresh, *extra)
-        self.seen[same] += 1
-        self.said_same[same] += ok
-        return ok
-
-
 def replay(questions: dict[str, str], answers: dict[str, dict], seed: int, *, threshold: float = 0.9,
-           max_error: float | None = None, judge: str = "anchored", vectors: str | None = None,
-           min_sim: float = 0.7, verdicts: dict[tuple[str, str], float] | None = None) -> dict:
+           vectors: str | None = None) -> dict:
     order = [q for q in questions if q in answers]
     random.Random(seed).shuffle(order)
-    scored = Scored(judge, questions, verdicts)
-    verifier = None if max_error is None else VerifiedThreshold(
-        max_error=max_error, min_sim=min_sim, judge=scored, rng=random.Random(seed + 1))
     meaning = recorded_embedder(vectors) if vectors else None
-    cache = SemanticCache(threshold=threshold, verifier=verifier, meaning=meaning)
+    cache = SemanticCache(threshold=threshold, meaning=meaning)
     asked: dict[int, str] = {}  # id of a cached answer -> the question it was written for
     served: list[tuple[float, str, str]] = []  # similarity, question, the question it was answered as
 
@@ -279,30 +230,24 @@ def replay(questions: dict[str, str], answers: dict[str, dict], seed: int, *, th
 
     asyncio.run(send_all())
     wrong = [s for s in served if questions[s[1]] != questions[s[2]]]
-    return {"requests": len(order), "served": len(served), "wrong": wrong, "pairs": served,
-            "seen": scored.seen, "said_same": scored.said_same, "missing": scored.missing}
+    return {"requests": len(order), "served": len(served), "wrong": wrong, "pairs": served}
 
 
 def row(name: str, runs: list[dict]) -> str:
     share = statistics.mean(r["served"] / r["requests"] for r in runs)
     served, wrong = sum(r["served"] for r in runs), sum(len(r["wrong"]) for r in runs)
-    cells = [name, f"{share:.1%}", f"{wrong / served:.1%}" if served else "none served"]
-    for same in (True, False):
-        seen = sum(r["seen"][same] for r in runs)
-        said = sum(r["said_same"][same] for r in runs)
-        cells.append(f"{said / seen:.0%}" if seen else "")
-    return "| " + " | ".join(cells) + " |"
+    return f"| {name} | {share:.1%} | " + (f"{wrong / served:.1%} |" if served else "none served |")
 
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("step", choices=("record", "embed", "replay", "judge", "learn"))
+    ap.add_argument("step", choices=("record", "embed", "replay", "judge"))
     ap.add_argument("--answers", default="answers.jsonl", help="JSON lines file with the model's answers")
     ap.add_argument("--vectors", help="replay: compare by meaning, with the vectors that embed wrote here")
     ap.add_argument("--pairs", type=int, default=300,
                     help="judge: question pairs to ask the model about; half with the same intent; 0 for all pairs of one order")
-    ap.add_argument("--min-sim", type=float, default=0.7, help="judge, learn: only pairs at least this similar")
-    ap.add_argument("--verdicts", default="verdicts.jsonl", help="judge, learn: JSON lines file with the model's verdicts")
+    ap.add_argument("--min-sim", type=float, default=0.7, help="judge: only pairs at least this similar")
+    ap.add_argument("--verdicts", default="verdicts.jsonl", help="judge: JSON lines file with the model's verdicts")
     ap.add_argument("--questions", default=QUESTIONS, help="BANKING77 CSV: an https URL or a file")
     ap.add_argument("--base-url", default="http://localhost:8000/v1")
     ap.add_argument("--model", default="Qwen/Qwen3-1.7B")
@@ -321,9 +266,6 @@ def main() -> None:
         if not args.vectors:
             ap.error("embed needs --vectors")
         asyncio.run(embed(args))
-        return
-    if args.step == "learn":
-        learn(args, load_questions(args.questions))
         return
     if args.step == "judge":
         questions = load_questions(args.questions)
@@ -347,14 +289,11 @@ def main() -> None:
                   f"      got the answer to {original!r} ({questions[original]})")
         return
     print(f"{len(answers)} questions, {args.orders} random orders\n")
-    print("| policy | calls saved | served answers that were wrong | judge says same, same intent |"
-          " judge says same, other intent |\n|---|---|---|---|---|")
+    print("| policy | calls saved | served answers that were wrong |\n|---|---|---|")
     thresholds = (0.95, 0.9, 0.85, 0.8, 0.75, 0.7)
     if args.vectors:
         thresholds = (0.98, 0.97, 0.96, 0.95, 0.94, 0.92, 0.9, 0.88, 0.85, 0.8)
     policies = [(f"fixed {t:.2f}", {"threshold": t}) for t in thresholds]
-    policies += [(f"learned, {j}, at most {e:.0%} wrong", {"max_error": e, "judge": j})
-                 for j in (*JUDGES, HUMAN) for e in (0.02, 0.05, 0.1)]
     with ProcessPoolExecutor(args.jobs) as pool:
         waiting = [(name, [pool.submit(replay, questions, answers, seed, vectors=args.vectors, **options)
                            for seed in range(args.orders)]) for name, options in policies]
