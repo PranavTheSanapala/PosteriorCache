@@ -178,7 +178,9 @@ def test_example_config_parses_and_unknown_keys_fail(tmp_path):
     from softmaxx.gateway.__main__ import parse_args
 
     example = Path(__file__).parent.parent / "examples" / "gateway.toml"
-    assert parse_args(["--config", str(example)]).semantic_threshold == 0.92
+    parsed = parse_args(["--config", str(example)])
+    assert parsed.admission_threshold == 0.3
+    assert parsed.semantic_threshold is None  # can serve wrong answers: a choice to make
     bad = tmp_path / "bad.toml"
     bad.write_text("colour = 'blue'\n")
     with pytest.raises(SystemExit):

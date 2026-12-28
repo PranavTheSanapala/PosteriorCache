@@ -40,7 +40,12 @@ def reasoning_controls(
     if enabled is False or effort == "none":
         if dialect == "deepseek":
             return {"thinking": {"type": "disabled"}}
-        return {"reasoning_effort": "none"}
+        off: dict = {"reasoning_effort": "none"}
+        if dialect == "vllm":
+            # Older releases (seen on 0.19.1) take the effort and reason anyway.
+            # Chat templates without this switch ignore it.
+            off["chat_template_kwargs"] = {"enable_thinking": False}
+        return off
     out: dict = {}
     if effort is not None:
         out["reasoning_effort"] = effort

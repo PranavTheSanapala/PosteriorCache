@@ -46,6 +46,7 @@ Clients can steer the cache per request with ``Cache-Control`` (``no-cache``,
 from __future__ import annotations
 
 import asyncio
+import hmac
 import json
 import math
 import time
@@ -79,9 +80,10 @@ from .anthropic import (
     thinking_display,
 )
 from .audio import cache_lifetime
-from .backends import Backend, ChatResponse, answer_count, list_models, prompt_tokens
+from .backends import Backend, ChatResponse, answer_count, count_prompt, list_models, prompt_tokens
 from .batch_common import BatchError
 from .batches import MAX_FILE_PAGE, RETENTION_S, BatchStore, StoredFile
+from .body_limit import BodyLimitMiddleware
 from .cache_control import CacheDirectives, parse_cache_control
 from .cascade import CascadeBackend, current_category
 from .completions import (
@@ -312,6 +314,8 @@ def create_app(
     responses: ResponseStore | None = None,
     reasoning_control: str = "off",
     pdfs: PdfReader | None = None,
+    metrics_token: str | None = None,
+    max_body_bytes: int | None = None,
 ) -> FastAPI:
     """Build the gateway. ``dollars_per_mtok`` prices backend tokens so the
     gateway can report the dollars its caches saved. ``scheduler`` bounds
@@ -726,7 +730,7 @@ def create_app(
                 response_to_chunks(found[0]), "hit", body, request=request, age=found[1]
             )
         if semantic is not None and cc.semantic_lookup and not is_completion(body):
-            near = semantic.get(body, namespace, category)
+            near = await semantic.lookup(body, namespace, category)
             if near is not None:
                 return stream_reply(response_to_chunks(near[0]), "semantic", body, request=request)
 
@@ -981,7 +985,7 @@ def create_app(
         if found is not None:
             return reply(found[0], "hit", request, age=found[1])
         if semantic is not None and cc.semantic_lookup and not is_completion(body):
-            near = semantic.get(body, namespace, category)
+            near = await semantic.lookup(body, namespace, category)
             if near is not None:
                 return reply(near[0], "semantic", request)
 
@@ -1262,7 +1266,9 @@ def create_app(
     @app.post("/v1/messages/count_tokens")
     async def count_message_tokens(request: Request) -> JSONResponse:
         """Anthropic ``messages.count_tokens``: ``{"input_tokens": n}`` for a
-        Messages request, tools included, without calling the backend.
+        Messages request, tools included, without running the model.
+        ``X-Softmaxx-Token-Count: exact|estimate`` says whether the model server
+        counted them.
 
         ``X-Softmaxx-Preview: hit|miss|bypass`` says whether the same
         request sent to ``/v1/messages`` now would be served from the exact
@@ -1298,7 +1304,9 @@ def create_app(
         headers = {"X-Softmaxx-Preview": preview}
         if age is not None:
             headers["Age"] = str(int(age))
-        return JSONResponse({"input_tokens": prompt_tokens(chat_body)}, headers=headers)
+        n_prompt, exact = await count_prompt(backend, chat_body)
+        headers["X-Softmaxx-Token-Count"] = "exact" if exact else "estimate"
+        return JSONResponse({"input_tokens": n_prompt}, headers=headers)
 
     def bad_quote(message: str) -> JSONResponse:
         error = {"message": message, "type": "invalid_request_error", "code": "invalid_request"}
@@ -1335,7 +1343,7 @@ def create_app(
             else:
                 preview = "miss"
         metrics.quote_preview[preview] += 1
-        n_prompt = prompt_tokens(body)
+        n_prompt, exact = await count_prompt(backend, body)
         bound = body.get("max_completion_tokens", body.get("max_tokens"))
         bound = int(bound) if isinstance(bound, (int, float)) else None
         answers = answer_count(body)  # the bound is per answer
@@ -1344,6 +1352,7 @@ def create_app(
             "model": body.get("model"),
             "cache": preview,
             "prompt_tokens": n_prompt,
+            "prompt_tokens_exact": exact,
             "max_completion_tokens": bound,
             "n": answers,
             "cost": None,
@@ -1456,8 +1465,23 @@ def create_app(
         findings = lint_request(await chat_request(request))
         return {"findings": [f.as_dict() for f in findings], "cache_friendly": not findings}
 
+    def check_operator(request: Request) -> None:
+        """``/stats`` and ``/metrics`` name tenants and count what they do. They
+        are open on a gateway without keys; otherwise they take the metrics token
+        or the key of a ledger admin."""
+        token = request.headers.get("authorization", "")
+        if metrics_token and hmac.compare_digest(token.encode(), f"Bearer {metrics_token}".encode()):
+            return
+        if tenants is not None and tenants.api_keys is not None:
+            if tenants.identify(request.headers) in ledger_admins:
+                return
+        elif not metrics_token:
+            return
+        raise UnknownKey("this page needs the metrics token or a ledger admin's key")
+
     @app.get("/metrics", response_class=PlainTextResponse)
-    async def prometheus() -> str:
+    async def prometheus(request: Request) -> str:
+        check_operator(request)
         return render_prometheus(
             metrics,
             cache,
@@ -1531,7 +1555,8 @@ def create_app(
         return JSONResponse({"status": "ready"})
 
     @app.get("/stats")
-    async def stats() -> dict[str, Any]:
+    async def stats(request: Request) -> dict[str, Any]:
+        check_operator(request)
         out: dict[str, Any] = {"version": __version__}
         out |= {"gateway": metrics.as_dict(), "cache": cache.stats(), "drain": drain.stats()}
         out["responses"] = {"stored": len(responses), "max_entries": responses.max_entries}
@@ -1564,6 +1589,8 @@ def create_app(
             out["ledger_journal"] = journal.stats()
         return out
 
+    if max_body_bytes is not None:
+        app.add_middleware(BodyLimitMiddleware, max_bytes=max_body_bytes)
     app.add_middleware(DrainMiddleware, state=drain)  # added last, so outermost
     return app
 
@@ -1715,6 +1742,22 @@ def render_prometheus(
         ] + [
             f'softmaxx_replica_failures_total{{replica="{i}"}} {r["failures"]}'
             for i, r in enumerate(rs["replicas"])
+        ]
+        lines += [
+            "# HELP softmaxx_replica_prompt_tokens_total Prompt tokens each replica was sent.",
+            "# TYPE softmaxx_replica_prompt_tokens_total counter",
+        ] + [
+            f'softmaxx_replica_prompt_tokens_total{{replica="{i}"}} {r["prompt_tokens"]}'
+            for i, r in enumerate(rs["replicas"])
+        ]
+        lines += [
+            "# HELP softmaxx_replica_cached_tokens_total Prompt tokens each replica reports "
+            "it had cached (absent for servers that do not say).",
+            "# TYPE softmaxx_replica_cached_tokens_total counter",
+        ] + [
+            f'softmaxx_replica_cached_tokens_total{{replica="{i}"}} {r["cached_tokens"]}'
+            for i, r in enumerate(rs["replicas"])
+            if r["cached_tokens"] is not None
         ]
         lines += [
             "# HELP softmaxx_router_retries_total Calls retried on another replica.",
@@ -1883,6 +1926,18 @@ def render_prometheus(
             "# HELP softmaxx_rerank_cache_entries Cached rerank scores.",
             "# TYPE softmaxx_rerank_cache_entries gauge",
             f"softmaxx_rerank_cache_entries {rs['entries']}",
+        ]
+    if semantic is not None and semantic.meaning is not None:
+        es = semantic.meaning.stats()
+        lines += [
+            "# HELP softmaxx_semantic_embedding_requests_total Questions embedded to compare them by meaning.",
+            "# TYPE softmaxx_semantic_embedding_requests_total counter",
+            f'softmaxx_semantic_embedding_requests_total{{result="ok"}} {es["calls"] - es["errors"]}',
+            f'softmaxx_semantic_embedding_requests_total{{result="error"}} {es["errors"]}',
+            f'softmaxx_semantic_embedding_requests_total{{result="skipped"}} {es["skipped"]}',
+            "# HELP softmaxx_semantic_embedding_seconds_total Time spent waiting for those embeddings.",
+            "# TYPE softmaxx_semantic_embedding_seconds_total counter",
+            f"softmaxx_semantic_embedding_seconds_total {es['seconds']}",
         ]
     if semantic is not None and semantic.verifier is not None:
         vs = semantic.verifier.stats()

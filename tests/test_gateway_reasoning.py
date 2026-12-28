@@ -181,18 +181,19 @@ def controls(dialect, **settings):
 
 BUDGET = {"type": "enabled", "budget_tokens": 2048}
 NONE = {"reasoning_effort": "none"}
+VLLM_NONE = {**NONE, "chat_template_kwargs": {"enable_thinking": False}}
 OFF = {"thinking": {"type": "disabled"}}
 
 
 @pytest.mark.parametrize(("settings", "openai", "vllm", "deepseek"), [
     ({}, {}, {}, {}),
-    ({"thinking": {"type": "disabled"}}, NONE, NONE, OFF),
-    ({"thinking": {"type": "between_tools"}}, NONE, NONE, OFF),
+    ({"thinking": {"type": "disabled"}}, NONE, VLLM_NONE, OFF),
+    ({"thinking": {"type": "between_tools"}}, NONE, VLLM_NONE, OFF),
     ({"thinking": {"type": "adaptive"}}, {}, {}, {"thinking": {"type": "enabled"}}),
     ({"thinking": BUDGET}, {}, {"thinking_token_budget": 2048}, {"thinking": {"type": "enabled"}}),
     ({"output_config": {"effort": "low"}}, *[{"reasoning_effort": "low"}] * 3),
     # off wins over an effort
-    ({"thinking": {"type": "disabled"}, "output_config": {"effort": "high"}}, NONE, NONE, OFF),
+    ({"thinking": {"type": "disabled"}, "output_config": {"effort": "high"}}, NONE, VLLM_NONE, OFF),
 ])
 def test_reasoning_settings_in_each_servers_words(settings, openai, vllm, deepseek):
     assert controls("off", **settings) == {}
@@ -334,12 +335,12 @@ def test_stored_reasoning_is_not_sent_without_tools():
     assert backend.bodies[-1]["messages"][1] == {"role": "assistant", "content": "It is 4."}
 
 
-@pytest.mark.parametrize(("dialect", "none"), [("off", NONE), ("openai", NONE), ("vllm", NONE), ("deepseek", OFF)])
+@pytest.mark.parametrize(("dialect", "none"), [("off", NONE), ("openai", NONE), ("vllm", VLLM_NONE), ("deepseek", OFF)])
 def test_responses_effort_in_each_servers_words(dialect, none):
     backend = Reasoner()
     client = TestClient(create_app(backend, reasoning_control=dialect))
     for effort in ("none", "low"):
         ask = {"model": "m", "input": "hi", "reasoning": {"effort": effort}}
         assert client.post("/v1/responses", json=ask).status_code == 200
-    sent = [{k: b[k] for k in ("reasoning_effort", "thinking") if k in b} for b in backend.bodies]
+    sent = [{k: b[k] for k in ("reasoning_effort", "thinking", "chat_template_kwargs") if k in b} for b in backend.bodies]
     assert sent == [none, {"reasoning_effort": "low"}]

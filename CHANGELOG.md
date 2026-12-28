@@ -7,6 +7,26 @@ minor versions.
 
 ## Unreleased
 
+- New: behind several servers, `/stats` and `/metrics` show how many prompt tokens each
+  server says it had cached, next to what the router expected. vLLM reports them when
+  started with `--enable-prompt-tokens-details`.
+- Fixed: the replica router's `cost` counted a streamed answer at its `max_tokens`
+  instead of the tokens it had.
+- Changed: `examples/gateway.toml` no longer turns the semantic cache on. Measured on
+  real customer questions, some of its answers belong to another question. See
+  [docs/results/semantic-real.md](docs/results/semantic-real.md).
+- Faster: looking up a reworded question among 5,000 stored ones takes about 4 ms of
+  CPU instead of 18. Every other request on the gateway waits while it runs.
+- Changed: with `--api-keys`, `/stats` and `/metrics` are no longer open to anyone.
+  They name tenants and count their traffic. Give Prometheus a `--metrics-token`, or
+  use the key of a `--ledger-admins` tenant.
+- Changed: requests over 100 MB are refused with a 413 (`--max-body-mb`, 0 for no
+  limit). They were read into memory whatever their size.
+- Fixed: with `--reasoning-control vllm`, `thinking: disabled` did not stop older vLLM
+  releases from reasoning, and a short `max_tokens` came back as an empty message.
+  Found by running the gateway in front of vLLM 0.19.1.
+- New: `count_tokens` and quotes give the model server's own count when it has
+  vLLM's `/tokenize` endpoint, and say whether a number is exact or an estimate.
 - Changed: the project is now called Softmaxx; it was PosteriorCache. Nothing
   answers to the old name: the Python package is `softmaxx`, the commands are
   `softmaxx-*`, request and reply headers are `X-Softmaxx-*`, metrics are

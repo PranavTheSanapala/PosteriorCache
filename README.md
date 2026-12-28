@@ -26,6 +26,7 @@ likely each one is to be reused, learned online per traffic category.
 
 | Idea | Result |
 |---|---|
+| **Real model**: gateway in front of vLLM (Qwen3-0.6B on a CPU), 60% repeated questions | 1.45x requests per second, median time to first token 40% lower; no clear cost with no repeats ([results](docs/results/real-model.md)) |
 | Bayesian cache admission on a **real production trace** (Alibaba Qwen Bailian) | prefix-cache hits 20.3% to 25.0% at the same memory |
 | Bayesian admission with one-off traffic (simulated) | cache hits nearly double, p99 latency -21% |
 | Longest-prefix-match scheduling under overload | +54% throughput, 8x lower p99 TTFT |
@@ -47,6 +48,7 @@ likely each one is to be reused, learned online per traffic category.
 | Streaming (SSE) through the gateway with the response cache, Zipf FAQ mix | 2.6x req/s, p50 TTFT 7x lower, 63% fewer GPU calls ([results](docs/results/gateway-streaming.md)) |
 | Bursts of identical streamed misses, one upstream stream fanned out | 16x fewer backend calls, p50 TTFT 5.9x lower, 3.1x req/s ([results](docs/results/gateway-fanout.md)) |
 | Cache-aware routing over 4 replicas vs. round robin | prefill tokens halved, p50 TTFT 36% lower, 35% more req/s ([results](docs/results/gateway-routing.md)) |
+| Cache-aware routing over 2 **real vLLM servers** vs. round robin (12 system prompts, Qwen3-0.6B on CPUs) | prompt tokens reused 44% to 70% as reported by the servers, 47% more req/s; no gain when every server can cache every prompt ([results](docs/results/routing-real.md)) |
 | Failover when 1 of 4 replicas hangs (retry + ejection vs. none) | 87.5% to 100% success, 8x fewer calls to the dead replica than retries alone ([results](docs/results/gateway-failover.md)) |
 | Hedged requests with 3% straggling calls (p95, per-token delay) | p99 slowdown 10x to 2.6x for 3.4% extra backend calls ([results](docs/results/gateway-hedging.md)) |
 | Cost-aware SLO routing, 1 fast + 2 spot replicas | 26-50% cheaper than least-loaded at 98.8%+ in SLO (3 ms/token); 19% cheaper at 99.3% (2 ms/token) ([results](docs/results/cost-routing.md)) |
@@ -79,12 +81,15 @@ front of vLLM, SGLang or any OpenAI-style API. Point your client's base URL at
 it and it:
 
 - answers repeated deterministic requests (temperature 0) from cache,
-- answers near-duplicate prompts ("how do i reset my pasword") from a semantic
-  cache, either with a fixed `--semantic-threshold` or with
-  `--semantic-max-error 0.02`, which learns a safe threshold per category from
-  backend answers ([results](docs/results/verified-semantic-cache.md)), judged
-  so that sampled rewordings still count as agreeing
-  ([judges](docs/results/semantic-judges.md)),
+- can answer reworded questions ("I lost my card", "My card got lost") from a
+  semantic cache that compares them by meaning, with any `/v1/embeddings` server:
+  `--semantic-embeddings http://localhost:8001/v1 --semantic-embedding-model NAME`.
+  Off by default. On [3,080 real customer questions](docs/results/semantic-real.md)
+  it saved 12% of the calls at the default threshold with 2.8% of the served answers
+  belonging to another question, and 36% with 4.4% at 0.90. `--semantic-threshold`
+  alone compares spelling and saves far less. `--semantic-max-error` learns the
+  threshold [in simulation](docs/results/verified-semantic-cache.md), but on real
+  answers it never became sure enough to serve any,
 - coalesces identical requests that arrive while one is already in flight,
 - uses the Bayesian admission policy (optional) so one-off traffic does not
   flush hot entries; tag traffic with an `X-Softmaxx-Category` header,
@@ -161,7 +166,9 @@ Several upstreams: `--upstream http://gpu0:8000/v1,http://gpu1:8000/v1` puts a
 replica router in front of them. `--route cache_aware` (the default) sends each
 prompt to the replica that already holds its prefix in KV cache and falls back
 to least loaded when the fleet is imbalanced; `round_robin` and `least_loaded`
-are there for comparison ([results](docs/results/gateway-routing.md)). Try it
+are there for comparison ([on real servers](docs/results/routing-real.md),
+[simulated](docs/results/gateway-routing.md)). Start vLLM with
+`--enable-prompt-tokens-details` and `/stats` shows what each server reused. Try it
 without GPUs with `--upstream mock --mock-replicas 4`. A replica that fails
 `--fail-threshold` calls in a row is ejected for `--eject-seconds` and failed
 calls are retried on another replica (`--max-attempts`); if every try fails
@@ -177,7 +184,8 @@ Multi-tenant: `--tenant-rps 50 --tenant-tpm 200000` gives each tenant (bearer
 key or `X-Softmaxx-Tenant`) a request bucket and a per-minute token
 budget; `--api-keys sk-a=alice,sk-b=bob` makes keys mandatory. Only backend
 tokens are charged, so cached answers are free. Over-limit requests get a 429
-with `Retry-After`, and per-tenant usage is on `/stats` and `/metrics`
+with `Retry-After`, and per-tenant usage is on `/stats` and `/metrics`, which then need
+`--metrics-token` or the key of a `--ledger-admins` tenant
 ([results](docs/results/gateway-tenants.md)).
 `--cache-scope tenant` keeps each tenant's cached answers private (no
 cross-tenant hits or timing probes); `--cache-fair-share` evicts from the

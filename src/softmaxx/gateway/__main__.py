@@ -369,7 +369,23 @@ def build_parser() -> argparse.ArgumentParser:
         "--semantic-threshold",
         type=float,
         default=None,
-        help="enable the semantic cache: min cosine similarity for a near-duplicate hit",
+        help="enable the semantic cache: min cosine similarity for a near-duplicate hit "
+        "(0.95 if only --semantic-embeddings is given). Without that flag it compares spelling, "
+        "not meaning. Some hits answer another question (measured in docs/results/semantic-real.md)",
+    )
+    p.add_argument(
+        "--semantic-embeddings",
+        default=None,
+        metavar="URL",
+        help="semantic cache: compare questions by meaning, with vectors from this server's "
+        "/embeddings, e.g. http://localhost:8001/v1 (API key: SOFTMAXX_EMBEDDINGS_API_KEY). "
+        "Users' questions are sent there. Needs the [semantic] extra",
+    )
+    p.add_argument(
+        "--semantic-embedding-model",
+        default=None,
+        metavar="NAME",
+        help="the embedding model's name on that server",
     )
     p.add_argument(
         "--semantic-max-error",
@@ -506,6 +522,18 @@ def build_parser() -> argparse.ArgumentParser:
         "(config file: an [gateway.api_keys] table)",
     )
     p.add_argument(
+        "--metrics-token",
+        default=None,
+        help="bearer token that opens /stats and /metrics, for Prometheus. With --api-keys "
+        "they are closed to everyone but this token and --ledger-admins",
+    )
+    p.add_argument(
+        "--max-body-mb",
+        type=float,
+        default=100.0,
+        help="refuse larger requests with a 413, batch file uploads included; 0 = no limit",
+    )
+    p.add_argument(
         "--usage-ledger",
         nargs="?",
         const="",
@@ -598,6 +626,20 @@ def _floats(value, n: int, flag: str) -> list[float] | None:
     return out
 
 
+def _meaning(args: argparse.Namespace):
+    """The client of the embedding server that ``--semantic-embeddings`` names."""
+    if not args.semantic_embedding_model:
+        raise SystemExit("--semantic-embeddings needs --semantic-embedding-model NAME")
+    try:
+        from .meaning import ServerEmbedder
+    except ImportError:
+        raise SystemExit("--semantic-embeddings needs numpy. Install it with: pip install numpy") from None
+    server = OpenAICompatibleBackend(
+        args.semantic_embeddings, os.environ.get("SOFTMAXX_EMBEDDINGS_API_KEY")
+    )
+    return ServerEmbedder(server.embed, args.semantic_embedding_model)
+
+
 def build_app(args: argparse.Namespace):
     if args.read_pdfs and not pdf_text.available():
         raise SystemExit("--read-pdfs needs pypdfium2. Install it with: pip install pypdfium2")
@@ -677,8 +719,10 @@ def build_app(args: argparse.Namespace):
         horizon=args.reuse_horizon,
         fair_share=args.cache_fair_share,
     )
+    meaning = _meaning(args) if args.semantic_embeddings else None
     if args.semantic_max_error is not None:
         semantic = SemanticCache(
+            meaning=meaning,
             verifier=VerifiedThreshold(
                 max_error=args.semantic_max_error,
                 min_sim=args.semantic_min_sim,
@@ -686,8 +730,9 @@ def build_app(args: argparse.Namespace):
                 judge=make_judge(args.semantic_judge, args.semantic_judge_min_sim),
             )
         )
-    elif args.semantic_threshold is not None:
-        semantic = SemanticCache(threshold=args.semantic_threshold)
+    elif args.semantic_threshold is not None or meaning is not None:
+        threshold = 0.95 if args.semantic_threshold is None else args.semantic_threshold
+        semantic = SemanticCache(threshold=threshold, meaning=meaning)
     else:
         semantic = None
     scheduler = (
@@ -768,6 +813,8 @@ def build_app(args: argparse.Namespace):
         ledger=ledger,
         ledger_admins=[t.strip() for t in args.ledger_admins.split(",") if t.strip()],
         ledger_interval_s=args.ledger_interval or None,
+        metrics_token=args.metrics_token,
+        max_body_bytes=int(args.max_body_mb * 1e6) or None,
     )
 
 

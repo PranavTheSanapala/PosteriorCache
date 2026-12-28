@@ -1,5 +1,9 @@
 # Verifier judges: labelling semantic candidates when the backend samples
 
+> **Simulated answers, built from templates.** The 99.7% below does not carry over to
+> a real model, where `anchored` recognises about half of the harmless rewordings:
+> [the semantic cache on real questions](semantic-real.md).
+
 The verified semantic cache ([verified-semantic-cache.md](verified-semantic-cache.md))
 learns its thresholds from labels: when it is not yet sure about a
 near-duplicate it lets the backend answer, then a **judge** compares that

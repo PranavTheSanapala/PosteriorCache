@@ -6,7 +6,8 @@ same traffic to the server directly and through the gateway, and writes a
 report with the hardware, the settings and the spread between rounds.
 
 The numbers elsewhere in this repository are mostly simulated. No GPU results
-have been published here yet; this is the tool to produce them.
+have been published here yet; this is the tool to produce them. A run against a
+small real model on a CPU is [here](results/real-model.md).
 
 ## Run it
 

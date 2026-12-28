@@ -147,7 +147,7 @@ fields it does not know. Say which server you run with `--reasoning-control`
 | Messages request | `openai` | `vllm` | `deepseek` |
 | --- | --- | --- | --- |
 | `output_config.effort` | `reasoning_effort` | `reasoning_effort` | `reasoning_effort` |
-| `thinking: disabled` or `between_tools` | `reasoning_effort: "none"` | `reasoning_effort: "none"` | `thinking: disabled` |
+| `thinking: disabled` or `between_tools` | `reasoning_effort: "none"` | `reasoning_effort: "none"` and `chat_template_kwargs: {"enable_thinking": false}` | `thinking: disabled` |
 | `thinking: enabled` with `budget_tokens` | nothing sent | `thinking_token_budget` | `thinking: enabled` |
 | `thinking: adaptive` | nothing sent | nothing sent | `thinking: enabled` |
 
@@ -157,7 +157,9 @@ fields it does not know. Say which server you run with `--reasoning-control`
 - vLLM follows the same mapping on
   [its own endpoint](https://docs.vllm.ai/en/latest/features/reasoning_outputs/).
   It needs `--reasoning-parser`, and a chat template that knows
-  `enable_thinking`; other templates keep reasoning.
+  `enable_thinking`; other templates keep reasoning. vLLM 0.19.1 ignores the
+  effort `none`, so the template switch is sent with it. 0.19.1 also refuses
+  `budget_tokens` with a 400 unless it was started with `--reasoning-config`.
 - DeepSeek has [three levels](https://api-docs.deepseek.com/guides/thinking_mode)
   and maps `medium` and `xhigh` to `high`.
 - The setting covers every upstream behind the gateway, both cascade models
@@ -204,9 +206,18 @@ msg.parsed_output  # Order(name='Ada', seats=3)
 
 `POST /v1/messages/count_tokens` (`client.messages.count_tokens(...)` in the
 SDK) returns `{"input_tokens": n}` for a Messages request: system prompt,
-turns and tool schemas, counted with the same estimator the gateway uses for
-usage (`prompt_tokens`, about 4 characters per token), so it matches the
-`usage.input_tokens` the request later reports. It never calls the backend.
+turns and tool schemas. It never runs the model.
+
+`X-Softmaxx-Token-Count` says where the number comes from:
+
+- `exact`: the model server counted, with its own chat template and tokenizer.
+  This needs vLLM's `/tokenize` endpoint, and is the number `usage.input_tokens`
+  will report.
+- `estimate`: about 4 characters per token, plus an estimate for images, sound,
+  video and files. Used when the server has no such endpoint, takes over 2
+  seconds, or the request has media in it. Against Qwen3's tokenizer the
+  estimate was 38% low on a one-line question, 11% high on English prose and a
+  quarter of the true count on JSON full of numbers.
 
 The reply also carries `X-Softmaxx-Preview`:
 

@@ -147,7 +147,7 @@ curl -s localhost:8000/v1/chat/completions/quote -H "Authorization: Bearer sk-a"
 
 ```json
 {"object": "chat.completion.quote", "model": "gpt-4o", "cache": "miss",
- "prompt_tokens": 12, "max_completion_tokens": 256, "n": 1,
+ "prompt_tokens": 12, "prompt_tokens_exact": true, "max_completion_tokens": 256, "n": 1,
  "cost": {"billed_dollars": {"min": 0.00003, "max": 0.00259},
           "saved_dollars": {"min": 0.0, "max": 0.0},
           "refused": false, "may_exceed_cap": false,
@@ -155,6 +155,8 @@ curl -s localhost:8000/v1/chat/completions/quote -H "Authorization: Bearer sk-a"
           "...": "..."}}
 ```
 
+- `prompt_tokens_exact` is true when the model server counted them
+  ([how](anthropic-api.md#counting-tokens-with-a-cost-preview)), false for an estimate.
 - `cache` is `hit` (exact cache, with `Age`), `coalesced` (an identical call is
   in flight and the request would join it), `miss` or `bypass` (uncacheable,
   e.g. `temperature > 0`, or `Cache-Control: no-cache`). It is also sent as

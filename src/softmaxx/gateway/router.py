@@ -44,6 +44,11 @@ Hedging (optional, ``hedge=HedgePolicy(...)``): a non-streamed call still
 running after the policy's quantile delay gets a copy on another replica, and
 the first answer wins; the loser is cancelled. Streams are not hedged, since
 a duplicate stream would cost a whole second generation. See ``hedging.py``.
+
+What the servers really reused: the cached-prefix copy is a guess, so the router
+also adds up the ``cached_tokens`` each server reports with its answers, next to
+what the copy said it would find (``stats()``, ``/metrics``). vLLM reports them
+when started with ``--enable-prompt-tokens-details``.
 """
 
 from __future__ import annotations
@@ -88,6 +93,23 @@ class _ReplicaState:
         # concurrency it actually ran under, not just the count when sent.
         self.busy_area = 0.0
         self.area_t: float | None = None
+        # Share of each in-flight prompt that ``blocks`` held when it was sent,
+        # keyed by id(body).
+        self.expected: dict[int, float] = {}
+        self.prompt_tokens = 0
+        self.expected_cached = 0.0
+        self.cached_tokens: int | None = None  # None until the server reports any
+
+    def count_prompt(self, usage: dict[str, Any], expected: float) -> None:
+        """Add up what the server says it reused of a prompt, and what we expected.
+        vLLM leaves the details out for a prompt it had nothing of, exactly as when
+        they are switched off, so no report means zero once there has been one."""
+        tokens = usage.get("prompt_tokens") or 0
+        self.prompt_tokens += tokens
+        self.expected_cached += expected * tokens
+        cached = (usage.get("prompt_tokens_details") or {}).get("cached_tokens")
+        if cached is not None:
+            self.cached_tokens = (self.cached_tokens or 0) + cached
 
     def tick(self, now: float) -> float:
         """Advance the in_flight time integral to ``now`` and return it."""
@@ -122,6 +144,12 @@ class _ReplicaState:
 
 def _size(body: ChatRequest) -> int:
     return max_output_tokens(body)
+
+
+def _usage(answer: Any) -> dict[str, Any] | None:
+    """The token counts in a response or a stream chunk, if it has them."""
+    usage = answer.get("usage") if isinstance(answer, dict) else None
+    return usage if isinstance(usage, dict) else None
 
 
 def is_replica_fault(exc: BaseException) -> bool:
@@ -366,11 +394,17 @@ class ReplicaRouter:
         r.calls[id(body)] = [size, now, None if pred is None else now + pred, self._deadline()]
 
     def _observe(
-        self, i: int, started: float, load: tuple[int, int], body: ChatRequest, resp: Any
+        self,
+        i: int,
+        started: float,
+        load: tuple[int, int, float, float],
+        body: ChatRequest,
+        usage: dict[str, Any] | None,
     ) -> None:
-        """Feed a finished call to replica ``i``'s latency model and bill it."""
+        """Feed a finished call to replica ``i``'s latency model, bill it, and
+        count how much of its prompt the replica had cached."""
         now = self.clock()
-        calls, tokens, area = load
+        calls, tokens, area, expected = load
         seconds = now - started
         if self.latency_feature == "lifetime" and seconds > 0:
             # Mean number of *other* calls in flight while this one ran.
@@ -378,19 +412,23 @@ class ReplicaRouter:
             calls = max(0.0, mean)
         self.latency[i].observe(seconds, _size(body), calls, tokens)
         self._last_obs[i] = self.clock()
-        usage = resp.get("usage") if isinstance(resp, dict) else None
-        tokens = (usage or {}).get("completion_tokens") or _size(body) * answer_count(body)
+        usage = usage or {}
+        self.replicas[i].count_prompt(usage, expected)
+        tokens = usage.get("completion_tokens") or _size(body) * answer_count(body)
         self.cost += self.prices[i] * tokens
 
-    def _load_before(self, i: int, body: ChatRequest) -> tuple[int, int, float]:
-        """Calls and tokens that were in flight on ``i`` before this one, and
-        the replica's in_flight time integral at the start."""
+    def _load_before(self, i: int, body: ChatRequest) -> tuple[int, int, float, float]:
+        """Calls and tokens that were in flight on ``i`` before this one, the
+        replica's in_flight time integral at the start, and the share of the
+        prompt we expect it to have cached."""
         r = self.replicas[i]
-        return r.in_flight - 1, r.load_tokens - _size(body), r.tick(self.clock())
+        expected = r.expected.get(id(body), 0.0)
+        return r.in_flight - 1, r.load_tokens - _size(body), r.tick(self.clock()), expected
 
     def _finish(self, i: int, body: ChatRequest) -> None:
         self._probing[i] = False  # also on errors, so a failed probe is retried later
         self.replicas[i].calls.pop(id(body), None)
+        self.replicas[i].expected.pop(id(body), None)
         self.replicas[i].tick(self.clock())
         self.replicas[i].in_flight -= 1
         self.replicas[i].load_tokens -= _size(body)
@@ -403,6 +441,7 @@ class ReplicaRouter:
         r.load_tokens += _size(body)
         r.requests += 1
         if blocks:
+            r.expected[id(body)] = r.match(blocks) / len(blocks)
             r.insert(blocks)
         if self.policy == "cost_slo":
             self._admit(i, body)
@@ -428,7 +467,7 @@ class ReplicaRouter:
         hedge.requests += 1
         tried: set[int] = set()
         running: dict[asyncio.Task, tuple[int, float, bool]] = {}
-        meta: dict[asyncio.Task, tuple[float, tuple[int, int]]] = {}
+        meta: dict[asyncio.Task, tuple[float, tuple[int, int, float, float]]] = {}
 
         def launch(is_hedge: bool) -> None:
             i = self._start(body, tried)
@@ -459,7 +498,7 @@ class ReplicaRouter:
                     exc = task.exception()
                     if exc is None:
                         self.record_success(i)
-                        self._observe(i, *meta[task], body, task.result())
+                        self._observe(i, *meta[task], body, _usage(task.result()))
                         hedge.observe(loop.time() - started, size)
                         if is_hedge:
                             hedge.hedge_wins += 1
@@ -500,7 +539,7 @@ class ReplicaRouter:
             finally:
                 self._finish(i, body)
             self.record_success(i)
-            self._observe(i, t0, load, body, resp)
+            self._observe(i, t0, load, body, _usage(resp))
             return resp
 
     async def stream(self, body: ChatRequest) -> AsyncIterator[dict[str, Any]]:
@@ -509,10 +548,11 @@ class ReplicaRouter:
             i = self._start(body, tried)
             tried.add(i)
             t0, load = self.clock(), self._load_before(i, body)
-            started = False
+            started, usage = False, None
             try:
                 async for chunk in self.backends[i].stream(body):
                     started = True
+                    usage = _usage(chunk) or usage
                     yield chunk
             except Exception as exc:
                 if not is_replica_fault(exc):
@@ -526,7 +566,7 @@ class ReplicaRouter:
             finally:
                 self._finish(i, body)
             self.record_success(i)
-            self._observe(i, t0, load, body, None)
+            self._observe(i, t0, load, body, usage)
             return
 
     async def embed(self, body: dict[str, Any]) -> dict[str, Any]:
@@ -565,6 +605,14 @@ class ReplicaRouter:
             r.requests += 1
             return resp
 
+    async def count_tokens(self, body: ChatRequest) -> int | None:
+        """Asked of the least-loaded healthy replica that can count. Not a call to
+        the model, so it touches neither load nor health."""
+        able = [i for i, b in enumerate(self.backends) if self.healthy(i) and hasattr(b, "count_tokens")]
+        if not able:
+            return None
+        return await self.backends[self._least_loaded(able)].count_tokens(body)
+
     async def models(self) -> list[str]:
         """Union of the healthy replicas' model ids (unreachable ones skipped)."""
         ids: list[str] = []
@@ -599,6 +647,9 @@ class ReplicaRouter:
                     "failures": r.failures,
                     "ejections": r.ejections,
                     "price": self.prices[i],
+                    "prompt_tokens": r.prompt_tokens,
+                    "cached_tokens": r.cached_tokens,
+                    "expected_cached_tokens": round(r.expected_cached),
                     "s_per_token": (
                         None
                         if (coef := self.latency[i].coefficients()) is None

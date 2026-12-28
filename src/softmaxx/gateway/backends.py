@@ -85,6 +85,25 @@ def prompt_tokens(body: ChatRequest) -> int:
     return n
 
 
+# What decides how a chat server writes the prompt, besides the messages.
+PROMPT_OPTIONS = (
+    "tools", "reasoning_effort", "chat_template", "chat_template_kwargs",
+    "add_generation_prompt", "continue_final_message",
+)
+
+
+async def count_prompt(backend: Any, body: ChatRequest) -> tuple[int, bool]:
+    """Input tokens of a chat request, and whether the model server counted
+    them itself (``backend.count_tokens``) or they are an estimate. Media is
+    always estimated: a tokenizer sees a placeholder, not an image's size."""
+    fn = getattr(backend, "count_tokens", None)
+    if fn is not None and (is_completion(body) or not media_tokens(body.get("messages", []))):
+        n = await fn(body)
+        if n is not None:
+            return n, True
+    return prompt_tokens(body), False
+
+
 def max_output_tokens(body: ChatRequest, default: int = 32) -> int:
     """Output bound of a chat request under either of its two names."""
     return int(body.get("max_completion_tokens") or body.get("max_tokens") or default)
@@ -197,7 +216,15 @@ class MockBackend:
         prompt, n_prompt, n_out, n_prefill = self._account(body)
         step = self.cost.decode_step_time(answer_count(body), n_prompt)
         await self._sleep(self.cost.prefill_time(n_prefill) + n_out * step)
-        return self._response(body, prompt, n_prompt, n_out)
+        resp = self._response(body, prompt, n_prompt, n_out)
+        return self._report_cached(resp, n_prompt - n_prefill)
+
+    def _report_cached(self, resp: ChatResponse, cached: int) -> ChatResponse:
+        """Say how much of the prompt was cached, as vLLM does: not at all when
+        nothing was."""
+        if cached:
+            resp["usage"]["prompt_tokens_details"] = {"cached_tokens": cached}
+        return resp
 
     async def stream(self, body: ChatRequest) -> AsyncIterator[dict[str, Any]]:
         """Stream the same reply as ``complete``: the first chunk arrives after
@@ -206,7 +233,8 @@ class MockBackend:
 
         prompt, n_prompt, n_out, n_prefill = self._account(body)
         await self._sleep(self.cost.prefill_time(n_prefill))
-        chunks = list(response_to_chunks(self._response(body, prompt, n_prompt, n_out)))
+        resp = self._response(body, prompt, n_prompt, n_out)
+        chunks = list(response_to_chunks(self._report_cached(resp, n_prompt - n_prefill)))
         decode = n_out * self.cost.decode_step_time(answer_count(body), n_prompt)
         step = decode / max(1, len(chunks) - 1)
         for i, chunk in enumerate(chunks):
@@ -334,6 +362,14 @@ class MockBackend:
         return choice
 
 
+def _names_the_model(resp: Any) -> bool:
+    """Whether a 404 is about the model asked for, not about the endpoint."""
+    try:
+        return resp.json()["error"]["param"] == "model"
+    except (ValueError, KeyError, TypeError):
+        return False
+
+
 class OpenAICompatibleBackend:
     """Forwards to any OpenAI-compatible server (vLLM, SGLang, OpenAI, ...).
 
@@ -347,6 +383,8 @@ class OpenAICompatibleBackend:
     """
 
     CONNECT_TIMEOUT = 10.0
+    COUNT_TIMEOUT = 2.0  # an estimate now beats an exact count later
+    COUNT_RETRY = 600.0  # how long to leave a server alone that has no tokenizer endpoint
     IDLE_CONNECTIONS = 100  # kept open for reuse between bursts
 
     def __init__(self, base_url: str, api_key: str | None = None, timeout: float = 120.0):
@@ -363,6 +401,38 @@ class OpenAICompatibleBackend:
         )
         # Says which server this is, in files too, so without any password in it.
         self.base_url = str(self.client.base_url.copy_with(userinfo=b""))
+        self._no_count_until = 0.0
+
+    async def count_tokens(self, body: ChatRequest) -> int | None:
+        """The prompt's exact length from vLLM's ``/tokenize``, which applies the
+        model's chat template. None if the server cannot say, for any reason."""
+        import httpx
+
+        if is_completion(body) and isinstance(raw_prompt(body), list):
+            return len(raw_prompt(body))
+        if time.monotonic() < self._no_count_until:
+            return None
+        if is_completion(body):
+            ask = {"prompt": raw_prompt(body)}
+        else:
+            ask = {"messages": body.get("messages", [])}
+            ask |= {k: body[k] for k in PROMPT_OPTIONS if body.get(k) is not None}
+        if body.get("model") is not None:
+            ask["model"] = body["model"]
+        # It sits next to /v1, not under it.
+        url = self.client.base_url.copy_with(
+            path=self.client.base_url.path.rstrip("/").removesuffix("/v1") + "/tokenize"
+        )
+        try:
+            resp = await self.client.post(url, json=ask, timeout=self.COUNT_TIMEOUT)
+            if resp.is_success:
+                count = resp.json().get("count")
+                return count if type(count) is int else None
+        except (httpx.HTTPError, ValueError, AttributeError):
+            return None
+        if resp.status_code in (401, 403, 404, 405, 501) and not _names_the_model(resp):
+            self._no_count_until = time.monotonic() + self.COUNT_RETRY
+        return None
 
     async def complete(self, body: ChatRequest) -> ChatResponse:
         if is_completion(body):

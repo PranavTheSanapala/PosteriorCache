@@ -153,13 +153,13 @@ def test_streamed_miss_is_charged_and_budget_blocks_next_stream():
 
 def test_api_keys_required_when_configured_and_metrics_exported():
     lim = TenantLimiter(api_keys={"sk-a": "alice"}, clock=FakeClock())
-    client = TestClient(create_app(MockBackend(time_scale=0), tenants=lim))
+    client = TestClient(create_app(MockBackend(time_scale=0), tenants=lim, metrics_token="metrics"))
     assert client.post("/v1/chat/completions", json=body()).status_code == 401
     bad = client.post("/v1/chat/completions", json=body(), headers={"Authorization": "Bearer nope"})
     assert bad.status_code == 401 and bad.json()["error"]["code"] == "invalid_api_key"
     ok = client.post("/v1/chat/completions", json=body(), headers={"Authorization": "Bearer sk-a"})
     assert ok.status_code == 200
-    text = client.get("/metrics").text
+    text = client.get("/metrics", headers={"Authorization": "Bearer metrics"}).text
     assert 'softmaxx_tenant_requests_total{tenant="alice"} 1' in text
     assert 'softmaxx_tenant_tokens_total{tenant="alice",source="backend"}' in text
 

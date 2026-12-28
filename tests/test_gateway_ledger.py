@@ -23,7 +23,7 @@ def auth(key):
 
 def make(ledger, **kw):
     tenants = TenantLimiter(api_keys=KEYS)
-    return TestClient(create_app(MockBackend(time_scale=0), tenants=tenants, ledger=ledger,
+    return TestClient(create_app(MockBackend(time_scale=0), tenants=tenants, ledger=ledger, metrics_token="metrics",
                                  ledger_admins=["ops"], **kw))
 
 
@@ -51,9 +51,9 @@ def test_usage_endpoint_books_billed_and_saved_dollars_per_tenant():
     assert client.get("/v1/usage?group_by=day", headers=auth("sk-ops")).status_code == 400
     assert client.get("/v1/usage").status_code == 401
 
-    stats = client.get("/stats").json()["ledger"]
+    stats = client.get("/stats", headers=auth("metrics")).json()["ledger"]
     assert stats["alice"]["requests"] == 2 and stats["refused"] == 0
-    text = client.get("/metrics").text
+    text = client.get("/metrics", headers=auth("metrics")).text
     assert 'softmaxx_tenant_dollars_total{tenant="alice",kind="saved"}' in text
 
 
@@ -69,7 +69,7 @@ def test_dollar_cap_refuses_misses_but_serves_hits():
     assert client.post("/v1/chat/completions", json=body("a"), headers=auth("sk-a")).status_code == 200
     assert client.post("/v1/chat/completions", json=body("b"), headers=auth("sk-b")).status_code == 200
     assert client.get("/v1/usage", headers=auth("sk-a")).json()["budget"]["remaining_dollars"] == 0
-    assert "softmaxx_spend_cap_refused_total 1" in client.get("/metrics").text
+    assert "softmaxx_spend_cap_refused_total 1" in client.get("/metrics", headers=auth("metrics")).text
 
 
 def test_streamed_answers_are_booked_with_their_model():
@@ -173,7 +173,8 @@ def gated_backend(gate):
 def test_abandoned_uncacheable_stream_bills_what_was_generated():
     ledger = SpendLedger(prices={"m": (1.0, 1.0)})
     tenants = TenantLimiter(api_keys=KEYS)
-    app = create_app(gated_backend(asyncio.Event()), tenants=tenants, ledger=ledger)
+    app = create_app(
+        gated_backend(asyncio.Event()), tenants=tenants, ledger=ledger, metrics_token="metrics")
     req = {**body("tell me a long story", temperature=0.7), "stream": True}
     asyncio.run(asyncio.wait_for(leave_after_first_chunk(app, req), 5))
 
@@ -183,7 +184,7 @@ def test_abandoned_uncacheable_stream_bills_what_was_generated():
     stats = app.state.metrics.as_dict()
     assert stats["streams_aborted"] == 1 and stats["aborted_streams_billed"] == 1
     assert tenants.usage["alice"].backend_tokens == stats["aborted_billed_tokens"] > 0
-    metrics = TestClient(app).get("/metrics").text
+    metrics = TestClient(app).get("/metrics", headers=auth("metrics")).text
     assert f"softmaxx_aborted_stream_billed_tokens_total {stats['aborted_billed_tokens']}" in metrics
 
 
@@ -243,6 +244,7 @@ def test_cancel_policy_stops_orphaned_stream_and_bills_partial_usage():
     state = {"calls": 0, "closed": 0}
     ledger = SpendLedger(prices={"m": (1.0, 1.0)})
     app = create_app(watched_backend(state), tenants=TenantLimiter(api_keys=KEYS), ledger=ledger,
+                     metrics_token="metrics",
                      orphan_policy="cancel")
     req = {**body("orphan me", max_tokens=200), "stream": True}
     run_and_leave(app, req, wait=0.05)
@@ -255,7 +257,7 @@ def test_cancel_policy_stops_orphaned_stream_and_bills_partial_usage():
     stats = app.state.metrics.as_dict()
     assert stats["orphaned_streams"] == {"cancelled": 1, "finished": 0}
     assert len(app.state.cache) == 0  # a truncated answer is never cached
-    metrics = TestClient(app).get("/metrics").text
+    metrics = TestClient(app).get("/metrics", headers=auth("metrics")).text
     assert 'softmaxx_orphaned_streams_total{action="cancelled"} 1' in metrics
 
 
@@ -312,10 +314,10 @@ def test_quote_prices_chat_requests_and_previews_the_cache():
     # Quotes book nothing and never count as cache reuse.
     usage = client.get("/v1/usage", headers=auth("sk-a")).json()
     assert usage["data"][0]["requests"] == 1
-    assert client.get("/stats").json()["cache"]["hits"] == 0
-    assert client.get("/stats").json()["gateway"]["quote_previews"] == {
+    assert client.get("/stats", headers=auth("metrics")).json()["cache"]["hits"] == 0
+    assert client.get("/stats", headers=auth("metrics")).json()["gateway"]["quote_previews"] == {
         "hit": 1, "coalesced": 0, "miss": 1, "bypass": 1}
-    assert 'softmaxx_quotes_total{preview="hit"} 1' in client.get("/metrics").text
+    assert 'softmaxx_quotes_total{preview="hit"} 1' in client.get("/metrics", headers=auth("metrics")).text
 
 
 def test_quote_prices_every_answer_it_asks_for():

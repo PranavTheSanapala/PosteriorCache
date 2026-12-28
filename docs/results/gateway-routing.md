@@ -31,6 +31,8 @@ Latencies are in simulated milliseconds.
   it sent, with its own LRU bound), the same trade-off the SGLang router makes
   to avoid querying servers on the request path.
 
+Measured again on two real vLLM servers: [routing-real.md](routing-real.md).
+
 Run it yourself against real servers with
 `softmaxx-gateway --upstream http://gpu0:8000/v1,http://gpu1:8000/v1 --route cache_aware`;
 `/stats` and `/metrics` show affinity vs. balanced routes and per-replica counts.
