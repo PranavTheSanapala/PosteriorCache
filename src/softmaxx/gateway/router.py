@@ -124,6 +124,12 @@ def _size(body: ChatRequest) -> int:
     return max_output_tokens(body)
 
 
+def _usage(answer: Any) -> dict[str, Any] | None:
+    """The token counts in a response or a stream chunk, if it has them."""
+    usage = answer.get("usage") if isinstance(answer, dict) else None
+    return usage if isinstance(usage, dict) else None
+
+
 def is_replica_fault(exc: BaseException) -> bool:
     """True when ``exc`` says the replica is unhealthy rather than the request
     being bad: anything without an HTTP status, or a 5xx/429 status."""
@@ -366,7 +372,7 @@ class ReplicaRouter:
         r.calls[id(body)] = [size, now, None if pred is None else now + pred, self._deadline()]
 
     def _observe(
-        self, i: int, started: float, load: tuple[int, int], body: ChatRequest, resp: Any
+        self, i: int, started: float, load: tuple[int, int], body: ChatRequest, usage: dict | None
     ) -> None:
         """Feed a finished call to replica ``i``'s latency model and bill it."""
         now = self.clock()
@@ -378,7 +384,6 @@ class ReplicaRouter:
             calls = max(0.0, mean)
         self.latency[i].observe(seconds, _size(body), calls, tokens)
         self._last_obs[i] = self.clock()
-        usage = resp.get("usage") if isinstance(resp, dict) else None
         tokens = (usage or {}).get("completion_tokens") or _size(body) * answer_count(body)
         self.cost += self.prices[i] * tokens
 
@@ -459,7 +464,7 @@ class ReplicaRouter:
                     exc = task.exception()
                     if exc is None:
                         self.record_success(i)
-                        self._observe(i, *meta[task], body, task.result())
+                        self._observe(i, *meta[task], body, _usage(task.result()))
                         hedge.observe(loop.time() - started, size)
                         if is_hedge:
                             hedge.hedge_wins += 1
@@ -500,7 +505,7 @@ class ReplicaRouter:
             finally:
                 self._finish(i, body)
             self.record_success(i)
-            self._observe(i, t0, load, body, resp)
+            self._observe(i, t0, load, body, _usage(resp))
             return resp
 
     async def stream(self, body: ChatRequest) -> AsyncIterator[dict[str, Any]]:
@@ -509,10 +514,11 @@ class ReplicaRouter:
             i = self._start(body, tried)
             tried.add(i)
             t0, load = self.clock(), self._load_before(i, body)
-            started = False
+            started, usage = False, None
             try:
                 async for chunk in self.backends[i].stream(body):
                     started = True
+                    usage = _usage(chunk) or usage
                     yield chunk
             except Exception as exc:
                 if not is_replica_fault(exc):
@@ -526,7 +532,7 @@ class ReplicaRouter:
             finally:
                 self._finish(i, body)
             self.record_success(i)
-            self._observe(i, t0, load, body, None)
+            self._observe(i, t0, load, body, usage)
             return
 
     async def embed(self, body: dict[str, Any]) -> dict[str, Any]:

@@ -112,3 +112,19 @@ def test_gateway_cli_splits_upstream_list():
     assert router.policy == "round_robin" and len(router.backends) == 2
     one = build_app(build_parser().parse_args(["--upstream", "http://a/v1"])).state.backend
     assert not isinstance(one, ReplicaRouter)
+
+
+def test_a_stream_is_billed_for_the_tokens_it_produced():
+    class Short(MockBackend):
+        async def stream(self, body):
+            yield {"choices": [{"delta": {"content": "ok"}, "finish_reason": "stop"}]}
+            yield {"choices": [], "usage": {"prompt_tokens": 9, "completion_tokens": 3}}
+
+    router = ReplicaRouter([Short()], prices=[2.0])
+
+    async def go():
+        async for _ in router.stream({**body(0, "hi"), "max_tokens": 500}):
+            pass
+
+    asyncio.run(go())
+    assert router.cost == 6.0  # not 1000, the most it could have produced

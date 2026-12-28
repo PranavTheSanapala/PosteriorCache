@@ -7,6 +7,8 @@ minor versions.
 
 ## Unreleased
 
+- Fixed: the replica router's `cost` counted a streamed answer at its `max_tokens`
+  instead of the tokens it had.
 - Changed: `examples/gateway.toml` no longer turns the semantic cache on. Measured on
   real customer questions, some of its answers belong to another question. See
   [docs/results/semantic-real.md](docs/results/semantic-real.md).
