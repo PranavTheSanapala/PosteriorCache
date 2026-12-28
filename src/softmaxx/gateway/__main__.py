@@ -197,7 +197,9 @@ def build_parser() -> argparse.ArgumentParser:
         "--cascade-min-logprob",
         type=float,
         default=-1.0,
-        help="mean token logprob below which a small reply is escalated",
+        help="mean token logprob below which a small reply is escalated. What is usual differs "
+        "by model: set it by the small_logprob percentiles in /stats (default %(default)s, "
+        "which a confident model never falls below)",
     )
     p.add_argument(
         "--cascade-stream-commit",
