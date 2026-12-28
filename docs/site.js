@@ -1,24 +1,22 @@
 // Softmaxx page behaviour. Cache and traffic come from explainer-sim.js.
-import { createLight } from "./brand/light.js";
 import recording from "./demo-log.js";
-import { reveal, steps } from "./brand/motion.js";
+import { reveal } from "./brand/motion.js";
 
 const $ = id => document.getElementById(id);
 const still = matchMedia("(prefers-reduced-motion: reduce)").matches;
 const REPO = "https://github.com/PranavTheSanapala/softmaxx";
 const escape = s => s.replace(/[&<>"]/g, c => `&#${c.charCodeAt(0)};`);
 
-document.querySelectorAll(".light").forEach(createLight);
 reveal();
 
-// The nav is black at the very top, then takes the colour of the section under it.
+// The nav takes the colour of the section under it.
 const nav = document.querySelector(".nav");
 const sections = [...document.querySelectorAll("main > section, footer")];
 function tint() {
-  const under = sections.findLast(s => s.getBoundingClientRect().top <= nav.offsetHeight);
-  const top = scrollY < 8 || !under || under.matches("footer");
-  nav.classList.toggle("on-black", top);
-  nav.style.backgroundColor = top ? "" : getComputedStyle(under).backgroundColor.replace("rgba(0, 0, 0, 0)", "#fff");
+  const under = sections.findLast(s => s.getBoundingClientRect().top <= nav.offsetHeight) ?? sections[0];
+  const dark = under.matches(".on-black");
+  nav.classList.toggle("on-black", dark);
+  nav.style.backgroundColor = dark ? "" : getComputedStyle(under).backgroundColor.replace("rgba(0, 0, 0, 0)", "#fff");
 }
 addEventListener("scroll", tint, { passive: true });
 tint();
@@ -33,6 +31,63 @@ function player(button, element, ms, tick) {
   set(playing);
   return set;
 }
+
+// ---- Lanes: every line is one question of the recording, in order.
+// A saved answer turns back at the gate. Only a miss goes on to the model.
+const NS = "http://www.w3.org/2000/svg";
+function startLanes() {
+  const svg = $("lanes"), { rows } = recording;
+  const speed = 0.42, dash = 64; // pixels per millisecond, pixels
+  let lanes, at = 0, visible = false;
+
+  const add = (d, className) => {
+    const path = document.createElementNS(NS, "path");
+    path.setAttribute("d", d);
+    path.setAttribute("class", className);
+    return svg.appendChild(path);
+  };
+  function draw() {
+    const w = svg.clientWidth, h = svg.clientHeight, small = w < 700;
+    if (svg.getAttribute("viewBox") === `0 0 ${w} ${h}`) return;
+    const count = small ? 5 : 8, pitch = (h - 44) / count, r = pitch / 4;
+    const gate = Math.round(w * (small ? 0.6 : 0.64)), end = small ? w - 34 : w - Math.max(90, (w - 1232) / 2 + 40), middle = h / 2 + 8;
+    svg.setAttribute("viewBox", `0 0 ${w} ${h}`);
+    svg.replaceChildren();
+    lanes = Array.from({ length: count }, (_, i) => {
+      const y = 34 + i * pitch, bend = (end - gate) * 0.55;
+      return {
+        in: `M0 ${y}H${gate}`,
+        back: `M${gate} ${y}a${r} ${r} 0 0 1 0 ${2 * r}H0`,
+        on: `M${gate} ${y}C${gate + bend} ${y} ${end - bend} ${middle} ${end} ${middle}`,
+      };
+    });
+    for (const lane of lanes) for (const d of Object.values(lane)) add(d, "lane");
+    svg.insertAdjacentHTML("beforeend", `<path class="gate" d="M${gate} 26V${h - 6}"/><circle class="model" cx="${end}" cy="${middle}" r="${small ? 9 : 13}"/>
+      <text x="${small ? 16 : Math.max(40, (w - 1232) / 2)}" y="14">${small ? `${rows.length} questions` : `${rows.length} recorded questions, ${recording.backend_calls} reach the model`}</text>
+      <text x="${gate}" y="14" text-anchor="middle">Softmaxx</text><text x="${end}" y="${middle - 26}" text-anchor="middle">Model</text>`);
+  }
+  function run(d, className, delay) {
+    const path = add(d, className), length = path.getTotalLength();
+    path.style.strokeDasharray = `${dash} ${length + dash}`;
+    path.style.strokeDashoffset = dash;
+    path.animate({ strokeDashoffset: [dash, -length] }, { delay, duration: (length + dash) / speed, fill: "both" }).onfinish = () => path.remove();
+    return delay + length / speed;
+  }
+  function send(delay = 0) {
+    const lane = lanes[(at * 3) % lanes.length], model = rows[at].how === "miss";
+    at = (at + 1) % rows.length;
+    const turned = run(lane.in, "ask", delay);
+    run(model ? lane.on : lane.back, model ? "ask paid" : "ask saved", turned);
+  }
+  new ResizeObserver(draw).observe(svg);
+  draw();
+  new IntersectionObserver(([e]) => { visible = e.isIntersecting; }).observe(svg);
+  if (still) return;
+  // Start in mid-flow: these questions set out before the page opened.
+  for (let k = 24; k > 0; k--) send(-k * 210);
+  setInterval(() => visible && !document.hidden && send(), 210);
+}
+startLanes();
 
 // ---- Request log: a recording made by benchmarks/record_demo.py
 const by = { hit: "Memory", semantic: "Close match", miss: "Model" };
@@ -177,31 +232,6 @@ document.querySelectorAll("[name=code]").forEach(r => {
   if (r.checked) r.onchange();
 });
 
-// ---- Six checks: a stack of plates, drawn flat on each plate's top face
-const line = (x1, y1, x2, y2) => `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}"/>`;
-const box = (x, y, w, h, c = "warm") => `<rect class="${c}" x="${x}" y="${y}" width="${w}" height="${h}"/>`;
-const art = [
-  [-60, -20, 20].flatMap(x => [-60, -20, 20].map(y => box(x, y, 32, 32, x === -20 && y === -20 ? "ink" : "warm"))).join(""),
-  `<circle class="warm" cx="-20" cy="0" r="46"/><circle class="none" cx="22" cy="0" r="46"/>`,
-  [-64, -38, -12, 14, 40, 66].map(y => line(-80, y, 10, 0)).join("") + line(10, 0, 80, 0) + `<circle class="ink" cx="10" cy="0" r="9"/>`,
-  [30, 58, 92, 130].map((w, i) => box(-70, -62 + i * 34, w, 20, i ? "warm" : "ink")).join(""),
-  box(-70, -16, 34, 34, "ink") + line(-36, 0, -4, 0) + box(-4, -56, 78, 112, "none"),
-  [[-64, -64], [8, -64], [-64, 8], [8, 8]].map(([x, y], i) => box(x, y, 56, 56, i === 1 ? "ink" : "warm")).join(""),
-];
-$("stack").innerHTML = art.map((a, i) => ({ a, i })).reverse().map(({ a, i }) =>
-  `<g class="glide" data-i="${i}"><path class="side" d="M57 0v13l173 100 173-100V0L230 100z"/><path class="top" d="M230-100 403 0 230 100 57 0z"/><g class="art" transform="matrix(.866 .5 -.866 .5 230 0)">${a}</g></g>`).join("");
-const plates = [...$("stack").children];
-const walk = steps(document.querySelector(".steps"), now => plates.forEach(g => {
-  const i = +g.dataset.i;
-  g.classList.toggle("now", i === now);
-  // Open the stack above the current plate, so its drawing is in full view.
-  const y = (now ? 104 : 150) + i * 30 + (now && i >= now ? 150 : 0) + (i > now ? 36 : 0);
-  g.style.transform = `translateY(${y}px)`;
-}));
-if (still) $("play-steps").textContent = "Play";
-$("play-steps").onclick = () => { $("play-steps").textContent = walk.toggle() ? "Pause" : "Play"; };
-document.querySelector(".steps").addEventListener("click", () => { $("play-steps").textContent = "Play"; });
-
 // ---- Learning chart: the belief after each of the first 300 questions
 const beliefs = (() => {
   const cache = new Cache(6, true), ask = traffic(0.4, 3), out = { popular: [0.5], oneoff: [0.5] };
@@ -218,8 +248,8 @@ function chart() {
   svg.innerHTML = [0, 0.5, 1].map(p => `<path d="M${L} ${y(p)}H${R}" stroke="var(--line)"/><text x="${L - 8}" y="${y(p) + 4}" text-anchor="end">${p * 100}%</text>`).join("")
     + (w < 480 ? [0, 150, 300] : [0, 100, 200, 300]).map(i => `<text x="${x(i)}" y="${B + 24}" text-anchor="${i === 300 ? "end" : i ? "middle" : "start"}">${i === 300 ? "300 questions" : i}</text>`).join("")
     + `<path d="M${L} ${y(0.3)}H${R}" stroke="var(--ink)" stroke-dasharray="3 4"/><text x="${R}" y="${y(0.3) - 8}" text-anchor="end" style="fill:var(--ink)">cutoff 30%</text>
-      <g class="run" fill="none" stroke-width="2.5"><path d="${path(beliefs.popular)}" stroke="var(--work)"/><path d="${path(beliefs.oneoff)}" stroke="#8f8a80"/></g>
-      <text x="${R}" y="${y(beliefs.popular[300]) - 12}" text-anchor="end" style="fill:#2238d6">Popular ${chance(beliefs.popular[300])}</text>
+      <g class="run" fill="none" stroke-width="2.5"><path d="${path(beliefs.popular)}" stroke="var(--work)"/><path d="${path(beliefs.oneoff)}" stroke="#a58a3f"/></g>
+      <text x="${R}" y="${y(beliefs.popular[300]) - 12}" text-anchor="end" style="fill:var(--work)">Popular ${chance(beliefs.popular[300])}</text>
       <text x="${R}" y="${y(beliefs.oneoff[300]) - 12}" text-anchor="end">One-off ${chance(beliefs.oneoff[300])}</text>`;
 }
 new ResizeObserver(chart).observe($("chart"));

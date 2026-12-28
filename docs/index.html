@@ -3,14 +3,14 @@
 <head>
 <meta charset="utf-8">
 <title>Softmaxx AI gateway</title>
-<meta name="claude:search" content="Product site for Softmaxx, an open-source AI gateway that answers repeat questions from memory. A window replays a recorded request log and compares two memories side by side; below are a code change, a layered drawing of the six checks, a learning chart, a results table and plain-language answers. Light plaster, black bars, one cobalt accent.">
+<meta name="claude:search" content="Product site for Softmaxx, an open-source AI gateway that answers repeat questions from memory. Animated lanes show questions turning back at the gateway or going on to the model; a window replays a recorded request log and compares two memories. Below: a code change, six line drawings of the checks, a learning chart, a results table and plain-language answers. Forest green with pale mint.">
 <meta name="description" content="Softmaxx is an open-source gateway that sits between your app and its AI model, answers repeat questions from memory and learns which answers are worth keeping.">
 <meta property="og:title" content="Softmaxx: stop paying twice for the same answer">
 <meta property="og:description" content="An open-source AI gateway that learns which answers are worth keeping.">
 <meta property="og:image" content="https://pranavthesanapala.github.io/softmaxx/social.png">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='-12 -12 72 72'%3E%3Cpath fill='%23151513' d='M-12-12h72v72h-72z'/%3E%3Cpath fill='%23f6f5f2' d='M0 45h8v3H0zM10 42h8v6h-8zM20 36h8v12h-8zM30 24h8v24h-8zM40 0h8v48h-8z'/%3E%3C/svg%3E">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='-12 -12 72 72'%3E%3Cpath fill='%23113328' d='M-12-12h72v72h-72z'/%3E%3Cpath fill='%23f6f5f2' d='M0 45h8v3H0zM10 42h8v6h-8zM20 36h8v12h-8zM30 24h8v24h-8zM40 0h8v48h-8z'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="brand/brand.css">
 <link rel="stylesheet" href="site.css">
 </head>
@@ -20,14 +20,15 @@
   <a class="hide" href="#how">How it works</a><a class="hide" href="#results">Results</a><a href="#plain">In plain words</a>
   <a class="btn" style="background:none" href="https://github.com/PranavTheSanapala/softmaxx">GitHub</a>
 </div></header>
-<div class="on-black ticker-box" role="region" aria-label="Measured results" tabindex="0"><div class="ticker"><ul class="mono"><li>Prefix-cache hits, real Qwen chat log <b>20.3% to 25.0%</b></li><li>Model calls, FAQ traffic <b>2,456 to 1,713</b></li><li>Chat on time at 2x load <b>4% to 100%</b></li><li>Prompt reuse, two real servers <b>44% to 70%</b></li><li>Calls for 12 bursts of 16 <b>192 to 12</b></li><li>Requests dropped in a rolling restart <b>40 to 0</b></li></ul><ul class="mono" aria-hidden="true"><li>Prefix-cache hits, real Qwen chat log <b>20.3% to 25.0%</b></li><li>Model calls, FAQ traffic <b>2,456 to 1,713</b></li><li>Chat on time at 2x load <b>4% to 100%</b></li><li>Prompt reuse, two real servers <b>44% to 70%</b></li><li>Calls for 12 bursts of 16 <b>192 to 12</b></li><li>Requests dropped in a rolling restart <b>40 to 0</b></li></ul></div></div>
-
 <main id="top">
-<section class="plaster hero"><canvas class="light" aria-hidden="true"></canvas><div class="wrap">
-  <h1>Stop paying twice for the same answer</h1>
-  <p class="lede">Softmaxx is an open-source gateway between your app and its AI model. It answers repeat questions from memory, and learns which answers are worth keeping.</p>
-  <div class="cta"><a class="btn btn-ink" href="https://github.com/PranavTheSanapala/softmaxx">View the code</a><a class="btn" href="#how">See how it works</a></div>
-
+<section class="on-black hero">
+  <div class="wrap pitch">
+    <h1>Stop paying twice for the same answer</h1>
+    <div><p>Softmaxx is an open-source gateway between your app and its AI model. It answers repeat questions from memory, and learns which answers are worth keeping.</p>
+    <div class="cta"><a class="btn btn-ink" href="https://github.com/PranavTheSanapala/softmaxx">View the code</a><a class="btn" href="#how">See how it works</a></div></div>
+  </div>
+  <svg class="lanes" id="lanes" role="img" aria-label="Questions travel from an app to Softmaxx. Most turn back there with a saved answer. A few go on to the model."></svg>
+  <div class="wrap">
   <div class="window settle">
     <div class="bar-top">
       <p class="mono soft" id="what"></p>
@@ -50,7 +51,7 @@
       <div class="dials"><p id="verdict"></p>
         <label for="oneoff"><span id="oneoffv"></span><input type="range" id="oneoff" min="0" max="80" step="10" value="40"></label>
         <label for="size"><span id="sizev"></span><input type="range" id="size" min="3" max="8" value="6"></label></div>
-      <div class="strip"><p class="small soft">Blue is a popular question. Grey is a one-off nobody will ask again. Taller means just reused. A simulation in your browser, running the same keep-or-skip rule as the Python code.</p><button class="btn" id="play-mem">Pause</button></div>
+      <div class="strip"><p class="small soft">Green is a popular question. Sand is a one-off nobody will ask again. Taller means just reused. A simulation in your browser, running the same keep-or-skip rule as the Python code.</p><button class="btn" id="play-mem">Pause</button></div>
     </div>
   </div>
 </div></section>
@@ -66,8 +67,7 @@
 
 <section class="section stone" id="how"><div class="wrap">
   <div class="head"><h2 class="reveal">Six chances to skip the expensive part</h2><p class="lede soft">Each question passes these checks in order, and the model is the last resort. The first and third are always on. You switch on the rest in settings.</p></div>
-  <div class="how"><div><ol class="steps"><li><button>Has this been asked before?</button><div><p>An exact repeat is answered from memory in about 2 ms. The model never sees it.</p></div></li><li><button>Has something close been asked?</button><div><p>“reset my password” and “reset my pasword” deserve one answer. “5 km to miles” and “15 km to miles” do not, though they look just as close. On 3,080 real banking questions, matching by meaning saved 36% of model calls, but about 4 in 100 matched answers belonged to another question. So it is off until you turn it on.</p></div></li><li><button>Is someone else asking right now?</button><div><p>When a crowd sends the same question at once, one request goes to the model and everyone watches that answer arrive.</p></div></li><li><button>Who needs an answer first?</button><div><p>If the model is full, the tightest deadline goes next. A request that can no longer make its deadline is told to retry at once, so it wastes no model time.</p></div></li><li><button>Could a smaller model do it?</button><div><p>A cheap model tries first and keeps the job if it sounds sure. With two real models that was barely better than picking at random, so test it on your own questions first.</p></div></li><li><button>Which server is already warm?</button><div><p>The question goes to the GPU server that has already read the same instructions, which shortens the wait for the first word.</p></div></li></ol><button class="btn play" id="play-steps" style="background:none">Pause</button></div>
-  <svg class="stack" id="stack" viewBox="0 0 460 560" role="img" aria-label="Six stacked plates, one for each check. The current check is lit."></svg></div>
+  <ol class="checks"><li><svg viewBox="0 0 310 120" aria-hidden="true"><path class="" d="M0 44H156a15 15 0 0 1 0 30H0"/><path class="gate" d="M170 8V112"/><path class="go " pathLength="100" style="animation-delay:0s" d="M0 44H156a15 15 0 0 1 0 30H0"/></svg><h3>Has this been asked before?</h3><p class="soft">An exact repeat is answered from memory in about 2 ms. The model never sees it.</p></li><li><svg viewBox="0 0 310 120" aria-hidden="true"><path class="" d="M0 26H70C110 26 110 44 140 44H156a15 15 0 0 1 0 30H0"/><path class="" d="M0 44H140"/><path class="gate" d="M170 8V112"/><path class="go " pathLength="100" style="animation-delay:0s" d="M0 26H70C110 26 110 44 140 44H156a15 15 0 0 1 0 30H0"/><path class="go " pathLength="100" style="animation-delay:-1.6s" d="M0 44H156a15 15 0 0 1 0 30H0"/></svg><h3>Has something close been asked?</h3><p class="soft">“reset my password” and “reset my pasword” deserve one answer. “5 km to miles” and “15 km to miles” do not, though they look just as close. On 3,080 real banking questions, matching by meaning saved 36% of model calls, but about 4 in 100 matched answers belonged to another question. So it is off until you turn it on.</p></li><li><svg viewBox="0 0 310 120" aria-hidden="true"><path class="" d="M0 16H60C120 16 110 60 150 60H292"/><path class="" d="M0 38H60C120 38 110 60 150 60H292"/><path class="" d="M0 60H60C120 60 110 60 150 60H292"/><path class="" d="M0 82H60C120 82 110 60 150 60H292"/><path class="" d="M0 104H60C120 104 110 60 150 60H292"/><path class="gate" d="M170 8V112"/><circle class="model" cx="298" cy="60" r="8"/><path class="go " pathLength="100" style="animation-delay:0s" d="M0 16H60C120 16 110 60 150 60H292"/><path class="go " pathLength="100" style="animation-delay:0s" d="M0 38H60C120 38 110 60 150 60H292"/><path class="go " pathLength="100" style="animation-delay:0s" d="M0 60H60C120 60 110 60 150 60H292"/><path class="go " pathLength="100" style="animation-delay:0s" d="M0 82H60C120 82 110 60 150 60H292"/><path class="go " pathLength="100" style="animation-delay:0s" d="M0 104H60C120 104 110 60 150 60H292"/></svg><h3>Is someone else asking right now?</h3><p class="soft">When a crowd sends the same question at once, one request goes to the model and everyone watches that answer arrive.</p></li><li><svg viewBox="0 0 310 120" aria-hidden="true"><path class="" d="M0 24H292"/><path class="gate" d="M170 8V112"/><circle class="model" cx="298" cy="24" r="8"/><rect class="first" x="24" y="18" width="34" height="12" rx="6"/><rect class="" x="24" y="48" width="74" height="12" rx="6"/><rect class="" x="24" y="78" width="122" height="12" rx="6"/><path class="go " pathLength="100" style="animation-delay:0s" d="M58 24H292"/></svg><h3>Who needs an answer first?</h3><p class="soft">If the model is full, the tightest deadline goes next. A request that can no longer make its deadline is told to retry at once, so it wastes no model time.</p></li><li><svg viewBox="0 0 310 120" aria-hidden="true"><path class="" d="M0 60H170C205 60 200 34 226 34"/><path class="" d="M170 60C230 60 230 88 278 88"/><path class="gate" d="M170 8V112"/><circle class="small" cx="232" cy="34" r="6"/><circle class="model" cx="294" cy="88" r="14"/><path class="go " pathLength="100" style="animation-delay:0s" d="M0 60H170C205 60 200 34 226 34"/><path class="go on" pathLength="100" style="animation-delay:-1.6s" d="M0 60H170C230 60 230 88 278 88"/></svg><h3>Could a smaller model do it?</h3><p class="soft">A cheap model tries first and keeps the job if it sounds sure. With two real models that was barely better than picking at random, so test it on your own questions first.</p></li><li><svg viewBox="0 0 310 120" aria-hidden="true"><path class="" d="M0 60H170C230 60 230 15 288 15"/><path class="" d="M0 60H170C230 60 230 45 288 45"/><path class="" d="M0 60H170C230 60 230 75 288 75"/><path class="" d="M0 60H170C230 60 230 105 288 105"/><path class="gate" d="M170 8V112"/><circle class="" cx="296" cy="15" r="8"/><circle class="small" cx="296" cy="45" r="8"/><circle class="" cx="296" cy="75" r="8"/><circle class="" cx="296" cy="105" r="8"/><path class="go " pathLength="100" style="animation-delay:0s" d="M0 60H170C230 60 230 45 288 45"/></svg><h3>Which server is already warm?</h3><p class="soft">The question goes to the GPU server that has already read the same instructions, which shortens the wait for the first word.</p></li></ol>
 </div></section>
 
 <section class="section"><div class="wrap split">
@@ -105,10 +105,9 @@
 </div></section>
 </main>
 
-<div class="foot"></div>
 <footer class="on-black"><div class="wrap" style="padding-block:clamp(56px,7vw,104px) 0">
   <div class="links">
-    <div><h3 style="margin-bottom:16px">Try it without a GPU</h3><pre class="code" style="background:#201f1c;min-height:0"><code>git clone https://github.com/PranavTheSanapala/softmaxx
+    <div><h3 style="margin-bottom:16px">Try it without a GPU</h3><pre class="code" style="background:#0b261d;min-height:0"><code>git clone https://github.com/PranavTheSanapala/softmaxx
 cd softmaxx
 pip install -e ".[gateway]"
 softmaxx-demo</code></pre></div>
@@ -117,8 +116,8 @@ softmaxx-demo</code></pre></div>
     <div><p class="mono">Sister project</p><ul><li><a href="https://github.com/PranavTheSanapala/waitstate">Waitstate</a></li></ul></div>
   </div>
   <p class="small soft honest">Softmaxx is an independent open-source project under the MIT license. Its results come from simulations, stand-in models and small real models on CPUs, not customers.</p>
-  <div class="word" aria-hidden="true"><svg viewBox="0 0 1200 236"><defs><pattern id="sl" width="7" height="10" patternUnits="userSpaceOnUse"><path fill="#fff" d="M0 0h4v10H0z"/></pattern><mask id="wm"><rect width="1200" height="260" fill="url(#sl)"/></mask><linearGradient id="gl"><stop offset="0" stop-color="#fff" stop-opacity="0"/><stop offset=".5" stop-color="#fff"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></linearGradient><clipPath id="wc"><text x="600" y="222" text-anchor="middle" textLength="1200" lengthAdjust="spacingAndGlyphs" style="font:560 296px var(--font-sans)">Softmaxx</text></clipPath></defs>
-  <g mask="url(#wm)"><g clip-path="url(#wc)"><rect width="1200" height="260" fill="#6a665d"/><rect class="footer-light" width="160" height="260" fill="url(#gl)"/></g></g></svg></div>
+  <div class="word" aria-hidden="true"><svg viewBox="0 0 1200 236"><defs><pattern id="sl" width="10" height="9" patternUnits="userSpaceOnUse"><path fill="#fff" d="M0 0h10v6H0z"/></pattern><mask id="wm"><rect width="1200" height="260" fill="url(#sl)"/></mask><linearGradient id="gl"><stop offset="0" stop-color="#fff" stop-opacity="0"/><stop offset=".5" stop-color="#fff"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></linearGradient><clipPath id="wc"><text x="600" y="222" text-anchor="middle" textLength="1200" lengthAdjust="spacingAndGlyphs" style="font:560 296px var(--font-sans)">Softmaxx</text></clipPath></defs>
+  <g mask="url(#wm)"><g clip-path="url(#wc)"><rect width="1200" height="260" fill="#5f8a78"/><rect class="footer-light" width="160" height="260" fill="url(#gl)"/></g></g></svg></div>
 </div></footer>
 
 <!-- Every figure below is checked against the file it cites by tests/test_explainer.py. -->
