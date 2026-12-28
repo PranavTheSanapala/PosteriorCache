@@ -7,6 +7,7 @@ a CPU with Qwen3-0.6B (.github/workflows/real-model.yml). The checks are about t
 protocol, not about how clever a small model's answers are.
 """
 
+import contextlib
 import os
 import socket
 import subprocess
@@ -38,14 +39,13 @@ def model():
     return httpx.get(f"{UPSTREAM}/models", timeout=30).json()["data"][0]["id"]
 
 
-@pytest.fixture(scope="session")
-def gateway():
+@contextlib.contextmanager
+def running_gateway(*flags):
     """A gateway in a process of its own, started as a user would."""
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]
-    command = [sys.executable, "-m", "softmaxx.gateway", "--upstream", UPSTREAM,
-               "--port", str(port), "--reasoning-control", "vllm"]
+    command = [sys.executable, "-m", "softmaxx.gateway", "--port", str(port), *flags]
     process = subprocess.Popen(command)
     url = f"http://127.0.0.1:{port}"
     try:
@@ -62,6 +62,19 @@ def gateway():
     finally:
         process.terminate()
         process.wait(timeout=30)
+
+
+@pytest.fixture(scope="session")
+def gateway():
+    with running_gateway("--upstream", UPSTREAM, "--reasoning-control", "vllm") as url:
+        yield url
+
+
+@pytest.fixture
+def routing_gateway():
+    """A gateway that takes the one server for two replicas."""
+    with running_gateway("--upstream", f"{UPSTREAM},{UPSTREAM}") as url:
+        yield url
 
 
 @pytest.fixture(scope="session")

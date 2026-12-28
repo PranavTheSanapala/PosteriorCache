@@ -7,6 +7,9 @@ minor versions.
 
 ## Unreleased
 
+- New: behind several servers, `/stats` and `/metrics` show how many prompt tokens each
+  server says it had cached, next to what the router expected. vLLM reports them when
+  started with `--enable-prompt-tokens-details`.
 - Fixed: the replica router's `cost` counted a streamed answer at its `max_tokens`
   instead of the tokens it had.
 - Changed: `examples/gateway.toml` no longer turns the semantic cache on. Measured on

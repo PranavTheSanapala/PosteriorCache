@@ -134,3 +134,18 @@ def test_the_servers_errors_reach_the_client(gateway, upstream, model):
                         for url in (gateway, upstream))
         assert ours.status_code == theirs.status_code >= 400
         assert ours.json()["error"]["message"] == theirs.json()["error"]["message"]
+
+
+def test_the_router_counts_what_the_server_had_cached(routing_gateway, model):
+    """Needs vLLM's ``--enable-prompt-tokens-details``."""
+    guide = f"Guide {uuid.uuid4().hex}. " + "Answer politely and keep it short. " * 60
+    for question in ("What is a cache?", "What is a queue?", "What is a stream?"):
+        messages = [{"role": "system", "content": guide}, *ask(question)]
+        httpx.post(f"{routing_gateway}/v1/chat/completions", timeout=60, json={
+            "model": model, "messages": messages, "max_tokens": 2}).raise_for_status()
+    router = httpx.get(f"{routing_gateway}/stats").json()["router"]
+    warm, idle = sorted(router["replicas"], key=lambda r: -r["requests"])
+    assert (warm["requests"], idle["requests"]) == (3, 0)
+    # Two of the three found the guide, less the block it ends in the middle of.
+    assert 0.4 < warm["cached_tokens"] / warm["prompt_tokens"] < 0.67
+    assert warm["cached_tokens"] <= warm["expected_cached_tokens"] * 1.1

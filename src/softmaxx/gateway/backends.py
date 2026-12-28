@@ -216,7 +216,15 @@ class MockBackend:
         prompt, n_prompt, n_out, n_prefill = self._account(body)
         step = self.cost.decode_step_time(answer_count(body), n_prompt)
         await self._sleep(self.cost.prefill_time(n_prefill) + n_out * step)
-        return self._response(body, prompt, n_prompt, n_out)
+        resp = self._response(body, prompt, n_prompt, n_out)
+        return self._report_cached(resp, n_prompt - n_prefill)
+
+    def _report_cached(self, resp: ChatResponse, cached: int) -> ChatResponse:
+        """Say how much of the prompt was cached, as vLLM does: not at all when
+        nothing was."""
+        if cached:
+            resp["usage"]["prompt_tokens_details"] = {"cached_tokens": cached}
+        return resp
 
     async def stream(self, body: ChatRequest) -> AsyncIterator[dict[str, Any]]:
         """Stream the same reply as ``complete``: the first chunk arrives after
@@ -225,7 +233,8 @@ class MockBackend:
 
         prompt, n_prompt, n_out, n_prefill = self._account(body)
         await self._sleep(self.cost.prefill_time(n_prefill))
-        chunks = list(response_to_chunks(self._response(body, prompt, n_prompt, n_out)))
+        resp = self._response(body, prompt, n_prompt, n_out)
+        chunks = list(response_to_chunks(self._report_cached(resp, n_prompt - n_prefill)))
         decode = n_out * self.cost.decode_step_time(answer_count(body), n_prompt)
         step = decode / max(1, len(chunks) - 1)
         for i, chunk in enumerate(chunks):

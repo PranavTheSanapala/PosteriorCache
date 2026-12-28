@@ -114,6 +114,52 @@ def test_gateway_cli_splits_upstream_list():
     assert not isinstance(one, ReplicaRouter)
 
 
+def _reuse(router):
+    names = ("prompt_tokens", "cached_tokens", "expected_cached_tokens")
+    return [tuple(r[n] for n in names) for r in router.stats()["replicas"]]
+
+
+def test_counts_the_tokens_the_servers_say_they_reused():
+    backends = [MockBackend(time_scale=0, prefix_cache_blocks=10_000) for _ in range(2)]
+    router = ReplicaRouter(backends)
+    run_all(router, [body(0, f"question {i}") for i in range(5)])
+
+    async def stream():
+        return [c async for c in router.stream(body(0, "streamed"))]
+
+    asyncio.run(stream())
+    [(sent, cached, expected), unused] = _reuse(router)
+    assert sent == backends[0].prompt_tokens_processed + backends[0].prefix_tokens_reused
+    assert cached == backends[0].prefix_tokens_reused > 0
+    assert expected == pytest.approx(cached, rel=0.05)
+    assert unused == (0, None, 0)
+
+
+def test_a_restarted_server_shows_as_less_reuse_than_expected():
+    backend = MockBackend(time_scale=0, prefix_cache_blocks=10_000)
+    router = ReplicaRouter([backend])
+    run_all(router, [body(0, "a"), body(0, "b")])
+    backend._blocks.clear()  # the server restarted; the router was not told
+    run_all(router, [body(0, "c")])
+    [(_, cached, expected)] = _reuse(router)
+    assert expected > 1.9 * cached  # it expected two hits and got one
+
+
+def test_a_server_that_reports_nothing_is_not_counted_as_zero():
+    from fastapi.testclient import TestClient
+
+    from softmaxx.gateway.app import create_app
+
+    router = ReplicaRouter([MockBackend(time_scale=0) for _ in range(2)])
+    client = TestClient(create_app(router))
+    client.post("/v1/chat/completions", json=body(0, "hi"))
+    assert [r["cached_tokens"] for r in client.get("/stats").json()["router"]["replicas"]] == [None, None]
+    text = client.get("/metrics").text
+    assert "softmaxx_replica_cached_tokens_total{" not in text
+    sent = router.stats()["replicas"][0]["prompt_tokens"]
+    assert f'softmaxx_replica_prompt_tokens_total{{replica="0"}} {sent}' in text
+
+
 def test_a_stream_is_billed_for_the_tokens_it_produced():
     class Short(MockBackend):
         async def stream(self, body):

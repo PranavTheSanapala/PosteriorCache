@@ -1744,6 +1744,22 @@ def render_prometheus(
             for i, r in enumerate(rs["replicas"])
         ]
         lines += [
+            "# HELP softmaxx_replica_prompt_tokens_total Prompt tokens each replica was sent.",
+            "# TYPE softmaxx_replica_prompt_tokens_total counter",
+        ] + [
+            f'softmaxx_replica_prompt_tokens_total{{replica="{i}"}} {r["prompt_tokens"]}'
+            for i, r in enumerate(rs["replicas"])
+        ]
+        lines += [
+            "# HELP softmaxx_replica_cached_tokens_total Prompt tokens each replica reports "
+            "it had cached (absent for servers that do not say).",
+            "# TYPE softmaxx_replica_cached_tokens_total counter",
+        ] + [
+            f'softmaxx_replica_cached_tokens_total{{replica="{i}"}} {r["cached_tokens"]}'
+            for i, r in enumerate(rs["replicas"])
+            if r["cached_tokens"] is not None
+        ]
+        lines += [
             "# HELP softmaxx_router_retries_total Calls retried on another replica.",
             "# TYPE softmaxx_router_retries_total counter",
             f"softmaxx_router_retries_total {rs['retries']}",

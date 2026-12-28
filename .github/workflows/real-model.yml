@@ -24,7 +24,8 @@ jobs:
             -e VLLM_CPU_KVCACHE_SPACE=2 \
             vllm/vllm-openai-cpu:v0.19.1-x86_64 \
             --model Qwen/Qwen3-0.6B --max-model-len 8192 --max-num-seqs 16 --enforce-eager \
-            --reasoning-parser qwen3 --enable-auto-tool-choice --tool-call-parser hermes
+            --reasoning-parser qwen3 --enable-auto-tool-choice --tool-call-parser hermes \
+            --enable-prompt-tokens-details
           timeout 900 bash -c 'until curl -sf localhost:8000/health; do
             docker inspect -f "{{.State.Running}}" vllm | grep -q true || exit 1; sleep 5; done'
       - run: pytest -q tests/real_server
