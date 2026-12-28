@@ -3,8 +3,8 @@
 **In short: compare questions by meaning, not by spelling. With a small embedding model
 (`--semantic-embeddings`) the cache saves 36% of the calls at the error rate where the
 built-in text comparison saves 4.5%: by the human labels, 4 to 5 of every 100 served
-answers belong to another question. The version that learns a safe threshold serves
-nothing either way. No setting is free of wrong answers, so leave the cache off where
+answers belong to another question. A version that learned a safe threshold
+served nothing either way and is gone. No setting is free of wrong answers, so leave the cache off where
 one does harm.** Exact repeats are a different cache and are not affected.
 
 Our earlier numbers ([learned threshold](verified-semantic-cache.md),
@@ -84,10 +84,11 @@ Vectors from Qwen3-Embedding-0.6B on the same vLLM and CPU cores, no instruction
 - Nobody's traffic is exactly this. An FAQ page with a few popular questions repeats
   more; this data has 40 questions per intent and hardly any repeats.
 
-## Learned threshold (`--semantic-max-error`)
+## Learned threshold (removed)
 
-The gateway compares the cached answer with the model's fresh one and learns from which
-similarity on they agree. That comparison, the judge, is what fails:
+With `--semantic-max-error` the gateway compared the cached answer with the model's fresh
+one and learned from which similarity on they agree. That comparison, the judge, is what
+failed:
 
 | judge | says "same" when the intent is the same | says "same" when it is not | served, 2% and 5% budget |
 | --- | --- | --- | --- |
@@ -120,7 +121,7 @@ Comparing the questions by meaning removes that limit, but not the judge's:
 | human labels | 100% | 0% | 0%, 6.5% (4.1% wrong), 40.8% (6.2% wrong) |
 
 - With labels that are right, learning works and stays within its budget. The gateway has
-  no source of such labels today.
+  no source of such labels.
 - Comparing the two *answers* by meaning is no way out. At a similarity of 0.85 the
   embedding model calls 51% of the answers to one intent the same, and 43% of the answers
   to two intents: one-sentence answers of a small model look alike whatever was asked.
@@ -162,6 +163,9 @@ compared by meaning, from a similarity of 0.88 up:
 - Not measured: models above 14B, and models that reason first.
 
 So use a fixed threshold. **The learned one was removed from the gateway on Dec 28, 2026.**
+To repeat its rows, check out commit
+[`23aaf29`](https://github.com/PranavTheSanapala/softmaxx/tree/23aaf29): `replay` has the built-in judges
+and `learn` the 8B one.
 
 ## Run it again
 

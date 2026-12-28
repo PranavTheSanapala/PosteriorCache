@@ -88,9 +88,8 @@ it and it:
   Off by default. On [3,080 real customer questions](docs/results/semantic-real.md)
   it saved 12% of the calls at the default threshold with 2.8% of the served answers
   belonging to another question, and 36% with 4.4% at 0.90. `--semantic-threshold`
-  alone compares spelling and saves far less. `--semantic-max-error` learns the
-  threshold [in simulation](docs/results/verified-semantic-cache.md), but on real
-  answers it never became sure enough to serve any,
+  alone compares spelling and saves far less.
+  Measure on your own questions before lowering the threshold,
 - coalesces identical requests that arrive while one is already in flight,
 - uses the Bayesian admission policy (optional) so one-off traffic does not
   flush hot entries; tag traffic with an `X-Softmaxx-Category` header,
@@ -198,9 +197,7 @@ cache (and the admission policy's learned priors) at startup, saves it every
 `--snapshot-interval` seconds and on shutdown, so a deploy does not send every
 hot prompt back to the GPUs (2.6x fewer backend calls and 6x lower p99 right
 after a restart; [results](docs/results/gateway-restart.md)). The semantic
-cache and its verifier's learned thresholds are saved alongside, so a deploy
-does not restart the verifier's learning ([results](docs/results/verified-semantic-cache.md#surviving-a-restart)),
-and so are the Responses API's stored conversations ([docs](docs/responses-api.md#across-restarts)).
+cache is saved alongside, and so are the Responses API's stored conversations ([docs](docs/responses-api.md#across-restarts)).
 What the model cascade learned about its small model is kept too, so a server
 that goes silent during a deploy does not hold requests until the timeout
 ([results](docs/results/cascade-restart.md)).

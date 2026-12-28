@@ -31,7 +31,7 @@ Take the first open item. Split it if it is larger than one session.
 - [x] The same real-model suite against a second server, llama.cpp ([what it found](docs/results/real-model.md#a-second-server-llamacpp)): token counts were guesses and thinking budgets were ignored. Both fixed, and it runs in CI
 - [ ] `softmaxx-compare` on a real GPU (needs a GPU; see [the guide](docs/gpu-benchmark.md))
 
-- [ ] The learned semantic threshold works with labels that are right and with none of our judges. Try a larger model as judge; if that fails too, take `--semantic-max-error` and its flags out
+- [x] The learned semantic threshold works with labels that are right and with none of our judges. Tried models up to 14B as judge ([results](docs/results/semantic-real.md#a-larger-model-as-the-judge)): from 4B up they judge no better, and the threshold still served nothing at a 2% or 5% budget. Taken out, with its six flags
 - [ ] A cascade signal that is worth its price on real models: ask the small model twice and compare the answers, on the recorded questions of `benchmarks/cascade_real.py`. If that does not clearly beat random routing either, make the cascade opt in to a check of the answer itself (a schema, a grader) and stop offering logprobs as one
 
 **Let someone judge it in five minutes**
@@ -123,9 +123,9 @@ See [docs/research-notes.md](docs/research-notes.md) for the ideas behind these.
 - [x] Fix the tight-deadline gap: fit latency on the mean concurrency each call ran under, not the send-time count (`--latency-feature`, `--explore-s` probes) ([results](docs/results/cost-routing.md#why-the-tight-deadline-used-to-fail-a-biased-fit-not-the-margin))
 - [x] `/v1/embeddings` with a per-input cache: only new chunks of a batch go upstream, concurrent inputs coalesce ([results](docs/results/embedding-cache.md))
 - [x] Embedding cache in warm-restart snapshots (18.5x less compute on the first re-index after a deploy) and `/v1/embeddings` through the model cascade ([results](docs/results/embedding-cache.md#surviving-a-restart))
-- [x] Verified semantic cache: learn per-category similarity thresholds from an error budget (`--semantic-max-error`) ([results](docs/results/verified-semantic-cache.md))
-- [x] Sampling-robust verifier labels: prompt-anchored judge with number checks (`--semantic-judge`), so the verified cache still learns when the backend rewords answers ([results](docs/results/semantic-judges.md))
-- [x] Semantic cache and verifier labels in warm-restart snapshots (`--semantic-restore-weight`): 2x fewer backend calls after a deploy than a cold semantic cache ([results](docs/results/verified-semantic-cache.md#surviving-a-restart))
+- [x] Verified semantic cache: learn per-category similarity thresholds from an error budget (`--semantic-max-error`; removed on Dec 28) ([results](docs/results/verified-semantic-cache.md))
+- [x] Sampling-robust verifier labels: prompt-anchored judge with number checks (`--semantic-judge`; removed on Dec 28), so the verified cache still learns when the backend rewords answers ([results](docs/results/semantic-judges.md))
+- [x] Semantic cache and verifier labels in warm-restart snapshots (labels removed on Dec 28): 2x fewer backend calls after a deploy than a cold semantic cache ([results](docs/results/verified-semantic-cache.md#surviving-a-restart))
 - [x] Anthropic Messages API (`/v1/messages`) translated onto the chat path: one cache for OpenAI and Anthropic SDK clients, streaming events, tool use ([docs](docs/anthropic-api.md))
 - [x] Anthropic `count_tokens` with a read-only cache-hit preview (`X-Softmaxx-Preview`), so clients see which requests would be free before sending ([docs](docs/anthropic-api.md#counting-tokens-with-a-cost-preview))
 - [x] OpenAI Responses API (`/v1/responses`): streaming events, function tools and tenant-private stored conversations (`previous_response_id`) on any chat upstream ([docs](docs/responses-api.md))

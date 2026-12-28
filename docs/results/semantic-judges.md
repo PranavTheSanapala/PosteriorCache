@@ -1,8 +1,10 @@
 # Verifier judges: labelling semantic candidates when the backend samples
 
-> **Simulated answers, built from templates.** The 99.7% below does not carry over to
-> a real model, where `anchored` recognises about half of the harmless rewordings:
-> [the semantic cache on real questions](semantic-real.md).
+> **Removed from the gateway on Dec 28, 2026.** On questions real customers asked and
+> answers from a real model it served nothing at a budget of 2% or 5%, even with an 8B
+> model as judge: [the semantic cache on real questions](semantic-real.md). This page
+> stays as a record of a simulated result that did not hold. Its code and flags are in
+> commit [`23aaf29`](https://github.com/PranavTheSanapala/softmaxx/tree/23aaf29).
 
 The verified semantic cache ([verified-semantic-cache.md](verified-semantic-cache.md))
 learns its thresholds from labels: when it is not yet sure about a
