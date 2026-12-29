@@ -3,7 +3,7 @@ import random
 
 import pytest
 
-from softmaxx.gateway.backends import MockBackend
+from softmaxx.gateway.backends import MockBackend, OpenAICompatibleBackend
 from softmaxx.gateway.router import ReplicaRouter
 
 SYSTEMS = [f"System prompt for app {k}. " * 30 for k in range(4)]
@@ -174,3 +174,11 @@ def test_a_stream_is_billed_for_the_tokens_it_produced():
 
     asyncio.run(go())
     assert router.cost == 6.0  # not 1000, the most it could have produced
+
+
+def test_stats_name_each_server_without_its_password():
+    router = ReplicaRouter([
+        OpenAICompatibleBackend("http://user:secret@gpu-1:8000/v1"), MockBackend(time_scale=0)])
+    urls = [r["url"] for r in router.stats()["replicas"]]
+    assert urls[0].startswith("http://gpu-1:8000/v1") and "secret" not in str(router.stats())
+    assert urls[1] is None

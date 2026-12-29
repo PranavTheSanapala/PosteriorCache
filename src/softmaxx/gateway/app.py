@@ -176,6 +176,12 @@ class LatencyHistogram:
             if seconds <= bound:
                 self.counts[i] += 1
 
+    def within(self, share: float) -> float | None:
+        """The bucket bound that ``share`` of the observations stayed within: an
+        upper limit, not an estimate. None past the last bucket."""
+        need = share * self.total
+        return next((b for b, n in zip(self.buckets, self.counts, strict=True) if n >= need), None)
+
 
 class GatewayMetrics:
     def __init__(self, dollars_per_mtok: float = 0.0) -> None:
@@ -236,6 +242,10 @@ class GatewayMetrics:
             "mean_ttft_s": {k: round(h.sum / h.total, 6) for k, h in self.ttft.items() if h.total},
             "mean_latency_s": {
                 k: round(h.sum / h.total, 6) for k, h in self.latency.items() if h.total
+            },
+            "latency_within_s": {
+                k: {"p50": h.within(0.5), "p95": h.within(0.95)}
+                for k, h in self.latency.items() if h.total
             },
         }
 

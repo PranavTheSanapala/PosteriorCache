@@ -5,7 +5,7 @@ import pytest
 from fastapi.testclient import TestClient
 from settling import settle
 
-from softmaxx.gateway.app import create_app
+from softmaxx.gateway.app import LatencyHistogram, create_app
 from softmaxx.gateway.backends import MockBackend
 from softmaxx.gateway.ledger import SpendLedger
 from softmaxx.gateway.response_cache import ResponseCache
@@ -155,7 +155,7 @@ def test_latency_histogram_and_dollars_saved():
         client.post("/v1/chat/completions", json=body("price check"))
     stats = client.get("/stats").json()["gateway"]
     assert stats["saved_dollars"] == pytest.approx(stats["saved_tokens"] * 10 / 1e6)
-    assert set(stats["mean_latency_s"]) == {"hit", "miss"}
+    assert set(stats["mean_latency_s"]) == set(stats["latency_within_s"]) == {"hit", "miss"}
     text = client.get("/metrics").text
     assert 'softmaxx_request_seconds_count{outcome="hit"} 2' in text
     assert 'softmaxx_request_seconds_bucket{outcome="miss",le="+Inf"} 1' in text
@@ -766,3 +766,10 @@ def test_queued_stream_outlives_its_shed_first_caller(joiner_streams, arrivals):
     assert [r.status_code for r in replies] == [200, 200, 429, 200]
     assert replies[3].headers["x-softmaxx"] == "miss"
     assert backend.calls == 3
+
+
+def test_latency_within_is_the_bucket_most_requests_stayed_under():
+    h = LatencyHistogram(buckets=(0.1, 1, 10))
+    for seconds in [0.05] * 90 + [0.5] * 8 + [60] * 2:
+        h.observe(seconds)
+    assert (h.within(0.5), h.within(0.95), h.within(0.99)) == (0.1, 1, None)

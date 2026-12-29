@@ -641,6 +641,7 @@ class ReplicaRouter:
             "hedging": self.hedge.stats() if self.hedge is not None else None,
             "replicas": [
                 {
+                    "url": getattr(self.backends[i], "base_url", None),
                     "requests": r.requests,
                     "in_flight": r.in_flight,
                     "healthy": self.healthy(i),
