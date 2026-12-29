@@ -7,6 +7,12 @@ minor versions.
 
 ## Unreleased
 
+- Changed: the README is one screen with the real-model numbers first. What it said about
+  each flag is now in [docs/gateway.md](docs/gateway.md), and
+  [docs/results/README.md](docs/results/README.md) lists every result by what it was
+  measured on.
+- Fixed: on a fresh install `softmaxx-demo` began with a deprecation warning from a
+  library. It now runs a real gateway on a free local port instead of a test client.
 - New: `softmaxx-estimate requests.jsonl` replays your own request log through the
   gateway's cache code and reports the calls, tokens and dollars it would have saved. It
   runs offline and reads plain request bodies, OpenAI batch files, LiteLLM payloads and

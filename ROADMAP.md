@@ -38,10 +38,11 @@ Take the first open item. Split it if it is larger than one session.
 - [x] `softmaxx-estimate requests.jsonl`: replays a team's own request log offline and reports what the gateway would have saved, with the assumptions listed ([guide](docs/estimate.md)). On the same traffic it matched a running gateway's saved tokens exactly
 - [ ] Run `softmaxx-estimate` on a real team's log. So far it has only seen made-up traffic; whether real logs set temperature 0 often enough decides how useful the exact cache is
 - [x] A live dashboard at `/dashboard` ([guide](docs/dashboard.md)): hit rate, dollars saved, latency by outcome, queue, model servers, tenants. A static page reading `/stats`, whose access rule it follows
-- [ ] README cut to one screen before the first link: what it is, the real-model numbers, install, one command. The long tables move to docs
-- [ ] Mark every number in the README as measured on a real model, on a production trace, or simulated
+- [x] README cut to one screen before the first link: what it is, the real-model numbers, install, one command. The rest moved to [the gateway guide](docs/gateway.md) and [the simulator's results](docs/simulator.md)
+- [x] Mark every number in the README as measured on a real model, on a production trace, with a stand-in model, or simulated. [Every result](docs/results/README.md) is listed by kind, and a test fails if one is missing
 
 **Let someone adopt it**
+- [ ] README links that work on PyPI too (it shows the same README, where links to `docs/` lead nowhere); needed before the first upload
 - [ ] Defaults that suit most users, and `--profile chat|rag|batch` presets: there are over 80 flags today
 - [ ] Release workflow that builds the wheel and a container image on a tag (publishing to PyPI and a registry needs the owner's go-ahead)
 - [ ] v1.0.0: tag and GitHub release, once the first section is done
