@@ -25,7 +25,7 @@ import asyncio
 import signal
 from typing import Any
 
-PROBE_PATHS = frozenset({"/healthz", "/readyz", "/metrics", "/stats"})
+PROBE_PATHS = frozenset({"/healthz", "/readyz", "/metrics", "/stats", "/dashboard"})
 
 
 class DrainState:

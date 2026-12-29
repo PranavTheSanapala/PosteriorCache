@@ -96,6 +96,7 @@ from .completions import (
     to_chat,
 )
 from .costroute import current_deadline
+from .dashboard import register_dashboard
 from .drain import DrainMiddleware, DrainState
 from .embeddings import BadEmbeddingRequest, EmbeddingService
 from .errors import (
@@ -1598,6 +1599,8 @@ def create_app(
         if journal is not None:
             out["ledger_journal"] = journal.stats()
         return out
+
+    register_dashboard(app)
 
     if max_body_bytes is not None:
         app.add_middleware(BodyLimitMiddleware, max_bytes=max_body_bytes)

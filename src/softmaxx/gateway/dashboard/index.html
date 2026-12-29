@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Softmaxx dashboard</title>
+<link rel="stylesheet" href="dashboard/dashboard.css">
+<script src="dashboard/dashboard.js" defer></script>
+</head>
+<body>
+<header>
+  <div class="wrap bar">
+    <h1 class="logo"><svg width="18" height="18" viewBox="0 0 48 48" aria-hidden="true"><path fill="currentColor" d="M0 45h8v3H0zM10 42h8v6h-8zM20 36h8v12h-8zM30 24h8v24h-8zM40 0h8v48h-8z"/></svg>Softmaxx</h1>
+    <span class="mono soft" id="version"></span>
+    <p class="mono state" id="state" role="status">Connecting</p>
+    <button class="btn" id="pause" type="button" aria-pressed="false" hidden>Pause</button>
+    <button class="btn" id="forget" type="button" hidden>Forget key</button>
+  </div>
+  <div class="wrap totals" id="totals" hidden>
+    <dl>
+      <div class="lead"><dt>Answered without the model</dt><dd id="rate"></dd></div>
+      <div><dt>Dollars saved</dt><dd id="dollars"></dd><dd class="note" id="dollars-note"></dd></div>
+      <div><dt>Tokens saved</dt><dd id="tokens"></dd></div>
+      <div><dt>Requests</dt><dd id="requests"></dd><dd class="note" id="requests-note"></dd></div>
+    </dl>
+    <div class="lane" aria-hidden="true"><i class="saved" id="lane-saved"></i><i class="paid" id="lane-paid"></i></div>
+    <p class="mono lane-key"><span id="lane-saved-text"></span><span id="lane-paid-text"></span></p>
+  </div>
+</header>
+
+<main class="wrap">
+  <form class="card key" id="key-form" hidden>
+    <h2>This gateway needs a key</h2>
+    <p>Use the metrics token or the key of a ledger admin. It stays in this browser tab until you close it.</p>
+    <label for="key">Key</label>
+    <div class="row"><input id="key" type="password" autocomplete="off" spellcheck="false" required><button class="btn solid" type="submit">Open dashboard</button></div>
+    <p class="problem" id="key-problem" role="alert"></p>
+  </form>
+
+  <div id="board" hidden>
+    <ul class="alerts" id="alerts" aria-live="polite"></ul>
+
+    <section class="card" id="empty" hidden>
+      <h2>No requests yet</h2>
+      <p>Send one and it shows up here within three seconds. Send it twice and the second is a cache hit.</p>
+      <pre class="mono" id="example"></pre>
+    </section>
+
+    <section class="card" id="traffic">
+      <div class="head">
+        <h2>Answers per second</h2>
+        <p class="mono legend"><span><i class="saved"></i>without the model</span><span><i class="paid"></i>from the model</span></p>
+      </div>
+      <div class="plot"><svg id="chart" role="img" aria-label="Answers per second since this page was opened"></svg><div class="tip mono" id="tip" hidden></div></div>
+      <details><summary>Show the numbers</summary><div class="scroll"><table id="samples"></table></div></details>
+    </section>
+
+    <section class="card" id="outcomes-card">
+      <div class="head"><h2>What happened to each request</h2><p class="soft">Since this gateway started</p></div>
+      <div class="scroll"><table id="outcomes"></table></div>
+      <p class="small soft">For a streamed answer the time is until the reply starts. "Within" is an upper limit.</p>
+    </section>
+
+    <div class="pair">
+      <section class="card"><h2>Queue</h2><div id="queue"></div></section>
+      <section class="card"><h2>Caches</h2><div class="scroll"><table id="caches"></table></div></section>
+    </div>
+
+    <section class="card" id="replicas-card"><div class="head"><h2>Model servers</h2><p class="soft" id="policy"></p></div><div class="scroll"><table id="replicas"></table></div></section>
+    <section class="card" id="tenants-card"><div class="head"><h2>Tenants</h2><p class="soft" id="tenants-note"></p></div><div class="scroll"><table id="tenants"></table></div></section>
+  </div>
+</main>
+<noscript><p class="wrap">This page needs JavaScript. The same numbers are at <a href="stats">/stats</a>.</p></noscript>
+</body>
+</html>

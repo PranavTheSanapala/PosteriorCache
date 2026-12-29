@@ -83,6 +83,8 @@ def check_gateway(bin_dir: Path, version: str) -> None:
         run(bin_dir, "compare", "--base-url", url, "--requests", "8", "--rounds", "1",
             "--repeats", "0.5", "--max-tokens", "8", "--out", str(results))
         expect("| 50% | gateway | 50% |", (results / "report.md").read_text())
+        with urllib.request.urlopen(f"{url}/dashboard/dashboard.js") as reply:
+            expect("/stats", reply.read().decode())
         send_pdf(url)
         with urllib.request.urlopen(f"{url}/stats") as reply:
             stats = json.load(reply)
