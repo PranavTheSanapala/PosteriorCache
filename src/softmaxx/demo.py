@@ -7,8 +7,8 @@ and prints what the caches did: how many requests never reached the model,
 the latency of each outcome, and the tokens and dollars saved.
 
 With ``--url`` it drives a running gateway (for example the docker-compose
-stack in ``examples/``); without it, it builds one in-process in front of the
-mock backend, so it needs no GPU, no server and no network.
+stack in ``examples/``); without it, it starts one on a free local port in front
+of the mock backend, so it needs no GPU, no model server and no internet.
 """
 
 from __future__ import annotations
@@ -16,9 +16,13 @@ from __future__ import annotations
 import argparse
 import json
 import random
+import socket
 import statistics
+import threading
 import time
 from collections import defaultdict
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -145,7 +149,7 @@ def run_demo(
     client: httpx.Client, workload: list[DemoRequest], api_key: str | None = None
 ) -> DemoResult:
     """Send ``workload`` one request at a time through ``client`` (an
-    ``httpx.Client`` with the gateway as base URL, or a FastAPI TestClient)."""
+    ``httpx.Client`` with the gateway as base URL)."""
     headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
     res = DemoResult(stats_before=read_stats(client, headers))
     start = time.perf_counter()
@@ -207,10 +211,11 @@ def format_report(res: DemoResult) -> str:
     return "\n".join(lines)
 
 
-def local_client(time_scale: float = 0.05, price_per_mtok: float = 0.60):
-    """An in-process gateway in front of the mock backend, configured like
-    ``examples/gateway.toml`` (posterior admission + semantic cache)."""
-    from fastapi.testclient import TestClient
+@contextmanager
+def local_client(time_scale: float = 0.05, price_per_mtok: float = 0.60) -> Iterator[httpx.Client]:
+    """A client of a gateway on a free local port, in front of the mock backend and
+    with posterior admission and the semantic cache on."""
+    import uvicorn
 
     from softmaxx.gateway.app import create_app
     from softmaxx.gateway.backends import MockBackend
@@ -223,7 +228,23 @@ def local_client(time_scale: float = 0.05, price_per_mtok: float = 0.60):
         semantic=SemanticCache(threshold=0.9),
         dollars_per_mtok=price_per_mtok,
     )
-    return TestClient(app)
+    server = uvicorn.Server(uvicorn.Config(app, log_level="warning"))
+    # Naming TCP matters: asyncio turns Nagle's algorithm off only for a socket that
+    # does, and with it on every answer comes 40 ms late.
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP) as sock:
+        sock.bind(("127.0.0.1", 0))
+        sock.listen()
+        thread = threading.Thread(target=server.run, args=([sock],), daemon=True)
+        thread.start()
+        url = "http://{}:{}".format(*sock.getsockname())
+        # The socket listens already, so an early request waits instead of failing.
+        # trust_env off: a proxy set for the internet must not be asked for localhost.
+        try:
+            with httpx.Client(base_url=url, timeout=60.0, trust_env=False) as client:
+                yield client
+        finally:
+            server.should_exit = True
+            thread.join()
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -232,7 +253,7 @@ def main(argv: list[str] | None = None) -> None:
         description="Send a support-bot workload through the gateway and show what it saved.",
     )
     add_version_flag(p)
-    p.add_argument("--url", help="running gateway base URL (default: in-process mock gateway)")
+    p.add_argument("--url", help="running gateway base URL (default: start one with a mock model)")
     p.add_argument("--api-key", help="API key, if the gateway requires one")
     p.add_argument("--requests", type=int, default=200)
     p.add_argument("--seed", type=int, default=0)
@@ -240,17 +261,17 @@ def main(argv: list[str] | None = None) -> None:
         "--time-scale",
         type=float,
         default=0.05,
-        help="mock backend latency scale for the in-process gateway",
+        help="mock backend latency scale for the gateway it starts",
     )
     p.add_argument("--json", action="store_true", help="print the raw /stats JSON too")
     args = p.parse_args(argv)
 
     workload = demo_workload(args.requests, seed=args.seed)
     if args.url:
-        client = httpx.Client(base_url=args.url.rstrip("/"), timeout=60.0)
+        source = httpx.Client(base_url=args.url.rstrip("/"), timeout=60.0)
     else:
-        client = local_client(time_scale=args.time_scale)
-    with client:
+        source = local_client(time_scale=args.time_scale)
+    with source as client:
         res = run_demo(client, workload, api_key=args.api_key)
     print(format_report(res))
     if args.json:

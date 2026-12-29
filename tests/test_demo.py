@@ -1,3 +1,7 @@
+import re
+import subprocess
+import sys
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -74,3 +78,16 @@ def test_a_second_demo_counts_only_its_own_savings():
         second = run_demo(client, demo_workload(40, seed=0))
     total = second.stats["gateway"]["saved_tokens"]
     assert 0 < second.saved("saved_tokens") == total - first.saved("saved_tokens")
+
+
+def test_the_demo_prints_nothing_but_its_report():
+    """In a process of its own, as a user runs it: no warnings from the libraries below,
+    and a local connection that does not wait for Nagle's algorithm (40 ms a hit)."""
+    run = subprocess.run(
+        [sys.executable, "-m", "softmaxx.demo", "--requests", "60"],
+        capture_output=True, text=True, timeout=60, check=True,
+    )
+    assert run.stderr == ""
+    assert run.stdout.startswith("Sent 60 chat requests")
+    hit = re.search(r"\| hit \| \d+ \| \d+% \| ([\d.]+) ms", run.stdout)
+    assert float(hit.group(1)) < 35
