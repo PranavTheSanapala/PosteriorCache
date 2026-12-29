@@ -53,7 +53,7 @@ likely each one is to be reused, learned online per traffic category.
 | Hedged requests with 3% straggling calls (p95, per-token delay) | p99 slowdown 10x to 2.6x for 3.4% extra backend calls ([results](docs/results/gateway-hedging.md)) |
 | Cost-aware SLO routing, 1 fast + 2 spot replicas | 26-50% cheaper than least-loaded at 98.8%+ in SLO (3 ms/token); 19% cheaper at 99.3% (2 ms/token) ([results](docs/results/cost-routing.md)) |
 | Per-tenant rate limits with a noisy neighbour at 150% of capacity | quiet tenant p50 2.2 s to 41 ms; cache hits free against token budgets (4.4x more answers at 70% repeats) ([results](docs/results/gateway-tenants.md)) |
-| Model cascade with two **real models** (Qwen3-0.6B before 1.7B, 600 graded maths questions) | no better than a coin by default; with a tuned bar 2 points more right answers than random routing at the same cost if the small model is 10x cheaper, at 3x most bars are worse than random ([results](docs/results/cascade-real.md)) |
+| Model cascade with two **real models** (Qwen3-0.6B before 1.7B, 600 graded maths questions) | judged by its logprobs, 2 points more right answers than random routing at the same cost if the small model is 10x cheaper; by asking it twice, 4 points; at 3x cheaper both are mostly worse than random. So free text goes to the large model by default ([results](docs/results/cascade-real.md)) |
 | The same cascade, simulated with a small model that knows when it is wrong | 42% of large-model cost at full quality, median latency 3.4x lower; at a 2x price gap 30% fewer wasted small calls than an always-try cascade ([results](docs/results/model-cascade.md)) |
 | Early-commit streaming through the cascade | streamed TTFT p50 251 ms to 23 ms vs judging the whole small reply, same cost, 99.9% quality ([results](docs/results/cascade-streaming.md)) |
 | Gateway response cache shared with a one-off-prompt flood | fair-share eviction lifts quiet tenants' hits 54% to 80%; per-tenant isolation costs 12-14 pts ([results](docs/results/gateway-cache-share.md)) |
@@ -216,19 +216,21 @@ cache safely: max-age on 20% of traffic keeps 80% hits with no stale answers,
 where a short global TTL drops to 52% ([results](docs/results/cache-freshness.md)).
 
 Model cascade: `--cascade-small URL` puts a cheap model in front of
-`--upstream` for requests with `"model": "auto"`. The small reply is kept when
-its mean token logprob is confident, otherwise the request escalates; a Beta
-posterior per `X-Softmaxx-Category` learns where the small attempt is
-worth its price, so hopeless categories go straight to the large model
-([simulated](docs/results/model-cascade.md)). **Try it on questions you can grade first:
-[with two real models](docs/results/cascade-real.md) it hardly beat random routing**, and
-the default bar never triggered. Set `--cascade-min-logprob` by the `small_logprob`
-percentiles in `/stats`. Add `--cascade-stream-commit 16`
+`--upstream` for requests with `"model": "auto"` whose answers can be checked. A
+request with a JSON schema or tools is tried on the small model, and goes on to the
+large one if the reply does not match the schema
+([results](docs/results/cascade-formats.md)). A Beta posterior per
+`X-Softmaxx-Category` learns where the small attempt is worth its price, so hopeless
+categories go straight to the large model. **Free text goes to the large model**,
+because nothing can tell a bad small answer: how sure the small model is
+[hardly beat random routing with two real models](docs/results/cascade-real.md), and asking
+it twice pays only if it costs less than about a sixth as much. If you
+have graded your own small model and want it anyway, set `--cascade-min-logprob` by the
+`small_logprob` percentiles in `/stats`; replies less sure than that go on to the large
+model. With that bar, add `--cascade-stream-commit 16`
 so streamed requests relay the small model live once its first 16 tokens look
 confident instead of waiting for the whole reply
-([results](docs/results/cascade-streaming.md)). Requests with a JSON schema or
-tools also have the small reply checked against it, since a model can be sure of
-JSON that does not match ([results](docs/results/cascade-formats.md)). If the
+([results](docs/results/cascade-streaming.md)). If the
 small server is down or refuses a request, the large model answers; if it goes silent
 for twice its usual reply time (`--cascade-patience`), the large model is started
 beside it and the first good answer wins. A small model that got slower for good is

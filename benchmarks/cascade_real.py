@@ -222,7 +222,7 @@ def report(args) -> None:
     means = sorted(mean_logprob(r["response"]) for r in rows)
     print(f"\nmean logprob of the small model's answers: lowest {means[0]:.2f}, "
           f"median {statistics.median(means):.2f}, highest {means[-1]:.2f}")
-    bars = [("-1.0 (default)", -1.0)] + [
+    bars = [("-1.0 (the old default)", -1.0)] + [
         (f"{means[int(len(means) * part)]:.3f} ({part:.0%} below)", means[int(len(means) * part)])
         for part in (0.1, 0.3, 0.5, 0.7)
     ]

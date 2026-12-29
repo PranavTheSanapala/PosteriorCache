@@ -32,7 +32,7 @@ Take the first open item. Split it if it is larger than one session.
 - [ ] `softmaxx-compare` on a real GPU (needs a GPU; see [the guide](docs/gpu-benchmark.md))
 
 - [x] The learned semantic threshold works with labels that are right and with none of our judges. Tried models up to 14B as judge ([results](docs/results/semantic-real.md#a-larger-model-as-the-judge)): from 4B up they judge no better, and the threshold still served nothing at a 2% or 5% budget. Taken out, with its six flags
-- [ ] A cascade signal that is worth its price on real models: ask the small model twice and compare the answers, on the recorded questions of `benchmarks/cascade_real.py`. If that does not clearly beat random routing either, make the cascade opt in to a check of the answer itself (a schema, a grader) and stop offering logprobs as one
+- [x] A cascade signal that is worth its price on real models: asked the small model twice and compared ([results](docs/results/cascade-real.md#asking-the-small-model-twice)). 4 points better than random routing if it is 10x cheaper, worse from about 5x, and only for answers that can be compared. So the cascade now tries the small model only on what a schema can check; free text needs `--cascade-min-logprob`
 
 **Let someone judge it in five minutes**
 - [ ] `softmaxx-estimate requests.jsonl`: replay a team's own request log offline and report what the gateway would have saved, with the assumptions listed. No model needed, nothing leaves the machine. This answers the first question every user has
