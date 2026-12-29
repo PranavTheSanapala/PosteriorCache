@@ -263,7 +263,9 @@ def assumptions(e: Estimate) -> list[str]:
     if s.semantic_threshold is not None:
         out.append(
             "Reworded questions are matched by spelling, and some of those answers are wrong: on "
-            "real questions 4.5% of what the cache served, at 0.85 (docs/results/semantic-real.md)."
+            "real questions 4.5% of what the cache served, at 0.85 (docs/results/semantic-real.md). "
+            "Two questions that differ only in a number, such as an order number, can match, so "
+            "this column can look far better than it is."
         )
     if e.tokens_estimated:
         out.append(

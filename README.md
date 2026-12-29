@@ -65,6 +65,18 @@ The [results report](docs/report.md) collects the sweeps with figures.
 
 ![Prefix-cache hit rate by policy](docs/figures/cache-policies.svg)
 
+## Would it save you anything?
+
+Ask your own request log. Nothing is sent anywhere, and no model is needed:
+
+```bash
+softmaxx-estimate requests.jsonl --model-prices gpt-4o=2.5/10
+```
+
+It replays the log through the gateway's cache code and prints the calls, tokens and
+dollars that would have been saved, with what the numbers rest on. [How it works, which
+logs it reads, and how to record one](docs/estimate.md).
+
 ## Quick start
 
 ```bash
@@ -501,6 +513,8 @@ GPU-only, paying only the copy time.
 | `calibrate.py` | `softmaxx-calibrate`: fit cost-model constants to `vllm bench serve` runs ([guide](docs/calibration.md)) |
 | `loadgen.py` | `softmaxx-loadgen`: streaming TTFT/TPOT benchmark of any live OpenAI-compatible endpoint ([guide](docs/live-endpoint.md)) |
 | `compare.py` | `softmaxx-compare`: a real model server with and without the gateway ([guide](docs/gpu-benchmark.md)) |
+| `estimate.py` | `softmaxx-estimate`: what the gateway would have saved on your own request log ([guide](docs/estimate.md)) |
+| `requestlog.py` | Reads that log: plain bodies, OpenAI batch files, LiteLLM, Helicone |
 | `traces.py` | Loader for the Qwen Bailian production traces |
 | `plots.py` | Dependency-free SVG charts rebuilt from `docs/results/` tables (`benchmarks/make_figures.py`) |
 | `entrypoints.py` | Console-command wrappers: `--version` and the missing-extra hint |

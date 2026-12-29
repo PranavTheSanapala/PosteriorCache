@@ -7,6 +7,10 @@ minor versions.
 
 ## Unreleased
 
+- New: `softmaxx-estimate requests.jsonl` replays your own request log through the
+  gateway's cache code and reports the calls, tokens and dollars it would have saved. It
+  runs offline and reads plain request bodies, OpenAI batch files, LiteLLM payloads and
+  Helicone exports. See [docs/estimate.md](docs/estimate.md).
 - Changed: a model cascade tries its small model only on requests whose answers can be
   checked, those with a JSON schema or tools. Free text goes to the large model unless
   `--cascade-min-logprob` is set, which no longer has a default (it was -1.0, and with

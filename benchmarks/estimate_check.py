@@ -4,8 +4,7 @@
    and write the log a team would have: request, response, time, latency.
 2. Give that log to ``softmaxx-estimate``.
 3. Send the same traffic at the same moments through a running gateway (HTTP,
-   concurrent clients, some streaming) and compare what it served, request by
-   request count and token by token.
+   concurrent clients, some streaming) and compare the outcomes and tokens saved.
 
 The model is a stand-in, so this checks the replay (expiry, eviction, joined
 calls), not how repetitive real traffic is.

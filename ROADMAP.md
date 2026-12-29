@@ -35,7 +35,8 @@ Take the first open item. Split it if it is larger than one session.
 - [x] A cascade signal that is worth its price on real models: asked the small model twice and compared ([results](docs/results/cascade-real.md#asking-the-small-model-twice)). 4 points better than random routing if it is 10x cheaper, worse from about 5x, and only for answers that can be compared. So the cascade now tries the small model only on what a schema can check; free text needs `--cascade-min-logprob`
 
 **Let someone judge it in five minutes**
-- [ ] `softmaxx-estimate requests.jsonl`: replay a team's own request log offline and report what the gateway would have saved, with the assumptions listed. No model needed, nothing leaves the machine. This answers the first question every user has
+- [x] `softmaxx-estimate requests.jsonl`: replays a team's own request log offline and reports what the gateway would have saved, with the assumptions listed ([guide](docs/estimate.md)). On the same traffic it matched a running gateway's saved tokens exactly
+- [ ] Run `softmaxx-estimate` on a real team's log. So far it has only seen made-up traffic; whether real logs set temperature 0 often enough decides how useful the exact cache is
 - [ ] A live dashboard at `/dashboard`: hit rate, dollars saved, latency by outcome, queue, replicas, tenants. One static page reading `/stats`, in the shared brand, behind the same access rule
 - [ ] README cut to one screen before the first link: what it is, the real-model numbers, install, one command. The long tables move to docs
 - [ ] Mark every number in the README as measured on a real model, on a production trace, or simulated
