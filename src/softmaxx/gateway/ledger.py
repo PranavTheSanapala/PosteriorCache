@@ -47,6 +47,20 @@ GROUP_FIELDS = ("tenant", "model", "bucket")
 DAY_S = 86400.0
 
 
+def parse_prices(value: str | dict) -> dict[str, Price]:
+    """``model=in/out,...`` (or a config table of ``model = [in, out]``)."""
+    if isinstance(value, dict):
+        return {m: (float(p[0]), float(p[1])) for m, p in value.items()}
+    out = {}
+    for item in value.split(","):
+        if not item.strip():
+            continue
+        model, _, price = item.partition("=")
+        pin, _, pout = price.partition("/")
+        out[model.strip()] = (float(pin), float(pout or pin))
+    return out
+
+
 class SpendCapExceeded(Exception):
     """A tenant spent its dollar cap for the current window."""
 

@@ -14,7 +14,7 @@ from .cascade import CASCADE_POLICIES, CascadeBackend
 from .drain import serve
 from .embeddings import EmbeddingCache, EmbeddingService
 from .hedging import HedgePolicy
-from .ledger import SpendLedger
+from .ledger import SpendLedger, parse_prices
 from .reasoning import DIALECTS
 from .rerank import RERANK_MODES, RerankCache, RerankService
 from .response_cache import ResponseCache
@@ -519,7 +519,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument(
         "--model-prices",
-        type=_model_prices,
+        type=parse_prices,
         default=None,
         help="per-model $ per 1M tokens as model=input/output, comma list, matched by "
         "longest prefix (e.g. gpt-4o=2.5/10,gpt-4o-mini=0.15/0.6); other models use "
@@ -557,20 +557,6 @@ def _api_keys(value: str | dict) -> dict:
         return value
     pairs = (item.split("=", 1) for item in value.split(",") if item.strip())
     return {key.strip(): tenant.strip() for key, tenant in pairs}
-
-
-def _model_prices(value: str | dict) -> dict[str, tuple[float, float]]:
-    """``model=in/out,...`` (or a config table of ``model = [in, out]``)."""
-    if isinstance(value, dict):
-        return {m: (float(p[0]), float(p[1])) for m, p in value.items()}
-    out = {}
-    for item in value.split(","):
-        if not item.strip():
-            continue
-        model, _, price = item.partition("=")
-        pin, _, pout = price.partition("/")
-        out[model.strip()] = (float(pin), float(pout or pin))
-    return out
 
 
 def _floats(value, n: int, flag: str) -> list[float] | None:
@@ -721,7 +707,7 @@ def build_app(args: argparse.Namespace):
     ledger_flags = (args.usage_ledger, args.model_prices, args.tenant_daily_dollars, args.tenant_caps)
     ledger = (
         SpendLedger(
-            prices=_model_prices(args.model_prices) if args.model_prices else None,
+            prices=parse_prices(args.model_prices) if args.model_prices else None,
             default_price=(args.price_per_mtok, args.price_per_mtok),
             caps=args.tenant_caps,
             default_cap=args.tenant_daily_dollars,

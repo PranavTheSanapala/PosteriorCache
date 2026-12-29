@@ -38,6 +38,7 @@ softmaxx-loadgen = "softmaxx.entrypoints:loadgen"
 softmaxx-gateway = "softmaxx.entrypoints:gateway"
 softmaxx-compare = "softmaxx.entrypoints:compare"
 softmaxx-demo = "softmaxx.entrypoints:demo"
+softmaxx-estimate = "softmaxx.entrypoints:estimate"
 
 [tool.setuptools.dynamic]
 version = { attr = "softmaxx.__version__" }
