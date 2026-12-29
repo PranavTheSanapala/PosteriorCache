@@ -1,10 +1,10 @@
 import asyncio
 
 import pytest
+from cascades import cascade_with_bar
 
 from softmaxx.gateway.backends import MockBackend
 from softmaxx.gateway.cascade import (
-    CascadeBackend,
     current_category,
     default_accept,
     mean_logprob,
@@ -50,20 +50,21 @@ def test_default_accept_rules():
     assert not default_accept({"choices": [{"message": {"content": "hi"}, "finish_reason": "length"}]})
     assert not default_accept({"choices": [{"message": {"content": " "}, "finish_reason": "stop"}]})
     unsure = {"choices": [{**ok["choices"][0], "logprobs": {"content": [{"logprob": -3.0}]}}]}
-    assert not default_accept(unsure)
+    assert not default_accept(unsure, min_logprob=-1.0)
+    assert default_accept(unsure)  # without a bar, logprobs decide nothing
 
 
 def test_rejects_bad_config():
     small, large = pair(1.0)
     with pytest.raises(ValueError):
-        CascadeBackend(small, large, policy="random")
+        cascade_with_bar(small, large, policy="random")
     with pytest.raises(ValueError):
-        CascadeBackend(small, large, cost_ratio=1.5)
+        cascade_with_bar(small, large, cost_ratio=1.5)
 
 
 def test_good_small_model_answers_everything():
     small, large = pair(1.0)
-    c = CascadeBackend(small, large, small_model="s", large_model="l")
+    c = cascade_with_bar(small, large, small_model="s", large_model="l")
     replies = run(c, [body(f"q{i}") for i in range(20)])
     assert large.calls == 0 and small.calls == 20
     assert all(r["model"] == "s" for r in replies)
@@ -73,7 +74,7 @@ def test_good_small_model_answers_everything():
 
 def test_posterior_stops_trying_a_useless_small_model():
     small, large = pair(0.0)
-    c = CascadeBackend(small, large, cost_ratio=0.2)
+    c = cascade_with_bar(small, large, cost_ratio=0.2)
     run(c, [body(f"q{i}") for i in range(200)])
     st = c.cascade_stats()
     assert large.calls == 200
@@ -81,14 +82,14 @@ def test_posterior_stops_trying_a_useless_small_model():
     assert st["direct_large"] > 160
     # the always-try cascade wastes a small call on every request
     small2, large2 = pair(0.0)
-    run(CascadeBackend(small2, large2, policy="cascade"), [body(f"q{i}") for i in range(200)])
+    run(cascade_with_bar(small2, large2, policy="cascade"), [body(f"q{i}") for i in range(200)])
     assert small2.calls == 200
 
 
 def test_posteriors_are_per_category():
     small = MockBackend(time_scale=0, quality=lambda p: 1.0 if "easy" in p else 0.0)
     large = MockBackend(time_scale=0)
-    c = CascadeBackend(small, large, cost_ratio=0.2)
+    c = cascade_with_bar(small, large, cost_ratio=0.2)
     run(c, [body(f"easy {i}") for i in range(100)], category="faq")
     run(c, [body(f"hard {i}") for i in range(100)], category="code")
     acc = c.cascade_stats()["acceptance"]
@@ -98,7 +99,7 @@ def test_posteriors_are_per_category():
 
 def test_named_models_pass_through():
     small, large = pair(1.0)
-    c = CascadeBackend(small, large, small_model="s", large_model="l")
+    c = cascade_with_bar(small, large, small_model="s", large_model="l")
     run(c, [body("a", model="l"), body("b", model="s"), body("c", model="gpt-x")])
     assert small.calls == 1 and large.calls == 2
     assert c.counts["passthrough"] == 3
@@ -106,16 +107,16 @@ def test_named_models_pass_through():
 
 def test_baseline_policies():
     small, large = pair(0.0)
-    run(CascadeBackend(small, large, policy="large"), [body("a"), body("b")])
+    run(cascade_with_bar(small, large, policy="large"), [body("a"), body("b")])
     assert small.calls == 0 and large.calls == 2
     small, large = pair(0.0)
-    run(CascadeBackend(small, large, policy="small"), [body("a"), body("b")])
+    run(cascade_with_bar(small, large, policy="small"), [body("a"), body("b")])
     assert small.calls == 2 and large.calls == 0
 
 
 def test_relative_cost_counts_small_tokens_cheaply():
     small, large = pair(1.0)
-    c = CascadeBackend(small, large, cost_ratio=0.1)
+    c = cascade_with_bar(small, large, cost_ratio=0.1)
     run(c, [body("q")])
     assert c.relative_cost() == pytest.approx(0.1 * c.small_tokens)
 
@@ -125,11 +126,11 @@ def test_stream_replays_accepted_small_reply_or_relays_large():
         return [chunk async for chunk in c.stream({**b, "stream": True})]
 
     small, large = pair(1.0)
-    c = CascadeBackend(small, large)
+    c = cascade_with_bar(small, large)
     chunks = asyncio.run(collect(c, body("q")))
     assert chunks and small.calls == 1 and large.calls == 0
     small, large = pair(0.0)
-    c = CascadeBackend(small, large, policy="cascade")
+    c = cascade_with_bar(small, large, policy="cascade")
     chunks = asyncio.run(collect(c, body("q")))
     assert chunks and small.calls == 1 and large.calls == 1
     assert c.counts["escalated"] == 1
@@ -155,7 +156,7 @@ def _text(chunks):
 
 def test_early_commit_relays_confident_small_stream():
     small, large = pair(1.0)
-    c = CascadeBackend(small, large, stream_commit_tokens=2)
+    c = cascade_with_bar(small, large, stream_commit_tokens=2)
     b = {**body("q"), "max_tokens": 8}
     chunks = _stream(c, b)
     assert _text(chunks).startswith("mock reply") and large.calls == 0
@@ -167,7 +168,7 @@ def test_early_commit_relays_confident_small_stream():
 
 def test_early_commit_aborts_unsure_small_stream_and_escalates():
     small, large = pair(0.0)
-    c = CascadeBackend(small, large, policy="cascade", stream_commit_tokens=2)
+    c = cascade_with_bar(small, large, policy="cascade", stream_commit_tokens=2)
     chunks = _stream(c, {**body("q"), "max_tokens": 64})
     assert small.calls == 1 and large.calls == 1
     assert c.counts["escalated"] == 1 and c.counts["stream_aborted"] == 1
@@ -186,7 +187,7 @@ def approx_tokens_of(b):
 
 def test_early_commit_judges_short_replies_whole():
     small, large = pair(1.0)
-    c = CascadeBackend(small, large, stream_commit_tokens=100)
+    c = cascade_with_bar(small, large, stream_commit_tokens=100)
     chunks = _stream(c, body("q"))  # 4 tokens < 100: judged at the end
     assert chunks and large.calls == 0 and c.counts["stream_committed"] == 0
     assert c.counts["small_accepted"] == 1
@@ -205,7 +206,7 @@ def test_early_commit_cuts_first_token_latency():
 
     def make(n):
         small = MockBackend(CostModel(), time_scale=0.5, quality=lambda _p: 1.0)
-        return CascadeBackend(small, MockBackend(time_scale=0), stream_commit_tokens=n)
+        return cascade_with_bar(small, MockBackend(time_scale=0), stream_commit_tokens=n)
 
     buffered = asyncio.run(ttft(make(0)))
     early = asyncio.run(ttft(make(4)))
@@ -214,7 +215,7 @@ def test_early_commit_cuts_first_token_latency():
 
 def test_rejects_negative_commit_tokens():
     with pytest.raises(ValueError):
-        CascadeBackend(*pair(1.0), stream_commit_tokens=-1)
+        cascade_with_bar(*pair(1.0), stream_commit_tokens=-1)
 
 
 # -- gateway integration ----------------------------------------------------
@@ -227,7 +228,7 @@ from softmaxx.gateway.app import create_app  # noqa: E402
 def test_gateway_uses_category_header_and_reports_cascade():
     small = MockBackend(time_scale=0, quality=lambda p: 1.0 if "easy" in p else 0.0)
     large = MockBackend(time_scale=0)
-    cascade = CascadeBackend(small, large, cost_ratio=0.2)
+    cascade = cascade_with_bar(small, large, cost_ratio=0.2)
     client = TestClient(create_app(cascade))
     for i in range(30):
         client.post("/v1/chat/completions", json=body(f"easy {i}"),
@@ -249,7 +250,7 @@ def test_gateway_uses_category_header_and_reports_cascade():
 
 def test_cli_builds_mock_cascade():
     app = build_app(build_parser().parse_args(
-        ["--cascade-small", "mock", "--mock-time-scale", "0", "--cascade-cost-ratio", "0.2"]
+        ["--cascade-small", "mock", "--cascade-min-logprob", "-1", "--mock-time-scale", "0", "--cascade-cost-ratio", "0.2"]
     ))
     client = TestClient(app)
     r = client.post("/v1/chat/completions", json=body("hello"))
@@ -261,7 +262,7 @@ def test_cli_builds_mock_cascade():
 
 def test_cli_early_commit_streams_through_gateway():
     app = build_app(build_parser().parse_args([
-        "--cascade-small", "mock", "--mock-time-scale", "0",
+        "--cascade-small", "mock", "--cascade-min-logprob", "-1", "--mock-time-scale", "0",
         "--mock-small-quality", "1.0", "--cascade-stream-commit", "2",
         # Always try the small model: the default posterior policy draws from an
         # unseeded Beta(1, 1) and skips it ~10% of the time on a first request.
@@ -277,7 +278,7 @@ def test_cli_early_commit_streams_through_gateway():
 
 def test_cascade_passes_embeddings_to_a_tier_not_through_the_cascade():
     small, large = pair(0.9)
-    c = CascadeBackend(small, large, small_model="s", large_model="L", alias="auto")
+    c = cascade_with_bar(small, large, small_model="s", large_model="L", alias="auto")
     asyncio.run(c.embed({"model": "auto", "input": ["a", "b"]}))
     asyncio.run(c.embed({"model": "s", "input": ["a"]}))
     asyncio.run(c.embed({"model": "text-embedding-3-small", "input": ["a"]}))
@@ -292,10 +293,10 @@ def test_cascade_has_no_embed_when_no_tier_serves_it():
         async def complete(self, body):
             raise AssertionError
 
-    c = CascadeBackend(ChatOnly(), ChatOnly())
+    c = cascade_with_bar(ChatOnly(), ChatOnly())
     assert not hasattr(c, "embed")
     small, large = pair(0.9)
-    only_small = CascadeBackend(small, ChatOnly())
+    only_small = cascade_with_bar(small, ChatOnly())
     asyncio.run(only_small.embed({"model": "x", "input": "a"}))
     assert small.embed_calls == 1
 
@@ -310,7 +311,7 @@ def mixed_pair(unsure_every: int):
 
 @pytest.mark.parametrize("commit", [0, 2])
 def test_stats_show_how_sure_the_small_model_usually_is(commit):
-    c = CascadeBackend(*mixed_pair(5), policy="cascade", stream_commit_tokens=commit)
+    c = cascade_with_bar(*mixed_pair(5), policy="cascade", stream_commit_tokens=commit)
     assert c.cascade_stats()["small_logprob"] is None
     for i in range(20):
         _stream(c, {**body(f"q{i}"), "stream": True})
@@ -322,7 +323,7 @@ def test_stats_show_how_sure_the_small_model_usually_is(commit):
 
 @pytest.mark.parametrize("bar, warned", [(-3.0, 1), (-1.0, 0)])
 def test_warns_once_about_a_bar_that_stops_nothing(bar, warned, caplog):
-    c = CascadeBackend(*mixed_pair(5), policy="cascade", min_logprob=bar)
+    c = cascade_with_bar(*mixed_pair(5), policy="cascade", min_logprob=bar)
     run(c, [body(f"q{i}") for i in range(450)])
     found = [r for r in caplog.records if "--cascade-min-logprob" in r.getMessage()]
     assert len(found) == warned

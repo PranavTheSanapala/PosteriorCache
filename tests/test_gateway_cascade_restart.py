@@ -4,6 +4,7 @@ import asyncio
 import json
 
 import pytest
+from cascades import cascade_with_bar
 from fastapi.testclient import TestClient
 from test_gateway_cascade_patience import SILENT, Server, ask, virtual, warm
 
@@ -20,7 +21,7 @@ from softmaxx.gateway.snapshot import CacheSnapshotter
 
 def cascade(small=None, **kwargs):
     kwargs.setdefault("small_model", "tiny")
-    return CascadeBackend(small or Server("small", 0.5), Server("large", 2.0), **kwargs)
+    return cascade_with_bar(small or Server("small", 0.5), Server("large", 2.0), **kwargs)
 
 
 def taught(**kwargs) -> CascadeBackend:
@@ -219,7 +220,7 @@ def test_too_few_waits_are_added_to_after_the_restart(path):
 
 
 def gateway(path, *flags):
-    argv = ["--cascade-small", "mock", "--cascade-small-model", "tiny", "--mock-small-quality", "0"]
+    argv = ["--cascade-small", "mock", "--cascade-min-logprob", "-1", "--cascade-small-model", "tiny", "--mock-small-quality", "0"]
     argv += ["--mock-time-scale", "0", "--cache-snapshot", str(path), *flags]
     return TestClient(build_app(build_parser().parse_args(argv)))
 

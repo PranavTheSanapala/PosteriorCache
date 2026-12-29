@@ -10,13 +10,13 @@ from pathlib import Path
 
 import httpx
 import pytest
+from cascades import cascade_with_bar
 from fastapi.testclient import TestClient
 
 from softmaxx.gateway.__main__ import build_app, build_parser
 from softmaxx.gateway.app import create_app
 from softmaxx.gateway.cascade import (
     PATIENCE_SAMPLES,
-    CascadeBackend,
     _LargeTimes,
     current_category,
 )
@@ -108,7 +108,7 @@ async def ask(c, commit: int | None = None) -> tuple[str, float]:
 
 def cascade(small, large, commit: int | None = None, **kwargs):
     kwargs.setdefault("policy", "cascade")
-    return CascadeBackend(small, large, stream_commit_tokens=commit or 0, **kwargs)
+    return cascade_with_bar(small, large, stream_commit_tokens=commit or 0, **kwargs)
 
 
 async def warm(c, commit: int | None = None, n: int = PATIENCE_SAMPLES) -> None:
@@ -443,7 +443,7 @@ def test_gateway_reports_late_replies_as_slowness():
 
 
 def test_patience_flag():
-    flags = ["--cascade-small", "mock", "--cascade-patience", "3.5"]
+    flags = ["--cascade-small", "mock", "--cascade-min-logprob", "-1", "--cascade-patience", "3.5"]
     app = build_app(build_parser().parse_args(flags))
     with TestClient(app) as client:
         assert client.get("/stats").json()["cascade"]["patience"] == 3.5
@@ -855,13 +855,13 @@ def test_gateway_times_the_large_model_and_reports_it(stream):
 
 
 def test_refresh_large_flag():
-    flags = ["--cascade-small", "mock"]
+    flags = ["--cascade-small", "mock", "--cascade-min-logprob", "-1"]
     for extra, seconds in (([], 3600.0), (["--cascade-refresh-large", "60"], 60.0)):
         with TestClient(build_app(build_parser().parse_args(flags + extra))) as client:
             assert client.get("/stats").json()["cascade"]["refresh_large_s"] == seconds
 
 
 def test_time_large_flag():
-    flags = ["--cascade-small", "mock", "--cascade-time-large", "0.5"]
+    flags = ["--cascade-small", "mock", "--cascade-min-logprob", "-1", "--cascade-time-large", "0.5"]
     with TestClient(build_app(build_parser().parse_args(flags))) as client:
         assert client.get("/stats").json()["cascade"]["time_large"] == 0.5

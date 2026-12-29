@@ -209,7 +209,7 @@ async def gradual(share: float) -> dict:
     another ``OUTAGE_S``."""
     loop = asyncio.get_running_loop()
     small, large = Model("small", SMALL_S), Model("large", LARGE_S)
-    cascade = CascadeBackend(small, large, policy="cascade", clock=loop.time, time_large=share)
+    cascade = CascadeBackend(small, large, policy="cascade", min_logprob=-1.0, clock=loop.time, time_large=share)
     rows: list[tuple[float, float]] = []  # sent, latency
     dropped: list[float] = []  # when each request that the large model answered was sent
     rng, tasks = random.Random(0), []
@@ -246,7 +246,7 @@ async def upgraded(refresh_s: float) -> dict:
     loop = asyncio.get_running_loop()
     small, large = Model("small", SMALL_S), Model("large", LARGE_S)
     cascade = CascadeBackend(
-        small, large, policy="cascade", clock=loop.time, refresh_large_s=refresh_s
+        small, large, policy="cascade", min_logprob=-1.0, clock=loop.time, refresh_large_s=refresh_s
     )
     rows: list[tuple[float, float]] = []  # sent, latency
     rng, tasks = random.Random(0), []

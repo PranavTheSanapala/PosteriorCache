@@ -7,6 +7,13 @@ minor versions.
 
 ## Unreleased
 
+- Changed: a model cascade tries its small model only on requests whose answers can be
+  checked, those with a JSON schema or tools. Free text goes to the large model unless
+  `--cascade-min-logprob` is set, which no longer has a default (it was -1.0, and with
+  real models it let every answer through). To get the old behaviour back, set it to -1.
+  `--cascade-stream-commit` now needs it too. New in `/stats` and `/metrics`: `unchecked`,
+  how many requests skipped the small model for this reason. See
+  [docs/results/cascade-real.md](docs/results/cascade-real.md).
 - Removed: the semantic cache's learned threshold (`--semantic-max-error`,
   `--semantic-min-sim`, `--semantic-audit`, `--semantic-judge`,
   `--semantic-judge-min-sim`, `--semantic-restore-weight` and their metrics). On real

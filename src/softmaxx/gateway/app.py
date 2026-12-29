@@ -1945,6 +1945,10 @@ def render_prometheus(
             f'softmaxx_cascade_total{{route="small_accepted"}} {cs["small_accepted"]}',
             f'softmaxx_cascade_total{{route="escalated"}} {cs["escalated"]}',
             f'softmaxx_cascade_total{{route="direct_large"}} {cs["direct_large"]}',
+            "# HELP softmaxx_cascade_unchecked_total Requests sent straight to the large model "
+            "because nothing could check a small reply (free text without a logprob bar).",
+            "# TYPE softmaxx_cascade_unchecked_total counter",
+            f'softmaxx_cascade_unchecked_total {cs["unchecked"]}',
             "# HELP softmaxx_cascade_format_rejected_total Small replies escalated only for "
             "breaking the request's JSON format or tool schemas.",
             "# TYPE softmaxx_cascade_format_rejected_total counter",

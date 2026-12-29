@@ -178,7 +178,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--cascade-small",
         help="cheap model's OpenAI-compatible base URL (or 'mock'): requests for "
-        "--cascade-alias try it first and escalate to --upstream when unsure",
+        "--cascade-alias that ask for JSON or offer tools try it first, and go on to --upstream "
+        "if the reply does not match the schema. Free text goes to --upstream, unless "
+        "--cascade-min-logprob is set",
     )
     p.add_argument("--cascade-small-model", help="model name sent to the small upstream")
     p.add_argument("--cascade-large-model", help="model name sent to the large upstream")
@@ -195,17 +197,18 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--cascade-min-logprob",
         type=float,
-        default=-1.0,
-        help="mean token logprob below which a small reply is escalated. What is usual differs "
-        "by model: set it by the small_logprob percentiles in /stats (default %(default)s, "
-        "which a confident model never falls below)",
+        metavar="LOGPROB",
+        help="also try the small model on free text, and escalate a reply whose mean token "
+        "logprob is below this. A weak sign of a wrong answer: grade your own small model first. "
+        "What is usual differs by model, see small_logprob in /stats (default: off)",
     )
     p.add_argument(
         "--cascade-stream-commit",
         type=int,
         default=0,
         help="for streamed requests, relay the small model live once this many confident "
-        "tokens are seen (0 = wait for and judge the whole small reply)",
+        "tokens are seen (0 = wait for and judge the whole small reply); needs "
+        "--cascade-min-logprob",
     )
     p.add_argument(
         "--cascade-trust-formats",
@@ -635,6 +638,10 @@ def build_app(args: argparse.Namespace):
         )
     )
     if args.cascade_small:
+        if args.cascade_min_logprob is None and args.cascade_policy != "small":
+            if args.cascade_stream_commit:
+                raise SystemExit("--cascade-stream-commit needs --cascade-min-logprob, the bar "
+                                 "that the first tokens have to clear")
         if args.cascade_small == "mock":
             quality = args.mock_small_quality
             small = MockBackend(
