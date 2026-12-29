@@ -2,14 +2,14 @@
 
 Three ways to see the gateway work, from zero setup to a real model.
 
-## 1. In-process demo (no GPU, no server)
+## 1. One-command demo (no GPU, no model)
 
 ```bash
 pip install -e ".[gateway]"
 softmaxx-demo
 ```
 
-`softmaxx-demo` builds a gateway in front of the mock backend (whose
+`softmaxx-demo` starts a local gateway in front of the mock backend (whose
 latency follows the simulator's cost model) and sends 200 support-bot
 requests: a shared system prompt, twelve FAQ questions with Zipf popularity,
 paraphrases of some of them, one-off order questions nobody asks twice, and
@@ -17,11 +17,11 @@ paraphrases of some of them, one-off order questions nobody asks twice, and
 
 | outcome | requests | share | p50 latency |
 |---|---:|---:|---:|
-| hit | 149 | 74% | 1.6 ms |
-| miss | 42 | 21% | 29.5 ms |
-| semantic | 9 | 4% | 2.0 ms |
+| hit | 149 | 74% | 1.7 ms |
+| miss | 42 | 21% | 29.6 ms |
+| semantic | 9 | 4% | 1.7 ms |
 
-79% of requests never reached the model, and a hit answers about 18x faster
+79% of requests never reached the model, and a hit answers about 17x faster
 than a miss. The mock runs at `--time-scale 0.05`; with real model latency
 (hundreds of ms per miss) the gap is far wider. Add `--json` for the raw
 `/stats`.
