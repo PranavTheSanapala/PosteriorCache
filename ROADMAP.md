@@ -37,7 +37,7 @@ Take the first open item. Split it if it is larger than one session.
 **Let someone judge it in five minutes**
 - [x] `softmaxx-estimate requests.jsonl`: replays a team's own request log offline and reports what the gateway would have saved, with the assumptions listed ([guide](docs/estimate.md)). On the same traffic it matched a running gateway's saved tokens exactly
 - [ ] Run `softmaxx-estimate` on a real team's log. So far it has only seen made-up traffic; whether real logs set temperature 0 often enough decides how useful the exact cache is
-- [ ] A live dashboard at `/dashboard`: hit rate, dollars saved, latency by outcome, queue, replicas, tenants. One static page reading `/stats`, in the shared brand, behind the same access rule
+- [x] A live dashboard at `/dashboard` ([guide](docs/dashboard.md)): hit rate, dollars saved, latency by outcome, queue, model servers, tenants. A static page reading `/stats`, whose access rule it follows
 - [ ] README cut to one screen before the first link: what it is, the real-model numbers, install, one command. The long tables move to docs
 - [ ] Mark every number in the README as measured on a real model, on a production trace, or simulated
 

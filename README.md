@@ -109,7 +109,8 @@ it and it:
   schemas placed before the final user turn, which silently turn every request
   into a prefix-cache miss upstream; the gateway counts them in `/metrics`,
 - tags every response `X-Softmaxx: hit | semantic | miss | coalesced | bypass`, and
-  exposes `/stats` (JSON) and `/metrics` (Prometheus).
+  exposes `/stats` (JSON) and `/metrics` (Prometheus),
+- shows it all live at `/dashboard` ([guide](docs/dashboard.md)).
 
 ```bash
 pip install -e ".[gateway]"
