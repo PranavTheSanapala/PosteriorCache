@@ -73,6 +73,10 @@ Vectors from Qwen3-Embedding-0.6B on the same vLLM and CPU cores, no instruction
 | 0.75 | 14.4% | 10.3% |
 | 0.70 | 21.3% | 12.6% |
 
+- Measured before 2026-12-29, when this comparison too stopped matching questions whose
+  digits differ. Few of these questions contain any. In made-up support traffic it had
+  answered 89 of 291 questions about one order with the answer about another at 0.90, and
+  280 at 0.85; now none.
 - No threshold is safe. The most similar pairs are wrong about as often as those at
   0.85, because spelling is not meaning: "Why isn't my card working?" gets the answer to
   "Why isn't my **virtual** card working?", "**Where** are cards delivered to?" the

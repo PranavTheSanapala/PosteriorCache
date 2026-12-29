@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import re
 import time
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable
@@ -25,14 +24,6 @@ from typing import Any
 import numpy as np
 
 log = logging.getLogger(__name__)
-
-_DIGITS = re.compile(r"\d+")
-
-
-def digits_in(text: str) -> str:
-    """The digits of ``text`` in order. "Where is order 1041?" and "Where is order
-    1042?" mean nearly the same to an embedding model, and need two answers."""
-    return " ".join(_DIGITS.findall(text))
 
 
 class ServerEmbedder:

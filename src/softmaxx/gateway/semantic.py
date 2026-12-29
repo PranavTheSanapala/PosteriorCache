@@ -5,7 +5,8 @@ reset my password?" / "how can I reset my password"). An exact-match cache
 misses these. The semantic cache embeds the final user message and returns a
 cached response when cosine similarity to a previous message clears a
 threshold, but only among requests whose everything-else (model, system prompt,
-earlier turns, sampling settings, attached images) is identical.
+earlier turns, sampling settings, attached images) is identical, and
+never between questions with different numbers in them.
 
 The default embedder is a dependency-free hashed character n-gram vector,
 which catches rewordings and typos but not true paraphrases. With ``meaning``
@@ -72,6 +73,16 @@ def cosine(a: Vector, b: Vector) -> float:
     # fsum is exactly rounded, so the result does not change with Python's
     # sum() implementation (3.12+ compensates, 3.10/3.11 do not).
     return math.fsum(v * b.get(k, 0.0) for k, v in a.items())
+
+
+_DIGITS = re.compile(r"\d+")
+
+
+def digits_in(text: str) -> str:
+    """The digits of ``text`` in order. "Where is order 1041?" and "Where is order
+    1042?" are spelled nearly the same, and mean nearly the same to an embedding
+    model, but need two answers."""
+    return " ".join(_DIGITS.findall(text))
 
 
 def _scoped(parts: tuple[str, str] | None, namespace: str) -> tuple[str, str] | None:
@@ -217,13 +228,12 @@ class SemanticCache:
 
     def _parts(self, body: ChatRequest, namespace: str) -> tuple[str, str] | None:
         parts = _scoped(split_request(body), namespace)
-        if parts is None or self.meaning is None:
-            return parts
-        from .meaning import digits_in
-
+        if parts is None:
+            return None
         # Questions with other numbers in them, and vectors of another length
         # (the server changed its model), are never compared.
-        return f"{parts[0]}\x00{self.meaning.dims}\x00{digits_in(parts[1])}", parts[1]
+        dims = "" if self.meaning is None else self.meaning.dims
+        return f"{parts[0]}\x00{dims}\x00{digits_in(parts[1])}", parts[1]
 
     async def lookup(self, body: ChatRequest, namespace: str = "") -> tuple[ChatResponse, float] | None:
         """:meth:`get`, for either way of comparing questions."""

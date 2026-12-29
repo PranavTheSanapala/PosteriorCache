@@ -17,11 +17,11 @@ paraphrases of some of them, one-off order questions nobody asks twice, and
 
 | outcome | requests | share | p50 latency |
 |---|---:|---:|---:|
-| hit | 149 | 74% | 1.8 ms |
-| miss | 39 | 20% | 30.0 ms |
-| semantic | 12 | 6% | 2.0 ms |
+| hit | 149 | 74% | 1.6 ms |
+| miss | 42 | 21% | 29.5 ms |
+| semantic | 9 | 4% | 2.0 ms |
 
-80% of requests never reached the model, and a hit answers about 17x faster
+79% of requests never reached the model, and a hit answers about 18x faster
 than a miss. The mock runs at `--time-scale 0.05`; with real model latency
 (hundreds of ms per miss) the gap is far wider. Add `--json` for the raw
 `/stats`.
@@ -35,6 +35,7 @@ docker compose -f examples/docker-compose.yml up --build
 - Gateway on `http://localhost:8080` with two mock replicas, cache-aware
   routing, posterior admission, the semantic cache and a warm-restart snapshot
   on a named volume (restart the gateway container and the cache survives).
+- A live dashboard on `http://localhost:8080/dashboard` ([guide](dashboard.md)).
 - Prometheus on `http://localhost:9090`, scraping `/metrics` every 5 s. Useful
   queries: `rate(softmaxx_requests_total[1m])` by outcome,
   `softmaxx_saved_tokens_total`, and the latency histograms.

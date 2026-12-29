@@ -186,3 +186,24 @@ def test_snapshot_trims_to_capacity(tmp_path):
     assert small.load(tmp_path / "s") == 3
     assert small.get(body("question number 4")) is not None
     assert small.get(body("question number 0")) is None
+
+
+def test_questions_with_different_numbers_never_match():
+    cache = SemanticCache(threshold=0.5)
+    cache.put(body("My order #100123 shows status 3, why?"), {"a": 1})
+    assert cache.get(body("My order #100124 shows status 3, why?")) is None
+    assert cache.get(body("my order 100123 shows status 3 why")) is not None
+
+
+def test_a_file_from_before_that_rule_does_not_bring_the_old_matches_back(tmp_path):
+    cache = SemanticCache(threshold=0.5)
+    question = body("Where is order 1041?")
+    cache.put(question, {"a": 1})
+    path = tmp_path / "semantic.jsonl"
+    cache.save(path)
+    header, line = path.read_text().splitlines()
+    entry = json.loads(line) | {"ctx": split_request(question)[0]}  # as it was stored then
+    path.write_text(f"{header}\n{json.dumps(entry)}\n")
+    restored = SemanticCache(threshold=0.5)
+    restored.load(path)
+    assert restored.get(body("Where is order 1042?")) is None
