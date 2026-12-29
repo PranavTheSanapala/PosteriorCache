@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import itertools
 import json
 import logging
 import os
@@ -30,6 +31,7 @@ import random
 import re
 import statistics
 import urllib.request
+from dataclasses import dataclass
 
 import httpx
 
@@ -85,6 +87,17 @@ def chat(question: str, model: str = "auto") -> dict:
         "chat_template_kwargs": {"enable_thinking": False}}
 
 
+def sampled(q: dict, reply: dict) -> dict:
+    """What is kept of several answers to one question: text, length and mean logprob."""
+    rows = []
+    for choice in reply["choices"]:
+        logprobs = [t["logprob"] for t in choice["logprobs"]["content"]]
+        rows.append({"content": choice["message"]["content"], "tokens": len(logprobs),
+                     "finish_reason": choice["finish_reason"],
+                     "mean_logprob": round(statistics.fmean(logprobs), 4)})
+    return {**q, "prompt_tokens": reply["usage"]["prompt_tokens"], "samples": rows}
+
+
 async def record(args) -> None:
     done = set(load_answers(args.answers)) if os.path.exists(args.answers) else set()
     todo = [q for q in load_questions(args.per_set) if q["question"] not in done]
@@ -95,9 +108,15 @@ async def record(args) -> None:
             async def ask(q: dict) -> None:
                 async with limit:
                     body = {**chat(q["question"], args.model), "logprobs": True}
+                    if args.samples:
+                        body |= {"n": args.samples, "temperature": args.temperature}
                     r = await client.post(f"{args.base_url}/chat/completions", json=body)
                     r.raise_for_status()
                 reply = r.json()
+                if args.samples:
+                    out.write(json.dumps(sampled(q, reply)) + "\n")
+                    out.flush()
+                    return
                 choice = reply["choices"][0]
                 kept = [{"logprob": t["logprob"]} for t in choice["logprobs"]["content"]]
                 out.write(json.dumps({**q, "response": {
@@ -233,6 +252,110 @@ def report(args) -> None:
               f"{correct:.1%} correct at {cost:.0%} of the cost")
 
 
+def answer_of(content: str | None, finish_reason: str) -> float | None:
+    """The number an answer gives, or None if it was cut off and gives none yet."""
+    return final_number(content or "") if finish_reason == "stop" else None
+
+
+@dataclass(frozen=True)
+class Asked:
+    """What a question's recorded answers come down to, worked out once."""
+
+    small_right: bool
+    large_right: bool
+    small_tokens: int
+    large_tokens: int
+    logprob: float  # of the small model's first answer
+    # for each number of asks: (answers that agree with the first, tokens of the extra asks),
+    # once for every choice of extra answers
+    repeats: dict[int, list[tuple[int, int]]]
+
+
+def asked(small: dict, large: dict, again: dict) -> Asked:
+    choice = small["response"]["choices"][0]
+    first = answer_of(choice["message"]["content"], choice["finish_reason"])
+    # every ask pays for its prompt again
+    others = [(first is not None and answer_of(s["content"], s["finish_reason"]) == first,
+               again["prompt_tokens"] + s["tokens"]) for s in again["samples"]]
+    return Asked(
+        is_correct(small["response"], small["answer"]),
+        is_correct(large["response"], small["answer"]),
+        small["response"]["usage"]["total_tokens"],
+        large["response"]["usage"]["total_tokens"],
+        mean_logprob(small["response"]),
+        {asks: [(1 + sum(same for same, _ in some), sum(tokens for _, tokens in some))
+                for some in itertools.combinations(others, asks - 1)]
+         for asks in range(2, len(others) + 2)},
+    )
+
+
+def ask_again(rows: list[Asked], asks: int, needed: int, ratio: float) -> dict:
+    """Ask the small model ``asks`` times in all and keep its first answer if at least
+    ``needed`` of them give the same number, or else ask the large model."""
+    correct = cost = kept = kept_right = 0.0
+    for q in rows:
+        for agree, extra in q.repeats[asks]:
+            part = 1 / len(q.repeats[asks])
+            keep = agree >= needed
+            cost += part * ((q.small_tokens + extra) * ratio + (0 if keep else q.large_tokens))
+            correct += part * (q.small_right if keep else q.large_right)
+            kept += part * keep
+            kept_right += part * (keep and q.small_right)
+    n = len(rows)
+    return {"correct": correct / n, "cost": cost / sum(q.large_tokens for q in rows),
+            "escalated": 1 - kept / n, "kept_right": kept_right / kept if kept else 0.0}
+
+
+def by_logprob(rows: list[Asked], cost: float, ratio: float) -> float:
+    """Share correct when the logprob bar is placed to spend ``cost``."""
+    budget = cost * sum(q.large_tokens for q in rows) - ratio * sum(q.small_tokens for q in rows)
+    correct = 0
+    for q in sorted(rows, key=lambda q: q.logprob):  # the least sure ones are sent on first
+        budget -= q.large_tokens
+        correct += q.large_right if budget >= 0 else q.small_right
+    return correct / len(rows)
+
+
+def by_coin(rows: list[Asked], cost: float, ratio: float) -> float:
+    """Share correct when a random part goes straight to the large model and the rest to
+    the small one, for ``cost`` in all."""
+    cheap = ratio * sum(q.small_tokens for q in rows) / sum(q.large_tokens for q in rows)
+    low, high = (statistics.fmean(getattr(q, k) for q in rows) for k in ("small_right", "large_right"))
+    return low + min(1.0, max(0.0, (cost - cheap) / (1 - cheap))) * (high - low)
+
+
+def report_again(args) -> None:
+    small, large, again = (load_answers(p) for p in (args.small, args.large, args.again))
+    both = sorted(small.keys() & large.keys() & again.keys())
+    rows = [asked(small[q], large[q], again[q]) for q in both]
+    most = max(rows[0].repeats)
+    print(f"{len(rows)} questions")
+
+    def gains(some: list[Asked], asks: int, needed: int, ratio: float) -> tuple[dict, list[float]]:
+        r = ask_again(some, asks, needed, ratio)
+        return r, [r["correct"] - by_coin(some, r["cost"], ratio),
+                   r["correct"] - by_logprob(some, r["cost"], ratio)]
+
+    for ratio in args.cost_ratio:
+        print(f"\nsmall model's price: {ratio:g} of the large one's\n")
+        print("| the small model's answer is kept if | correct | points over a coin | "
+              "points over the logprob bar | cost | escalated | kept answers that are right |\n|"
+              + " --- |" * 7)
+        for asks in range(2, most + 1):
+            for needed in range(2, asks + 1):
+                r, values = gains(rows, asks, needed, ratio)
+                rng = random.Random(0)
+                draws = [gains(rng.choices(rows, k=len(rows)), asks, needed, ratio)[1]
+                         for _ in range(args.draws)]
+                cells = []
+                for value, column in zip(values, zip(*draws, strict=True), strict=True):
+                    column = sorted(column)
+                    low, high = (column[int(len(column) * part)] for part in (0.025, 0.975))
+                    cells.append(f"{100 * value:+.1f} ({100 * low:+.1f} to {100 * high:+.1f})")
+                print(f"| {needed} of {asks} answers agree | {r['correct']:.1%} | {' | '.join(cells)} "
+                      f"| {r['cost']:.0%} | {r['escalated']:.0%} | {r['kept_right']:.1%} |")
+
+
 def by_category(small: dict, large: dict, to_large: str, ratio: float) -> tuple[float, float]:
     """Share correct and cost when one category always goes to the large model and the
     rest to the small one, with no small call wasted."""
@@ -255,14 +378,25 @@ def main() -> None:
     rec.add_argument("--answers", required=True)
     rec.add_argument("--per-set", type=int, default=300)
     rec.add_argument("--concurrency", type=int, default=32)
+    rec.add_argument("--samples", type=int, default=0, metavar="N",
+                     help="draw N random answers to each question instead of the likeliest one")
+    rec.add_argument("--temperature", type=float, default=0.7, help="for --samples")
     rep = sub.add_parser("replay", help="send the recorded answers through the cascade")
     rep.add_argument("--small", required=True)
     rep.add_argument("--large", required=True)
     rep.add_argument("--cost-ratio", type=float, nargs="+", default=[0.1, 0.35])
     rep.add_argument("--seeds", type=int, default=10, help="question orders to average over")
+    two = sub.add_parser("ask-again", help="keep an answer if the small model gives it again")
+    two.add_argument("--small", required=True)
+    two.add_argument("--large", required=True)
+    two.add_argument("--again", required=True, help="recorded with --samples")
+    two.add_argument("--cost-ratio", type=float, nargs="+", default=[0.1, 0.35])
+    two.add_argument("--draws", type=int, default=200, help="resamplings for the 95%% ranges")
     args = ap.parse_args()
     if args.step == "record":
         asyncio.run(record(args))
+    elif args.step == "ask-again":
+        report_again(args)
     else:
         report(args)
 
