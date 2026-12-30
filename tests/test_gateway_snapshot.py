@@ -69,6 +69,19 @@ def test_corrupt_snapshot_is_skipped_not_fatal(tmp_path):
     assert ResponseCache().load(path) == 1  # overwritten with a good one on shutdown
 
 
+def test_a_folder_it_cannot_save_in_is_reported_at_the_start(tmp_path, caplog):
+    app, _ = gateway(tmp_path / "missing" / "cache.jsonl")
+    with TestClient(app) as client:
+        assert "a restart will lose it: No such file" in caplog.text
+        assert client.post("/v1/chat/completions", json=body()).status_code == 200
+
+
+def test_a_folder_it_can_save_in_is_not(tmp_path, caplog):
+    with TestClient(gateway(tmp_path / "cache.jsonl")[0]):
+        assert "cannot save" not in caplog.text
+        assert list(tmp_path.iterdir()) == []  # the check leaves nothing behind
+
+
 def test_snapshot_must_wrap_the_app_cache(tmp_path):
     with pytest.raises(ValueError):
         create_app(MockBackend(time_scale=0), ResponseCache(),

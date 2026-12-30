@@ -7,6 +7,8 @@ minor versions.
 
 ## Unreleased
 
+- New: a gateway that cannot write to the folder of its `--cache-snapshot` says so when it
+  starts. It used to say it at the first save, which can be the shutdown that loses the cache.
 - Changed: `softmaxx-gateway` and its container image no longer start without a model
   server. They used to fall back to the stand-in model, which looks like a working gateway
   but makes its answers up. Say `--upstream mock` (or `SOFTMAXX_UPSTREAM=mock`) to get it.

@@ -27,6 +27,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import tempfile
 import time
 from collections.abc import Iterator
 from typing import Any
@@ -225,7 +226,17 @@ class CacheSnapshotter:
             await asyncio.sleep(self.interval_s)
             await self.save_async()
 
+    def check_writable(self) -> None:
+        """Say at the start that saving will fail, not when the cache is already lost."""
+        for folder in {os.path.dirname(os.fspath(path)) or "." for _, _, path in self._targets() if path}:
+            try:
+                tempfile.TemporaryFile(dir=folder).close()
+            except OSError as exc:
+                log.warning("cannot save the cache in %s, a restart will lose it: %s",
+                            os.path.abspath(folder), exc.strerror)
+
     async def start(self) -> None:
+        self.check_writable()
         self.restore()
         if self.interval_s is not None:
             self._task = asyncio.create_task(self._run())
