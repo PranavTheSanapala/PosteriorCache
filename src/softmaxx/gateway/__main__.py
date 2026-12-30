@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import sys
 
 from ..costmodel import CostModel
 from ..entrypoints import add_version_flag
@@ -62,8 +63,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--config", help="TOML file with gateway settings; flags override it")
     p.add_argument(
         "--upstream",
-        default=os.environ.get("SOFTMAXX_UPSTREAM", "mock"),
-        help="OpenAI-compatible base URL (e.g. http://localhost:8000/v1), or 'mock'; "
+        default=os.environ.get("SOFTMAXX_UPSTREAM"),
+        help="OpenAI-compatible base URL (e.g. http://localhost:8000/v1), or 'mock' for a "
+        "stand-in with made-up answers (also read from SOFTMAXX_UPSTREAM); "
         "a comma-separated list puts the replica router in front of several servers",
     )
     p.add_argument(
@@ -590,7 +592,7 @@ def _meaning(args: argparse.Namespace):
 def build_app(args: argparse.Namespace):
     if args.read_pdfs and not pdf_text.available():
         raise SystemExit("--read-pdfs needs pypdfium2. Install it with: pip install pypdfium2")
-    if args.upstream == "mock":
+    if args.upstream in (None, "mock"):
         n = max(1, args.mock_replicas)
         scales = _floats(args.mock_replica_scales, n, "--mock-replica-scales") or [1.0] * n
         backends = [
@@ -773,8 +775,27 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     return args
 
 
+def check_upstream(upstream: str | None) -> None:
+    """Refuse to start without a model server. Falling back to the mock would look like
+    a working gateway, with status 200 and made-up answers."""
+    if not upstream:
+        raise SystemExit(
+            "Which model server should this gateway use? Name it with --upstream, for example\n"
+            "  softmaxx-gateway --upstream http://localhost:8000/v1\n"
+            "or try the gateway without a model server:\n"
+            "  softmaxx-gateway --upstream mock"
+        )
+    if upstream == "mock":
+        print("No model server: answers come from a stand-in and are made up.", file=sys.stderr)
+        return
+    for url in filter(None, (u.strip() for u in upstream.split(","))):
+        if not url.startswith(("http://", "https://")):
+            raise SystemExit(f"--upstream {url}: write the whole address, such as http://localhost:8000/v1")
+
+
 def main(argv: list[str] | None = None) -> None:
     args = parse_args(argv)
+    check_upstream(args.upstream)
     serve(
         build_app(args),
         host=args.host,

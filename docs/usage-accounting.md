@@ -53,7 +53,8 @@ cache save them". `--usage-ledger` keeps that ledger
 (`src/softmaxx/gateway/ledger.py`):
 
 ```bash
-softmaxx-gateway --api-keys sk-a=search,sk-b=support,sk-ops=ops \
+softmaxx-gateway --upstream http://localhost:8000/v1 \
+  --api-keys sk-a=search,sk-b=support,sk-ops=ops \
   --model-prices gpt-4o=2.5/10,gpt-4o-mini=0.15/0.6 \
   --tenant-daily-dollars 50 --ledger-admins ops \
   --usage-ledger /data/ledger.json

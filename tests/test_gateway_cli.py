@@ -38,3 +38,43 @@ def test_help_all_has_every_flag(capsys):
     for action in cli.build_parser()._actions:
         for option in set(action.option_strings) - config_only:
             assert option in out
+
+
+@pytest.fixture
+def started(monkeypatch):
+    """The upstreams of the gateways that ``main`` went on to serve."""
+    served = []
+    monkeypatch.delenv("SOFTMAXX_UPSTREAM", raising=False)
+    monkeypatch.setattr(cli, "build_app", lambda args: args.upstream)
+    monkeypatch.setattr(cli, "serve", lambda app, **kwargs: served.append(app))
+    return served
+
+
+def test_without_a_model_server_it_asks_for_one(started, monkeypatch):
+    for value in (None, ""):  # compose files pass an unset variable on as ""
+        if value is not None:
+            monkeypatch.setenv("SOFTMAXX_UPSTREAM", value)
+        with pytest.raises(SystemExit) as exc:
+            cli.main([])
+        assert "--upstream http://localhost:8000/v1" in exc.value.code
+        assert "--upstream mock" in exc.value.code
+    assert started == []
+
+
+def test_an_upstream_without_a_scheme_is_refused_at_the_start(started):
+    with pytest.raises(SystemExit) as exc:
+        cli.main(["--upstream", "http://a:8000/v1,localhost:8000/v1"])
+    assert "--upstream localhost:8000/v1" in exc.value.code
+    assert started == []
+
+
+def test_the_upstream_can_come_from_flag_variable_or_file(started, monkeypatch, tmp_path, capsys):
+    config = tmp_path / "gateway.toml"
+    config.write_text('upstream = "http://file:8000/v1"\n')
+    cli.main(["--config", str(config)])
+    monkeypatch.setenv("SOFTMAXX_UPSTREAM", "http://variable:8000/v1")
+    cli.main([])
+    assert "made up" not in capsys.readouterr().err
+    cli.main(["--upstream", "mock"])
+    assert "made up" in capsys.readouterr().err
+    assert started == ["http://file:8000/v1", "http://variable:8000/v1", "mock"]

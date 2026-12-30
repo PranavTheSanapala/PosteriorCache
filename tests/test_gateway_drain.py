@@ -65,7 +65,7 @@ def gateway():
         with socket.socket() as s:
             s.bind(("127.0.0.1", 0))
             port = s.getsockname()[1]
-        cmd = [sys.executable, "-m", "softmaxx.gateway", f"--port={port}", *flags]
+        cmd = [sys.executable, "-m", "softmaxx.gateway", "--upstream=mock", f"--port={port}", *flags]
         proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         procs.append(proc)
         url = f"http://127.0.0.1:{port}"

@@ -7,6 +7,9 @@ minor versions.
 
 ## Unreleased
 
+- Changed: `softmaxx-gateway` and its container image no longer start without a model
+  server. They used to fall back to the stand-in model, which looks like a working gateway
+  but makes its answers up. Say `--upstream mock` (or `SOFTMAXX_UPSTREAM=mock`) to get it.
 - Changed: `softmaxx-gateway --help` fits on one screen, with the flags most people need.
   `--help-all` lists every flag.
 - Changed: the README is one screen with the real-model numbers first. What it said about
