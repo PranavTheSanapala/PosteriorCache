@@ -12,6 +12,8 @@ minor versions.
 - Changed: the container image runs as user 10001 instead of root, and its working
   directory is `/data`, the only place it can write. A volume that an older image wrote to
   belongs to root: run `chown -R 10001:10001` on it once, or the gateway cannot save there.
+- Fixed: on Linux, the docker compose example could not reach a model server on the same
+  machine at `host.docker.internal`, the address the quickstart gives.
 - Changed: `softmaxx-gateway` and its container image no longer start without a model
   server. They used to fall back to the stand-in model, which looks like a working gateway
   but makes its answers up. Say `--upstream mock` (or `SOFTMAXX_UPSTREAM=mock`) to get it.
