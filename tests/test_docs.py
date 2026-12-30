@@ -1,6 +1,7 @@
 """Keep the documents honest: links that lead somewhere, results that say what they are."""
 
 import re
+import runpy
 from pathlib import Path
 
 import pytest
@@ -67,3 +68,14 @@ def test_the_first_table_of_the_readme_is_all_real_models():
     cited = set(re.findall(r"^\| \[[^]]+\]\(docs/results/([\w-]+\.md)\)", first_screen, re.M))
     real = sections(RESULTS / "README.md")["Real model"]
     assert cited and cited <= set(re.findall(r"^\| \[[^]]+\]\(([\w-]+\.md)\)", real, re.M))
+
+
+def test_the_readme_on_pypi_links_to_files_that_exist():
+    """PyPI has no files next to the README, so every link there has to be absolute."""
+    setup = runpy.run_path(str(ROOT / "setup.py"))
+    in_repo = f"{setup['REPO']}/blob/v{setup['version']()}/"
+    links = re.findall(r"\]\(([^)\s]+)\)", setup["packaged_readme"]())
+    assert [link for link in links if not link.startswith("https://")] == []
+    files = [link.removeprefix(in_repo).partition("#")[0] for link in links if link.startswith(in_repo)]
+    assert "docs/gateway.md" in files
+    assert [name for name in files if not (ROOT / name).exists()] == []

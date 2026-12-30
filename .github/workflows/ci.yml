@@ -35,7 +35,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: pip install build
+      - run: pip install build twine
       - run: python -m build
+      - run: twine check --strict dist/*  # that PyPI can show the description
       - name: Install the wheel in clean environments and drive every command
         run: python scripts/smoke_install.py dist/*.whl

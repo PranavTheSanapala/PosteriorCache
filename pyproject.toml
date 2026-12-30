@@ -4,9 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "softmaxx"
-dynamic = ["version"]
+dynamic = ["version", "readme"]  # the readme comes from setup.py
 description = "Research toolkit for cheaper, faster LLM inference: batching, KV/prefix caching, and cost-aware scheduling."
-readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "MIT" }
 dependencies = []
