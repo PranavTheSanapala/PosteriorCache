@@ -28,7 +28,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tests"))
 from pdf_files import make_pdf
 
-COMMANDS = ("bench", "calibrate", "gateway", "loadgen", "compare", "demo")
+COMMANDS = ("bench", "calibrate", "gateway", "loadgen", "compare", "demo", "estimate")
 
 
 def make_env(root: Path, name: str, requirement: str) -> Path:
