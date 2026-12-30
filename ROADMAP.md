@@ -48,7 +48,7 @@ Take the first open item. Split it if it is larger than one session.
 - [x] Release workflow that builds the wheel and a container image on a tag, tries both, and stops if the tag is not `v` plus the package version ([how to release](docs/releasing.md)). The image is now tested in CI too, and no longer runs as root
 - [ ] Publish from that workflow: PyPI, a container registry and the GitHub release (needs the owner's go-ahead)
 - [ ] v1.0.0: tag and GitHub release, once the first section is done
-- [ ] Guides for the LangChain, LlamaIndex and Vercel AI SDK clients, each run against the gateway in a test
+- [x] [Guides](docs/clients.md) for the LangChain, LlamaIndex and Vercel AI SDK clients, whose programs CI runs as printed against a real model. Trying them found that Vercel AI SDK agents failed after their first tool call (fixed), and that none of the three sends temperature 0 by itself, so none is cached until told to
 
 **Harden it**
 - [x] `/stats` and `/metrics` closed on a gateway with API keys; request size limit
