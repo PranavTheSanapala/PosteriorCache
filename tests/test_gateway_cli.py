@@ -78,3 +78,33 @@ def test_the_upstream_can_come_from_flag_variable_or_file(started, monkeypatch, 
     cli.main(["--upstream", "mock"])
     assert "made up" in capsys.readouterr().err
     assert started == ["http://file:8000/v1", "http://variable:8000/v1", "mock"]
+
+
+def test_a_profile_fills_in_what_neither_flag_nor_file_sets(tmp_path):
+    config = tmp_path / "gateway.toml"
+    config.write_text("batch_concurrency = 40\n")
+    plain = cli.parse_args([])
+    assert (plain.batch_concurrency, plain.upstream_timeout) == (16, 600)
+
+    batch = cli.PROFILES["batch"]
+    args = cli.parse_args(["--profile", "batch"])
+    assert {key: getattr(args, key) for key in batch} == batch
+    args = cli.parse_args(["--profile", "batch", "--config", str(config)])
+    assert (args.batch_concurrency, args.upstream_timeout) == (40, batch["upstream_timeout"])
+    args = cli.parse_args(["--profile", "batch", "--config", str(config), "--batch-concurrency", "8"])
+    assert args.batch_concurrency == 8
+
+
+def test_a_profile_can_be_named_in_the_file(tmp_path, capsys):
+    config = tmp_path / "gateway.toml"
+    config.write_text('profile = "batch"\n')
+    assert cli.parse_args(["--config", str(config)]).batch_concurrency == 128
+    config.write_text('profile = "bacth"\n')
+    with pytest.raises(SystemExit):
+        cli.parse_args(["--config", str(config)])
+    assert "unknown profile 'bacth'" in capsys.readouterr().err
+
+
+def test_every_profile_sets_real_flags():
+    known = {action.dest for action in cli.build_parser()._actions}
+    assert all(set(settings) <= known for settings in cli.PROFILES.values())

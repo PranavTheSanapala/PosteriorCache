@@ -20,6 +20,7 @@ Small Qwen3 models on CPUs. No GPU yet ([how to run one](../gpu-benchmark.md)).
 | [The gateway in front of vLLM](real-model.md) | At 60% repeats 1.45x requests per second and first token 40% sooner; with none, no clear change |
 | [Routing over two vLLM servers](routing-real.md) | Prompt tokens reused 44% to 70%, 47% more requests per second; nothing if every server can cache every prompt |
 | [The semantic cache on real questions](semantic-real.md) | By meaning it saves 12% of calls with 2.8% of the served answers wrong, or 36% with 4.4%; by spelling 4.5% with 4.5% |
+| [Batch jobs and the timeout](profiles-real.md) | 128 lines in flight instead of 16: 1.9x the speed. With the old 120 s timeout, 56 of 128 long answers were lost |
 | [The model cascade](cascade-real.md) | 2 to 4 points better than random routing at a 10x price gap, mostly worse at 3x: the small model does not know when it is wrong |
 
 ## Production trace

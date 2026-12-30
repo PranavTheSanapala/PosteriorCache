@@ -58,6 +58,11 @@ long a silent server is given: 600 seconds by default, as long as OpenAI's own c
 waits. A plain reply is silent until it is complete, so a shorter limit cuts off long
 answers. Lower it if you only stream and want a hung server noticed sooner.
 
+For a gateway that only runs offline jobs, `--profile batch` keeps 128 lines in flight
+instead of 16 and waits an hour for each. On a real vLLM that was nearly twice as fast
+([results](results/profiles-real.md)). Leave it off where people chat through the same
+model server.
+
 For reasoning models, `--reasoning-control openai|vllm|llamacpp|deepseek` lets
 Anthropic SDK clients set how much the model reasons
 ([docs](anthropic-api.md#how-much-the-model-reasons)).

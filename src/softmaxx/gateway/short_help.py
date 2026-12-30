@@ -43,6 +43,7 @@ COMMON: dict[str, dict[str, str]] = {
         "--host": "address to listen on; 0.0.0.0 for all",
         "--port": "port to listen on",
         "--config": "TOML file with any of these settings",
+        "--profile": "'batch' sets better defaults for a gateway that only runs offline jobs",
     },
 }
 

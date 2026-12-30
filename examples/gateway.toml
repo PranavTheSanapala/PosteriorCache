@@ -1,6 +1,7 @@
 # softmaxx-gateway --config examples/gateway.toml
 [gateway]
 upstream = "http://localhost:8000/v1"   # vLLM / SGLang / any OpenAI-compatible server
+# profile = "batch"          # defaults for a gateway that only runs offline jobs
 upstream_timeout = 600      # seconds of silence before giving up on the upstream
 host = "0.0.0.0"
 port = 8080

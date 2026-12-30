@@ -37,6 +37,12 @@ def positive_seconds(raw: str) -> float:
 
 SMALL_TIMEOUT = 120.0  # seconds a cascade waits for its small model unless told otherwise
 
+# Settings that change together for one kind of work. Each value has a measurement behind
+# it (docs/results/profiles-real.md); a kind of work that needs none has no profile.
+PROFILES: dict[str, dict[str, object]] = {
+    "batch": {"batch_concurrency": 128, "upstream_timeout": 3600.0},
+}
+
 
 def load_config(path: str) -> dict:
     """Read gateway settings from a TOML file; keys match the CLI flags
@@ -64,6 +70,15 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--help-all", action="help", help="show every flag")
     add_version_flag(p)
     p.add_argument("--config", help="TOML file with gateway settings; flags override it")
+    p.add_argument(
+        "--profile",
+        choices=sorted(PROFILES),
+        help="other defaults for one kind of work; flags and --config override them. "
+        + "; ".join(
+            f"{name}: " + ", ".join(f"--{k.replace('_', '-')} {v:g}" for k, v in settings.items())
+            for name, settings in sorted(PROFILES.items())
+        ),
+    )
     p.add_argument(
         "--upstream",
         default=os.environ.get("SOFTMAXX_UPSTREAM"),
@@ -769,13 +784,18 @@ def build_app(args: argparse.Namespace):
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = build_parser()
     args = parser.parse_args(argv)
+    config = {}
     if args.config:
         config = load_config(args.config)
         known = {a.dest for a in parser._actions}
         unknown = set(config) - known
         if unknown:
             parser.error(f"unknown config keys: {', '.join(sorted(unknown))}")
-        parser.set_defaults(**config)
+    profile = args.profile or config.get("profile")
+    if profile is not None and profile not in PROFILES:
+        parser.error(f"unknown profile {profile!r} in {args.config} (known: {', '.join(sorted(PROFILES))})")
+    if config or profile:
+        parser.set_defaults(**{**PROFILES.get(profile, {}), **config})
         args = parser.parse_args(argv)  # explicit flags still win
     return args
 
