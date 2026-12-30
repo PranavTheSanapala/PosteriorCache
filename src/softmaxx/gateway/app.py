@@ -121,6 +121,7 @@ from .responses import (
     ResponseStream,
     chat_to_response,
     new_id,
+    resolve_references,
     responses_to_chat,
 )
 from .responses import error_body as responses_error
@@ -1232,6 +1233,8 @@ def create_app(
                         "previous_response_id", "previous_response_not_found",
                     )
                 history = found.conversation
+            if isinstance(body, dict) and "input" in body:
+                body["input"] = resolve_references(body["input"], lambda i: responses.item(i, owner))
             chat_body, conversation = responses_to_chat(body, history, reasoning_control)
         except BadResponsesRequest as exc:
             return JSONResponse(responses_error(str(exc), exc.param, exc.code), status_code=400)

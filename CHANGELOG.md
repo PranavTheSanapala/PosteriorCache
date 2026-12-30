@@ -7,6 +7,9 @@ minor versions.
 
 ## Unreleased
 
+- Fixed: agents built on the Vercel AI SDK's OpenAI provider failed with a 400 after their
+  first tool call. It sends earlier items of a conversation as `item_reference`, which
+  `/v1/responses` now looks up among the stored responses.
 - New: a gateway that cannot write to the folder of its `--cache-snapshot` says so when it
   starts. It used to say it at the first save, which can be the shutdown that loses the cache.
 - Changed: the container image runs as user 10001 instead of root, and its working

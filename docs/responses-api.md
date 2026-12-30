@@ -30,6 +30,7 @@ the default temperature is 1.
 | `input_audio` | `input_audio`, see [audio.md](audio.md) |
 | images and PDFs in a `function_call_output` | the user message after the `tool` messages, labelled with the call id |
 | `function_call`, `function_call_output` items | `tool_calls`, `tool` messages |
+| `item_reference` | the item it names, from a [stored response](#stored-conversations) |
 | `reasoning` items | `reasoning_content` / `reasoning` ([below](#reasoning)) |
 | function `tools`, `tool_choice` | same, nested under `function` |
 | `text.format`, `text.verbosity`, `reasoning.effort` | `response_format`, `verbosity`, `reasoning_effort` |
@@ -60,8 +61,9 @@ with a field of its own; `--reasoning-control deepseek` uses it for effort
 
 ## Stored conversations
 
-Finished responses are kept so that `previous_response_id` can continue them and
-`GET` / `DELETE /v1/responses/{id}` work. The semantics follow
+Finished responses are kept so that `previous_response_id` can continue them,
+`item_reference` can point at their items (the Vercel AI SDK does this after a tool
+call) and `GET` / `DELETE /v1/responses/{id}` work. The semantics follow
 [OpenAI's](https://developers.openai.com/api/docs/guides/conversation-state?api-mode=responses):
 
 * kept for 30 days by default (`--response-store-days`), unless `store: false`,
@@ -111,7 +113,7 @@ the 30 days. Without `--cache-snapshot` the store is memory only.
 
 Refused with a 400 naming the field, not silently dropped: hosted tools (web
 search, file search, code interpreter, MCP), `background`, `conversation`,
-`prompt` templates, `item_reference`, and `input_file` with a `file_url` or
+`prompt` templates, and `input_file` with a `file_url` or
 `file_id`, or with `file_data` that is neither a PDF nor UTF-8 text (Word
 files, spreadsheets).
 `/v1/responses/{id}/input_items` is not served.
