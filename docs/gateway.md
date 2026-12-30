@@ -207,6 +207,11 @@ requests ([docs](usage-accounting.md#spend-ledger-and-daily-dollar-caps)).
 
 `docker build -t softmaxx . && docker run -p 8080:8080 -e SOFTMAXX_UPSTREAM=http://host:8000/v1 softmaxx`
 
+The image does not run as root (user 10001) and works on a read-only disk. It can write
+only to `/data`, which is also its working directory: mount a volume there and add
+`softmaxx-gateway --host 0.0.0.0 --cache-snapshot cache.jsonl` to keep the cache across
+restarts. A folder of your own mounted there has to be writable for that user.
+
 ## Try it in 30 seconds
 
 No GPU or server needed: `softmaxx-demo` sends a

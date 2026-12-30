@@ -40,3 +40,14 @@ jobs:
       - run: twine check --strict dist/*  # that PyPI can show the description
       - name: Install the wheel in clean environments and drive every command
         run: python scripts/smoke_install.py dist/*.whl
+
+  image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: docker build -t softmaxx .
+      - name: Run the image without root on a read-only disk, stop it, start it again
+        run: python scripts/smoke_image.py softmaxx
