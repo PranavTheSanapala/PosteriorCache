@@ -8,8 +8,6 @@ tag of the version it describes.
 import re
 from pathlib import Path
 
-from setuptools import setup
-
 ROOT = Path(__file__).resolve().parent
 REPO = "https://github.com/PranavTheSanapala/softmaxx"
 
@@ -26,4 +24,6 @@ def packaged_readme() -> str:
 
 
 if __name__ == "__main__":
+    from setuptools import setup  # here, because the tests read this file without it
+
     setup(long_description=packaged_readme(), long_description_content_type="text/markdown")
