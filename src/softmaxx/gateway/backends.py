@@ -387,7 +387,7 @@ class OpenAICompatibleBackend:
     COUNT_RETRY = 600.0  # how long to leave a server alone that has no tokenizer endpoint
     IDLE_CONNECTIONS = 100  # kept open for reuse between bursts
 
-    def __init__(self, base_url: str, api_key: str | None = None, timeout: float = 120.0):
+    def __init__(self, base_url: str, api_key: str | None = None, timeout: float = 600.0):
         import httpx
 
         headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}

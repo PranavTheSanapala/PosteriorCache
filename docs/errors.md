@@ -13,7 +13,7 @@ it to Anthropic's shape, so both SDKs raise their usual exceptions.
 | Model server failed (5xx) | the server's own | the server's own, with its message |
 | Model server refused the gateway's API key (401, 403, 407) | 502 | `upstream_auth` |
 | Model server unreachable | 502 | `upstream_unreachable` |
-| Model server silent for `--upstream-timeout` seconds (default 120) | 504 | `upstream_timeout` |
+| Model server silent for `--upstream-timeout` seconds (default 600) | 504 | `upstream_timeout` |
 
 - With several replicas, a 5xx, a 429 or a connection failure is first retried
   on another replica. The table describes what is left when that fails too.

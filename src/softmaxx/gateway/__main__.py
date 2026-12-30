@@ -35,6 +35,9 @@ def positive_seconds(raw: str) -> float:
     return value
 
 
+SMALL_TIMEOUT = 120.0  # seconds a cascade waits for its small model unless told otherwise
+
+
 def load_config(path: str) -> dict:
     """Read gateway settings from a TOML file; keys match the CLI flags
     with dashes as underscores (``admission_threshold = 0.3``)."""
@@ -71,10 +74,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--upstream-timeout",
         type=positive_seconds,
-        default=120.0,
+        default=600.0,
         metavar="SECONDS",
         help="give up on an upstream that is silent this long: the whole wait for a plain "
-        "reply, the gap between chunks for a streamed one (default: 120)",
+        "reply, the gap between chunks for a streamed one (default: 600, as long as OpenAI's "
+        "own client waits)",
     )
     p.add_argument(
         "--reasoning-control",
@@ -226,7 +230,8 @@ def build_parser() -> argparse.ArgumentParser:
         type=positive_seconds,
         metavar="SECONDS",
         help="like --upstream-timeout, for the small upstream: how long a request waits for "
-        "it before the large model takes over (default: same as --upstream-timeout)",
+        "it before the large model takes over (default: --upstream-timeout, but at most "
+        f"{SMALL_TIMEOUT:g}, so that the large model still has time to answer)",
     )
     p.add_argument(
         "--cascade-patience",
@@ -644,7 +649,7 @@ def build_app(args: argparse.Namespace):
             small = OpenAICompatibleBackend(
                 args.cascade_small,
                 os.environ.get("SOFTMAXX_SMALL_API_KEY"),
-                args.cascade_small_timeout or args.upstream_timeout,
+                args.cascade_small_timeout or min(args.upstream_timeout, SMALL_TIMEOUT),
             )
         backend = CascadeBackend(
             small,

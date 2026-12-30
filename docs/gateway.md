@@ -54,7 +54,9 @@ versus 4% with FIFO ([results](results/gateway-scheduling.md)).
 
 A model server's own errors reach the client with their status and message, in
 streams too ([errors.md](errors.md)). `--upstream-timeout` sets how
-long a silent server is given.
+long a silent server is given: 600 seconds by default, as long as OpenAI's own client
+waits. A plain reply is silent until it is complete, so a shorter limit cuts off long
+answers. Lower it if you only stream and want a hung server noticed sooner.
 
 For reasoning models, `--reasoning-control openai|vllm|llamacpp|deepseek` lets
 Anthropic SDK clients set how much the model reasons
