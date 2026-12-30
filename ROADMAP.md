@@ -44,7 +44,7 @@ Take the first open item. Split it if it is larger than one session.
 **Let someone adopt it**
 - [x] README links that work on PyPI too: the packaged copy links to GitHub at the tag of its version, and CI checks that PyPI can show it
 - [x] A first start that explains itself: `--help` on one screen instead of 357 lines (`--help-all` for the rest), and no silent fallback to made-up answers when `--upstream` is missing
-- [ ] Defaults and `--profile` presets that a measurement supports, against a real server. Candidates: `batch` with more than 16 lines in flight and a longer `--upstream-timeout`; `chat` with hedging and `--orphan-policy posterior`. The 120 s timeout may be too short for everyone: OpenAI's own client waits 600 s. No `rag` preset unless something other than the defaults turns out to help
+- [x] Defaults and `--profile` presets that a measurement supports ([results](docs/results/profiles-real.md)): `--profile batch` runs jobs 1.9x as fast on a real vLLM, and the default timeout went from 120 to 600 s after the old one lost 56 of 128 long answers. No `chat` or `rag` preset: the candidates would change nothing for streamed chat
 - [ ] Release workflow that builds the wheel and a container image on a tag, and stops if the tag is not `v` plus the package version (the links on PyPI point at that tag) (publishing to PyPI and a registry needs the owner's go-ahead)
 - [ ] v1.0.0: tag and GitHub release, once the first section is done
 - [ ] Guides for the LangChain, LlamaIndex and Vercel AI SDK clients, each run against the gateway in a test
