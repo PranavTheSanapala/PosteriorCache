@@ -7,6 +7,8 @@ minor versions.
 
 ## Unreleased
 
+- New: [a guide](docs/clients.md) for LangChain, LlamaIndex and the Vercel AI SDK, with one
+  complete program for each. CI runs them as printed against a real model.
 - Fixed: agents built on the Vercel AI SDK's OpenAI provider failed with a 400 after their
   first tool call. It sends earlier items of a conversation as `item_reference`, which
   `/v1/responses` now looks up among the stored responses.

@@ -1,0 +1,10 @@
+{
+  "private": true,
+  "description": "The AI SDK for test_clients.py",
+  "dependencies": {
+    "@ai-sdk/openai": "4.0.145",
+    "@ai-sdk/openai-compatible": "3.0.112",
+    "ai": "7.1.23",
+    "zod": "4.6.7"
+  }
+}

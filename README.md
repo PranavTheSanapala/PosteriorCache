@@ -27,7 +27,7 @@ Then put it in front of your own server, and watch it at `localhost:8080/dashboa
 softmaxx-gateway --upstream http://localhost:8000/v1
 ```
 
-[Quickstart](docs/quickstart.md) · [Everything the gateway does](docs/gateway.md) · [All results](docs/results/README.md)
+[Quickstart](docs/quickstart.md) · [LangChain, LlamaIndex, Vercel AI SDK](docs/clients.md) · [Everything the gateway does](docs/gateway.md) · [All results](docs/results/README.md)
 
 ## Would it save you anything?
 

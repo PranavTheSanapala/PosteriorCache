@@ -171,6 +171,9 @@ or the large one gets faster
 
 ## Other APIs, usage and spend
 
+**LangChain, LlamaIndex and the Vercel AI SDK**: a complete program for each, and the
+settings they need for the cache to work ([clients.md](clients.md)).
+
 **Anthropic clients too**: `POST /v1/messages` serves the Anthropic Messages API
 (tools, images, streaming events) by translating to chat completions, so both
 SDKs share one cache, one scheduler and one set of tenant keys. Message Batches

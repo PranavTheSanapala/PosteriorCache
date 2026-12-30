@@ -53,7 +53,8 @@ softmaxx-gateway --config examples/gateway.toml
 softmaxx-demo --url http://localhost:8080
 ```
 
-Then point your application's OpenAI base URL at `http://localhost:8080/v1`.
+Then point your application's OpenAI base URL at `http://localhost:8080/v1`
+([with LangChain, LlamaIndex or the Vercel AI SDK](clients.md)).
 To measure what the gateway changes on your model server, use
 `softmaxx-compare` ([gpu-benchmark.md](gpu-benchmark.md)); for one endpoint on
 its own, `softmaxx-loadgen` ([live-endpoint.md](live-endpoint.md)); to fit the simulator's cost model to
