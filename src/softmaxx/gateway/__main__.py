@@ -22,6 +22,7 @@ from .responses import ResponseStore
 from .router import POLICIES, ReplicaRouter
 from .scheduler import DeadlineScheduler
 from .semantic import SemanticCache
+from .short_help import CommonHelp
 from .snapshot import CacheSnapshotter
 from .tenants import TenantLimiter
 
@@ -54,7 +55,9 @@ def _model_ids(value: str | list[str] | None) -> list[str] | None:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(description="OpenAI-compatible caching gateway")
+    p = argparse.ArgumentParser(description="OpenAI-compatible caching gateway", add_help=False)
+    p.add_argument("-h", "--help", action=CommonHelp, help="show the flags most people need")
+    p.add_argument("--help-all", action="help", help="show every flag")
     add_version_flag(p)
     p.add_argument("--config", help="TOML file with gateway settings; flags override it")
     p.add_argument(

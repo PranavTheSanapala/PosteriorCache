@@ -7,6 +7,8 @@ minor versions.
 
 ## Unreleased
 
+- Changed: `softmaxx-gateway --help` fits on one screen, with the flags most people need.
+  `--help-all` lists every flag.
 - Changed: the README is one screen with the real-model numbers first. What it said about
   each flag is now in [docs/gateway.md](docs/gateway.md), and
   [docs/results/README.md](docs/results/README.md) lists every result by what it was

@@ -39,6 +39,8 @@ curl localhost:8080/v1/chat/completions -H 'content-type: application/json' \
   -d '{"model":"m","messages":[{"role":"user","content":"What is KV caching?"}],"temperature":0}'
 ```
 
+`softmaxx-gateway --help` shows the flags most people need, `--help-all` every one.
+
 ## Overload protection
 
 `--max-concurrency N` caps backend calls in flight and queues the rest in the
