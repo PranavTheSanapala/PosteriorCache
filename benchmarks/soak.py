@@ -256,10 +256,11 @@ class Wrong(Exception):
 class Clients:
     """Each method is one kind of client; it returns how the request ended."""
 
-    def __init__(self, base: str, rng: random.Random, all_parts: bool = False) -> None:
+    def __init__(self, base: str, rng: random.Random, all_parts: bool = False,
+                 new_tenants: bool = True) -> None:
         import httpx
 
-        self.rng, self.all_parts = rng, all_parts
+        self.rng, self.all_parts, self.new_tenants = rng, all_parts, new_tenants
         self.kinds = self.KINDS | (self.MORE_KINDS if all_parts else {})
         self.asked_by: collections.Counter[tuple[str, str]] = collections.Counter()  # (tenant, tag)
         self.outcomes: collections.Counter[str] = collections.Counter()
@@ -286,11 +287,13 @@ class Clients:
 
     def sender(self, question: str) -> dict[str, str]:
         """The headers of a client: which tenant it belongs to. Most are from a few
-        shops, one is far over its limit, and some were never seen before."""
+        shops, one is far over its limit, and some were never seen before (or, with
+        ``--no-new-tenants``, share one name)."""
         if not self.all_parts:
             return {}
         roll = self.rng.random()
-        tenant = f"shop {self.rng.randrange(5)}" if roll < 0.7 else "greedy" if roll < 0.98 else f'guest "{self.asked}"'
+        guest = f'guest "{self.asked if self.new_tenants else 0}"'
+        tenant = f"shop {self.rng.randrange(5)}" if roll < 0.7 else "greedy" if roll < 0.98 else guest
         self.asked_by[tenant, tag(question)] += 1
         return {"X-Softmaxx-Tenant": tenant, "X-Softmaxx-Category": tenant}
 
@@ -501,7 +504,7 @@ async def soak(args, gateway: subprocess.Popen, base: str, servers: list[str], o
     import httpx
 
     rng = random.Random(args.seed)
-    clients = Clients(base, rng, args.all_parts)
+    clients = Clients(base, rng, args.all_parts, not args.no_new_tenants)
     ended: collections.Counter[str] = collections.Counter()
     problems: collections.Counter[str] = collections.Counter()
     running: set[asyncio.Task] = set()
@@ -602,6 +605,8 @@ def main() -> None:
     p.add_argument("--rate", type=float, default=60, help="requests per second between the bursts")
     p.add_argument("--all-parts", action="store_true",
                    help="also tenants, the model cascade, the semantic cache by meaning, and PDFs")
+    p.add_argument("--no-new-tenants", action="store_true",
+                   help="with --all-parts: no tenant names never seen before, to tell their memory from the rest")
     p.add_argument("--every", type=float, default=10, help="seconds between two looks at the gateway")
     p.add_argument("--seed", type=int, default=1)
     p.add_argument("--out", default="soak.jsonl")
