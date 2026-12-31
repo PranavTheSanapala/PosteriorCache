@@ -57,7 +57,7 @@ Take the first open item. Split it if it is larger than one session.
 - [x] Gateway cost per streamed token: 75 to about 40 microseconds of CPU without the `BaseHTTPMiddleware` layer, some 25,000 tokens a second per process
 - [x] Soak the parts that were switched off: tenants, cascade, semantic cache, PDF reading ([results](docs/results/soak.md#the-parts-a-plain-gateway-leaves-off-dec-31-2026)). Found calls that ran on after their client had left, a semantic cache that one failure switched off, a metrics page a tenant's name could break, and names that piled up. All fixed. Memory still rises: finished batches, new tenant names and tables with a limit explain part of it
 - [ ] Break down the 28 MB an hour that memory rises with `soak.py --all-parts`: new tenant names explain about 6. Give the soak a run without new names to compare
-- [ ] Without `--api-keys` a tenant is named by its bearer key, so that key shows up on `/stats`, `/metrics` and in the ledger. Show a short hash instead
+- [x] Without `--api-keys` a tenant was named by its bearer key, so that key showed up on `/stats`, `/metrics` and in the ledger. It is a short hash of the key now, which nobody else can claim
 - [ ] Per-tenant limits on uploads and open batches
 - [ ] Shared cache for several gateway processes (Redis), so scaling out does not split the hit rate
 

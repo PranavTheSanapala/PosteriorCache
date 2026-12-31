@@ -26,16 +26,32 @@ computed from the bucket's refill rate.
 
 from __future__ import annotations
 
+import hashlib
 import math
+import re
 import time
 from collections import OrderedDict
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 
 TENANT_HEADER = "X-Softmaxx-Tenant"
 ANONYMOUS = "anonymous"
 OTHERS = "(others)"
 MAX_TENANTS = 10_000
+_KEY_NAME = re.compile(r"key-[0-9a-f]{12}")
+
+
+def key_name(key: str) -> str:
+    """What a tenant without a name is called: a short hash of its API key. Names
+    are shown on ``/stats`` and written to the ledger, where the key must not be."""
+    return f"key-{hashlib.sha256(key.encode()).hexdigest()[:12]}"
+
+
+def with_key_names(names: Iterable[str]) -> dict[str, str]:
+    """Each configured tenant name under itself and under its :func:`key_name`,
+    so that a tenant can be configured by its name or by its key."""
+    names = list(names)
+    return {key_name(n): n for n in names} | {n: n for n in names}
 
 
 class RateLimited(Exception):
@@ -102,8 +118,9 @@ class TenantLimiter:
 
     ``api_keys`` maps bearer keys to tenant names; when given, requests with
     no key or an unknown key are rejected (:class:`UnknownKey`). Without it,
-    tenants are named by the tenant header, else by their bearer key, else
-    ``anonymous``. ``overrides`` sets per-tenant ``rps``/``burst``/
+    tenants are named by the tenant header, else by a hash of their bearer key
+    (:func:`key_name`), else ``anonymous``. The header cannot claim such a hash,
+    which others may have seen on ``/stats``. ``overrides`` sets per-tenant ``rps``/``burst``/
     ``tokens_per_minute`` (e.g. a paid tier).
     """
 
@@ -122,7 +139,8 @@ class TenantLimiter:
         self.max_tenants = max_tenants
         self.defaults = {"rps": rps, "burst": burst, "tokens_per_minute": tokens_per_minute}
         self.api_keys = dict(api_keys) if api_keys else None
-        self.overrides = {k: dict(v) for k, v in (overrides or {}).items()}
+        overrides = overrides or {}
+        self.overrides = {name: dict(overrides[n]) for name, n in with_key_names(overrides).items()}
         self.clock = clock
         self.requests: dict[str, TokenBucket | None] = {}
         self.tokens: dict[str, TokenBucket | None] = {}
@@ -137,7 +155,10 @@ class TenantLimiter:
             if key not in self.api_keys:
                 raise UnknownKey("missing or unknown API key")
             return self.api_keys[key]
-        return headers.get(TENANT_HEADER.lower()) or headers.get(TENANT_HEADER) or key or ANONYMOUS
+        named = headers.get(TENANT_HEADER.lower()) or headers.get(TENANT_HEADER)
+        if named and not _KEY_NAME.fullmatch(named):
+            return named
+        return key_name(key) if key else ANONYMOUS
 
     def _setting(self, tenant: str, name: str) -> float | None:
         return self.overrides.get(tenant, {}).get(name, self.defaults[name])

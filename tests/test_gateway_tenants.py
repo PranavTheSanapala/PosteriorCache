@@ -12,6 +12,7 @@ from softmaxx.gateway.tenants import (
     TenantLimiter,
     TokenBucket,
     UnknownKey,
+    key_name,
 )
 
 
@@ -36,8 +37,34 @@ def test_token_bucket_refills_up_to_capacity():
 def test_identify_by_header_key_or_anonymous():
     lim = TenantLimiter()
     assert lim.identify({}) == ANONYMOUS
-    assert lim.identify({"authorization": "Bearer sk-1"}) == "sk-1"
+    assert lim.identify({"authorization": "Bearer sk-1"}) == key_name("sk-1")
     assert lim.identify({"x-softmaxx-tenant": "team-a", "authorization": "Bearer sk-1"}) == "team-a"
+
+
+def test_the_key_of_a_nameless_tenant_is_shown_nowhere():
+    lim, ledger = TenantLimiter(), SpendLedger()
+    client = TestClient(create_app(MockBackend(time_scale=0), tenants=lim, ledger=ledger))
+    sent = client.post("/v1/chat/completions", json=body(), headers={"Authorization": "Bearer sk-secret"})
+    assert sent.status_code == 200
+    for path in ("/stats", "/metrics"):
+        page = client.get(path).text
+        assert key_name("sk-secret") in page
+        assert "sk-secret" not in page
+    assert list(ledger.tenants()) == [key_name("sk-secret")]
+
+
+def test_a_name_made_from_a_key_cannot_be_claimed():
+    lim, seen = TenantLimiter(), key_name("sk-1")
+    assert lim.identify({"x-softmaxx-tenant": seen}) == ANONYMOUS
+    assert lim.identify({"x-softmaxx-tenant": seen, "authorization": "Bearer sk-2"}) == key_name("sk-2")
+
+
+@pytest.mark.parametrize("written", ["sk-1", key_name("sk-1")])
+def test_a_nameless_tenant_is_configured_by_key_or_by_name(written):
+    lim = TenantLimiter(rps=1, burst=1, overrides={written: {"rps": 9, "burst": 2}}, clock=FakeClock())
+    tenant = lim.identify({"authorization": "Bearer sk-1"})
+    lim.admit(tenant)
+    lim.admit(tenant)
 
 
 def test_key_table_maps_and_rejects_unknown_keys():
@@ -182,6 +209,21 @@ def test_cli_builds_tenant_limiter(tmp_path):
     assert lim.api_keys == {"sk-x": "team-x"}
     assert lim._setting("team-x", "tokens_per_minute") == 50000
     assert lim._setting("other", "tokens_per_minute") == 1000
+
+
+def test_caps_and_admins_can_be_written_as_keys(tmp_path):
+    from softmaxx.gateway.__main__ import build_app, parse_args
+
+    cfg = tmp_path / "gw.toml"
+    cfg.write_text(
+        "[gateway]\ntenant_rps = 100\nledger_admins = \"sk-ops\"\n[gateway.tenant_caps]\nsk-x = 0.5\n"
+    )
+    client = TestClient(build_app(parse_args(["--config", str(cfg)])))
+    mine = client.get("/v1/usage", headers={"Authorization": "Bearer sk-x"}).json()
+    assert mine["budget"]["cap_dollars"] == 0.5
+    others = "/v1/usage?tenant=someone"
+    assert client.get(others, headers={"Authorization": "Bearer sk-x"}).status_code == 403
+    assert client.get(others, headers={"Authorization": "Bearer sk-ops"}).status_code == 200
 
 
 def test_names_clients_make_up_do_not_pile_up():

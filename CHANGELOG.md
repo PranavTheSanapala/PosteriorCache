@@ -7,6 +7,10 @@ minor versions.
 
 ## Unreleased
 
+- Security: without `--api-keys`, a client's own API key was its tenant name and could be read
+  on `/stats`, `/metrics` and in the spend ledger. The name is now `key-` and a short hash.
+  Limits and caps configured by key still apply. After the upgrade such a client starts with an
+  empty cache of its own and a fresh daily cap. An old ledger file still contains the keys.
 - Fixed: when a client left a stream that cannot be cached, a cascade's calls stayed open and
   the model servers went on generating for nobody. The same for hedged calls.
 - Fixed: one failed call to the embedding server switched the semantic cache off for five

@@ -25,7 +25,7 @@ from .scheduler import DeadlineScheduler
 from .semantic import SemanticCache
 from .short_help import CommonHelp
 from .snapshot import CacheSnapshotter
-from .tenants import TenantLimiter
+from .tenants import TenantLimiter, with_key_names
 
 
 def positive_seconds(raw: str) -> float:
@@ -730,11 +730,12 @@ def build_app(args: argparse.Namespace):
     if snapshot is not None and isinstance(backend, CascadeBackend):
         snapshot.attach_cascade(backend, weight=args.cascade_restore_weight)
     ledger_flags = (args.usage_ledger, args.model_prices, args.tenant_daily_dollars, args.tenant_caps)
+    caps = args.tenant_caps or {}
     ledger = (
         SpendLedger(
             prices=parse_prices(args.model_prices) if args.model_prices else None,
             default_price=(args.price_per_mtok, args.price_per_mtok),
-            caps=args.tenant_caps,
+            caps={name: caps[n] for name, n in with_key_names(caps).items()},
             default_cap=args.tenant_daily_dollars,
             path=args.usage_ledger or None,
             hourly_days=args.ledger_hourly_days or None,
@@ -774,7 +775,7 @@ def build_app(args: argparse.Namespace):
         orphan_min_reuse=args.orphan_min_reuse,
         responses=ResponseStore(args.response_store_size, args.response_store_days * 86_400),
         ledger=ledger,
-        ledger_admins=[t.strip() for t in args.ledger_admins.split(",") if t.strip()],
+        ledger_admins=list(with_key_names(t.strip() for t in args.ledger_admins.split(",") if t.strip())),
         ledger_interval_s=args.ledger_interval or None,
         metrics_token=args.metrics_token,
         max_body_bytes=int(args.max_body_mb * 1e6) or None,
