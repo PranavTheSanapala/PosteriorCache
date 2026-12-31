@@ -45,11 +45,10 @@ Clients can steer the cache per request with ``Cache-Control`` (``no-cache``,
 
 from __future__ import annotations
 
-import time
 from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI
 
 from .. import __version__
 from .backends import Backend
@@ -63,7 +62,7 @@ from .drain import DrainMiddleware, DrainState
 from .embeddings import EmbeddingService
 from .ledger import SpendLedger
 from .ledger_journal import LedgerJournal
-from .metrics import GatewayMetrics, LatencyHistogram
+from .metrics import GatewayMetrics, LatencyMiddleware
 from .pdf_text import PdfReader
 from .reasoning import DIALECTS
 from .rerank import RerankService
@@ -242,17 +241,6 @@ def create_app(
                  "drain", "batches", "embeddings", "rerank", "responses", "pdfs"):
         setattr(app.state, part, getattr(gw, part))
 
-    @app.middleware("http")
-    async def time_requests(request: Request, call_next):
-        start = time.perf_counter()
-        response = await call_next(request)
-        outcome = response.headers.get("X-Softmaxx")
-        if outcome is not None:
-            gw.metrics.latency.setdefault(outcome, LatencyHistogram()).observe(
-                time.perf_counter() - start
-            )
-        return response
-
     register_error_handlers(app, gw)
     register_chat_routes(app, gw, chat)
     register_completion_routes(app, gw, chat)
@@ -268,6 +256,7 @@ def create_app(
     register_operator_routes(app, gw, metrics_token, ledger_admins)
     register_dashboard(app)
 
+    app.add_middleware(LatencyMiddleware, metrics=gw.metrics)
     if max_body_bytes is not None:
         app.add_middleware(BodyLimitMiddleware, max_bytes=max_body_bytes)
     app.add_middleware(DrainMiddleware, state=gw.drain)  # added last, so outermost

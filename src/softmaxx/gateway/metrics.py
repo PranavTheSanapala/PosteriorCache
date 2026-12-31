@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from typing import Any
 
 from .. import __version__
@@ -114,6 +115,32 @@ class GatewayMetrics:
     @property
     def saved_dollars(self) -> float:
         return self.saved_tokens * self.dollars_per_mtok / 1e6
+
+
+class LatencyMiddleware:
+    """Times each request until its reply starts, by cache outcome. It passes
+    the reply's messages straight on: Starlette's ``BaseHTTPMiddleware`` sends
+    every one through a queue, and answers for a client that left with an error."""
+
+    def __init__(self, app, metrics: GatewayMetrics) -> None:
+        self.app, self.metrics = app, metrics
+
+    async def __call__(self, scope, receive, send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        start = time.perf_counter()
+
+        async def timed_send(message) -> None:
+            if message["type"] == "http.response.start":
+                outcome = dict(message["headers"]).get(b"x-softmaxx")
+                if outcome is not None:
+                    self.metrics.latency.setdefault(outcome.decode(), LatencyHistogram()).observe(
+                        time.perf_counter() - start
+                    )
+            await send(message)
+
+        await self.app(scope, receive, timed_send)
 
 
 def render_prometheus(
