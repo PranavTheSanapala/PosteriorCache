@@ -79,14 +79,53 @@ def test_a_failing_server_is_a_miss_and_is_left_alone_for_a_while():
     server, now = FakeServer(), [0.0]
     cache = meaning_cache(server, clock=lambda: now[0])
     server.fail = httpx.ConnectError("down")
-    assert ask(cache, "I lost my card", {"a": 1}) is None
+    for _ in range(3):
+        assert ask(cache, "I lost my card", {"a": 1}) is None
     assert ask(cache, "My card got lost") is None
-    assert server.asked == ["I lost my card"] and len(cache) == 0
+    assert server.asked == ["I lost my card"] * 3 and len(cache) == 0
     stats = cache.stats()["embeddings"]
-    assert (stats["calls"], stats["errors"], stats["skipped"]) == (1, 1, 1)
-    server.fail, now[0] = None, 6.0
+    assert (stats["calls"], stats["errors"], stats["skipped"]) == (3, 3, 1)
+    now[0] = 6.0
+    ask(cache, "I lost my card")  # tests the server: still down, so left alone again
+    ask(cache, "I lost my card")
+    assert len(server.asked) == 4
+    server.fail, now[0] = None, 12.0
     ask(cache, "I lost my card", {"a": 1})
     assert ask(cache, "My card got lost") is not None
+
+
+def test_a_failure_now_and_then_does_not_switch_the_cache_off():
+    server = FakeServer()
+    cache = meaning_cache(server, clock=lambda: 0.0)
+    for i in range(20):
+        server.fail = httpx.ReadError("cut") if i % 3 else None  # two of three fail
+        ask(cache, f"question {i}")
+    assert len(server.asked) == 20 and cache.stats()["embeddings"]["skipped"] == 0
+
+
+def test_one_question_at_a_time_tests_a_server_that_was_down():
+    gate, asked, now = asyncio.Event(), [], [0.0]
+
+    async def slow(body):
+        asked.append(body["input"][0])
+        if len(asked) <= 3:
+            raise httpx.ConnectError("down")
+        await gate.wait()
+        return {"data": [{"embedding": [1.0, 0.0]}]}
+
+    async def main():
+        embed = ServerEmbedder(slow, "embedder", clock=lambda: now[0])
+        for i in range(3):
+            await embed(f"q{i}")
+        now[0] = 6.0
+        test = asyncio.create_task(embed("test"))
+        while len(asked) < 4:
+            await asyncio.sleep(0)
+        assert await embed("other") is None  # does not wait for the test
+        gate.set()
+        assert await test is not None and await embed("other") is not None
+
+    asyncio.run(main())
 
 
 def test_a_text_the_server_refuses_does_not_pause_it():

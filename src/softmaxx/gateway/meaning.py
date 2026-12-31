@@ -8,8 +8,10 @@ from any server with OpenAI's ``/v1/embeddings``; ``DenseBucket`` finds the near
 one. Needs numpy (the ``semantic`` extra).
 
 The cache must never make a request worse than no cache. When the embedding server
-is slow, down or answers nonsense, the question counts as a miss, and after a
-failure the server is left alone for a few seconds.
+is slow, down or answers nonsense, the question counts as a miss, and after several
+failures in a row the server is left alone for a few seconds, then tried with one
+question at a time. A single failure stops nothing: on a busy gateway even a server
+that fails once in a hundred calls would be left alone most of the time.
 """
 
 from __future__ import annotations
@@ -39,12 +41,15 @@ class ServerEmbedder:
         model: str,
         timeout_s: float = 2.0,
         retry_s: float = 5.0,
+        fail_threshold: int = 3,
         clock: Callable[[], float] = time.monotonic,
     ):
         self.embed = embed
         self.model = model
         self.timeout_s = timeout_s
         self.retry_s = retry_s
+        self.fail_threshold = fail_threshold
+        self.failures = 0  # since the last vector
         self.clock = clock
         self.dims: int | None = None  # of the latest vector
         self._recent: OrderedDict[str, np.ndarray] = OrderedDict()
@@ -66,6 +71,8 @@ class ServerEmbedder:
         if self.clock() < self._paused_until:
             self.skipped += 1
             return None
+        if self.failures >= self.fail_threshold:  # this question tests the server, the others wait
+            self._paused_until = self.clock() + self.retry_s
         self.calls += 1
         started = self.clock()
         try:
@@ -80,12 +87,17 @@ class ServerEmbedder:
         except Exception as exc:  # whatever went wrong, the request goes on without the cache
             self.errors += 1
             status = getattr(getattr(exc, "response", None), "status_code", None)
-            if status not in (400, 413, 422):  # those are about this text, such as its length
-                self._paused_until = self.clock() + self.retry_s
+            if status in (400, 413, 422):  # about this text, such as its length: the server is up
+                self.failures, self._paused_until = 0, float("-inf")
+            else:
+                self.failures += 1
+                if self.failures >= self.fail_threshold:
+                    self._paused_until = self.clock() + self.retry_s
             log.warning("semantic cache: no embedding from %s: %r", self.model, exc)
             return None
         finally:
             self.seconds += self.clock() - started
+        self.failures, self._paused_until = 0, float("-inf")
         vector /= norm
         self.dims = len(vector)
         self._recent[text] = vector
