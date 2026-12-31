@@ -370,6 +370,19 @@ def _names_the_model(resp: Any) -> bool:
         return False
 
 
+def read_reply(resp: Any) -> dict[str, Any]:
+    """The JSON object in a reply that says it went well."""
+    from .errors import UnreadableReply
+
+    try:
+        reply = resp.json()
+    except ValueError:
+        reply = None
+    if not isinstance(reply, dict):
+        raise UnreadableReply("not valid JSON")
+    return reply
+
+
 class OpenAICompatibleBackend:
     """Forwards to any OpenAI-compatible server (vLLM, SGLang, OpenAI, ...).
 
@@ -456,17 +469,17 @@ class OpenAICompatibleBackend:
         if is_completion(body):
             resp = await self.client.post("/completions", json=upstream_body(body))
             resp.raise_for_status()
-            return reply_to_chat(resp.json())
+            return reply_to_chat(read_reply(resp))
         resp = await self.client.post("/chat/completions", json=body)
         resp.raise_for_status()
-        return resp.json()
+        return read_reply(resp)
 
     async def stream(self, body: ChatRequest) -> AsyncIterator[dict[str, Any]]:
         """Relay the upstream SSE stream chunk by chunk. Always asks for the
         final usage chunk, which billing needs; the gateway passes it on only
         to clients that asked. An error event in the stream is raised, not
         relayed as a chunk."""
-        from .errors import UpstreamStreamError
+        from .errors import UnreadableReply, UpstreamStreamError
         from .streaming import parse_sse_line
 
         body = {**body, "stream": True}
@@ -479,28 +492,37 @@ class OpenAICompatibleBackend:
             if resp.is_error:
                 await resp.aread()  # the error keeps the body, which says what is wrong
             resp.raise_for_status()
+            empty, ended = True, False
             async for line in resp.aiter_lines():
-                chunk = parse_sse_line(line)
+                try:
+                    chunk = parse_sse_line(line)
+                except ValueError:
+                    raise UnreadableReply("not valid JSON") from None
                 if chunk is None:
+                    ended = ended or line.removeprefix("data:").strip() == "[DONE]"
                     continue
                 if chunk.get("error"):
                     raise UpstreamStreamError(chunk["error"])
+                empty = False
+                ended = ended or any(c.get("finish_reason") for c in chunk.get("choices") or ())
                 yield chunk_to_chat(chunk) if raw else chunk
+            if empty or not ended:  # closed politely, by a proxy in between for example
+                raise UnreadableReply("empty" if empty else "cut off")
 
     async def embed(self, body: dict[str, Any]) -> dict[str, Any]:
         resp = await self.client.post("/embeddings", json=body)
         resp.raise_for_status()
-        return resp.json()
+        return read_reply(resp)
 
     async def rerank(self, body: dict[str, Any]) -> dict[str, Any]:
         resp = await self.client.post("/rerank", json=body)
         resp.raise_for_status()
-        return resp.json()
+        return read_reply(resp)
 
     async def score(self, body: dict[str, Any]) -> dict[str, Any]:
         resp = await self.client.post("/score", json=body)
         resp.raise_for_status()
-        return resp.json()
+        return read_reply(resp)
 
     async def models(self) -> list[str]:
         """Ids from the upstream's ``GET /models``."""

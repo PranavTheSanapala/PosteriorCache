@@ -54,6 +54,13 @@ class UpstreamStreamError(httpx.HTTPError):
         self.response = httpx.Response(status, json={"error": error})
 
 
+class UnreadableReply(UpstreamStreamError):
+    """An upstream that answered 200 with something that is not an answer: cut
+    off, not JSON, or a stream with nothing in it."""
+
+    def __init__(self, what: str):
+        super().__init__({"message": f"the upstream's reply was {what}", "code": "upstream_bad_reply"})
+
 
 class UnusableReply(httpx.HTTPError):
     """An upstream that answered 200 with something the gateway cannot use."""

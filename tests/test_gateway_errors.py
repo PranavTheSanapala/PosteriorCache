@@ -233,3 +233,48 @@ def test_bad_deadline_header_is_a_400(path, body, deadline):
     headers = {"X-Softmaxx-Deadline-Ms": deadline}
     r = client.post(path, json={"model": "m"} | body, headers=headers)
     assert r.status_code == 400 and "deadline-ms" in r.json()["error"]["message"]
+
+
+FINISHED = CHUNK | {"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]}
+
+
+def not_an_answer(kind, stream):
+    if kind == "empty stream":
+        return httpx.Response(200, text="")
+    if kind == "broken json":
+        return httpx.Response(200, text='data: {"id": "x", "choi\n\n' if stream else '{"id": "x", "choi')
+    return httpx.Response(200, text="<html>Sign in</html>")
+
+
+@pytest.mark.parametrize("kind,stream", [
+    ("empty stream", True), ("broken json", True), ("broken json", False), ("web page", True), ("web page", False),
+])
+def test_a_200_that_is_not_an_answer_is_a_502(kind, stream):
+    client = TestClient(create_app(upstream(lambda _req: not_an_answer(kind, stream))))
+    r = ask(client, stream, temperature=0)
+    assert r.status_code == 502
+    assert r.json()["error"]["code"] == "upstream_bad_reply"
+    assert client.get("/stats").json()["cache"]["entries"] == 0
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_a_200_that_is_not_an_answer_is_retried_on_another_replica(stream):
+    broken = upstream(lambda _req: not_an_answer("web page", stream))
+    router = ReplicaRouter([broken, MockBackend(time_scale=0)], policy="round_robin")
+    r = ask(TestClient(create_app(router)), stream)
+    assert r.status_code == 200
+    assert router.stats()["retries"] == 1
+
+
+def test_a_stream_that_just_stops_is_reported_and_not_cached():
+    client = TestClient(create_app(breaking(CHUNK)))
+    text = ask(client, True, temperature=0).text
+    assert events_of(text)[-1]["error"]["code"] == "upstream_bad_reply"
+    assert "[DONE]" not in text
+    assert client.get("/stats").json()["cache"]["entries"] == 0
+
+
+def test_a_stream_may_leave_out_done_once_it_has_finished():
+    text = ask(TestClient(create_app(breaking(CHUNK, FINISHED))), True).text
+    assert text.endswith("data: [DONE]\n\n")
+    assert not any("error" in e for e in events_of(text))
