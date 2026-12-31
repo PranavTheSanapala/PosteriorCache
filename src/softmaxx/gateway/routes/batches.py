@@ -5,15 +5,17 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Annotated, Any
 
+import httpx
 from fastapi import FastAPI, File, Form, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, Response
 from starlette.datastructures import Headers
 
+from ..anthropic import error_body
 from ..batch_common import BatchError
 from ..batches import MAX_FILE_PAGE, BatchStore, StoredFile
 from ..http_common import CATEGORY_HEADER, PRIORITY_HEADER, error_reply, json_object
 from ..message_batches import MAX_BYTES as MAX_BATCH_BYTES
-from ..message_batches import MESSAGES_ENDPOINT, message_batch, message_batch_page
+from ..message_batches import MESSAGES_ENDPOINT, message_batch, message_batch_page, unsupported
 from ..tenants import TENANT_HEADER, TenantLimiter
 
 
@@ -21,6 +23,36 @@ def batch_line_headers(headers: Mapping[str, str]) -> dict[str, str]:
     """What every line of a batch keeps of the request that created it."""
     kept = ("authorization", TENANT_HEADER, CATEGORY_HEADER)
     return {h: headers[h] for h in kept if h in headers} | {PRIORITY_HEADER: "batch"}
+
+
+def line_sender(app: FastAPI):
+    """What :class:`~..batches.BatchStore` sends a batch line with: a request
+    to the gateway itself, so a line is served like any other request."""
+
+    async def send_line(url: str, body: dict, headers: dict[str, str]):
+        if url == MESSAGES_ENDPOINT and (reason := unsupported(body)):
+            return 400, error_body(400, reason), {}
+        if body.get("stream"):  # its events would not fit in a result line
+            error = {
+                "message": "stream is not supported in a batch",
+                "type": "invalid_request_error", "param": "stream", "code": "invalid_request",
+            }
+            return 400, {"error": error}, {}
+        if url == "/v1/responses":
+            # A long batch would push live conversations out of the store,
+            # so its answers are only kept there on request.
+            body = {"store": False, **body}
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://gateway"
+        ) as client:
+            r = await client.post(url, json=body, headers=headers)
+        try:
+            payload = r.json()
+        except ValueError:
+            payload = {"error": {"message": r.text, "type": "server_error"}}
+        return r.status_code, payload, dict(r.headers)
+
+    return send_line
 
 
 def download(f: StoredFile, media_type: str) -> Response:

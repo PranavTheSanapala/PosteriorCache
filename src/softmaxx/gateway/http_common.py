@@ -52,3 +52,11 @@ async def chat_request(request: Request) -> dict[str, Any]:
     if PROMPT_FIELD in body and not getattr(request.state, "raw_prompt", False):
         raise BadRequest(f"unknown field '{PROMPT_FIELD}'")  # set by /v1/completions only
     return body
+
+
+def reply_headers(outcome: str, age: float | None) -> dict[str, str]:
+    """How an answer was served, and its age if it came from a cache."""
+    headers = {"X-Softmaxx": outcome}
+    if age is not None:
+        headers["Age"] = str(int(age))
+    return headers
