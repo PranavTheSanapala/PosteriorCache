@@ -231,3 +231,19 @@ def test_flags():
         build_app(parse_args(url))
     app = build_app(parse_args([*url, "--semantic-embedding-model", "e"]))
     assert app.state.semantic.threshold == 0.95 and app.state.semantic.meaning.model == "e"
+
+
+def test_a_lone_question_shares_its_vector_until_a_second_one_comes():
+    one, two, three = np.eye(3, dtype=np.float32)
+    bucket = DenseBucket()
+    bucket.add("one", one)
+    assert np.shares_memory(bucket._matrix, one)
+    bucket.add("one", two)  # asked again, with another vector
+    assert bucket.nearest(two, 0.9) == ("one", 1.0)
+    bucket.add("three", three)
+    bucket.add("one", one)
+    bucket.remove("three")
+    assert bucket.nearest(one, 0.9) == ("one", 1.0)
+    assert bucket.nearest(three, 0.9) is None
+    # Its caller's vectors were never written to.
+    assert np.array_equal([one, two, three], np.eye(3))

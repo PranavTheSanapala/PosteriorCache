@@ -128,16 +128,18 @@ class DenseBucket:
         row = self._rows.get(message)
         if row is None:
             row = len(self._messages)
-            if self._matrix is None:
-                self._matrix = np.empty((1, len(vector)), dtype=np.float32)
-            elif row == len(self._matrix):
+            if self._matrix is not None and row == len(self._matrix):
                 grown = np.empty((2 * row, self._matrix.shape[1]), dtype=np.float32)
                 grown[:row] = self._matrix
                 self._matrix = grown
             self._rows[message] = row
             self._messages.append(message)
-        assert self._matrix is not None
-        self._matrix[row] = vector
+        if self._matrix is None or len(self._matrix) == 1:
+            # The cache keeps the vector too. Most contexts have one question, such
+            # as each turn of a conversation, and need no copy.
+            self._matrix = vector[np.newaxis]
+        else:
+            self._matrix[row] = vector
 
     def remove(self, message: str) -> None:
         row = self._rows.pop(message, None)
