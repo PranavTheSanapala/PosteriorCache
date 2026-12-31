@@ -99,10 +99,31 @@ which questions come back, and finished batches, which stay listed for 90 days: 
 1 MB an hour in the run above. That does not account for all of the 5 MB an hour. We did not
 find the rest among the Python objects, so it may be memory the allocator holds on to.
 
-With `--all-parts` memory rose faster, by 28 MB an hour in the second half (123 MB after 15
-minutes, 129 after 30). One request in fifty comes from a tenant never seen before, some
-3,000 an hour, and each such name takes about 2 KB before the cascade's share. That explains
-about 6 MB of it; the rest is not broken down yet. The tenant table stops at its limit. The spend ledger does not, because it
+With `--all-parts` memory rose by 28 MB an hour in the second half. To see why, we ran
+three more half hours side by side, at half the rate (67,000 requests each, no mistakes):
+
+| Run | After 15 min | After 30 min | Second half |
+|---|---:|---:|---:|
+| `--all-parts` | 118 MB | 124 MB | 26 MB an hour |
+| `--all-parts --no-new-tenants` | 117 MB | 121 MB | 17 MB an hour |
+| `--all-parts`, Python counting every allocation (slower and larger) | | | objects: 23 MB an hour |
+
+So most of the rise is Python objects, not a leak outside them. Of what they grew between
+minutes 15 and 30, 5.6 MB:
+
+- **46%: which questions come back.** The table behind cache admission remembers ten questions
+  for each entry of `--max-entries`, 20,000 here. It was full just as the run ended.
+- **About 16%: new tenants' names**, in the limits, the cascade and the spend ledger. One request
+  in fifty comes from a tenant never seen before. The two runs without counting put it
+  higher, at a third, but that is one pair of runs a few MB apart.
+- **About 20%: connections and requests** that were open when we looked.
+- The rest is spread thinly. Finished batches are 1%.
+
+The semantic cache was the largest part of the first 10 minutes, until it held its 5,000
+answers. We have not yet run it long enough after every table is full to say that memory then
+stops rising.
+
+The tenant table stops at its limit. The spend ledger does not, because it
 is the record of who spent what: with `--usage-ledger`, use `--api-keys`, so that clients
 cannot invent tenants.
 

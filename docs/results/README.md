@@ -43,7 +43,7 @@ Small Qwen3 models on CPUs. No GPU yet ([how to run one](../gpu-benchmark.md)).
 | [Batches across restarts](batch-restart.md) | 2,032 model calls instead of 5,040 over three restarts |
 | [Routing over four replicas](gateway-routing.md) | Prompt work halved, 35% more requests per second; [real servers](routing-real.md) agree on the direction |
 | [Failover when a replica hangs](gateway-failover.md) | Success 87.5% to 100% |
-| [An hour of failing servers and impatient clients](soak.md) | 270,293 requests: none stuck, mixed up or left over. Memory still rose about 5 MB an hour. With tenants, cascade, semantic cache and PDFs on, 101,766 in half an hour, also clean, and 28 MB an hour. It found nine bugs first |
+| [An hour of failing servers and impatient clients](soak.md) | 270,293 requests: none stuck, mixed up or left over. Memory still rose about 5 MB an hour. With tenants, cascade, semantic cache and PDFs on, 101,766 in half an hour, also clean, and 28 MB an hour, nearly half of it a table that was still filling. It found nine bugs first |
 | [Hedged requests](gateway-hedging.md) | p99 slowdown 10x to 2.6x for 3.4% more calls |
 | [Price against deadline over a mixed fleet](cost-routing.md) | 19 to 50% cheaper than least-loaded with 98.8% or more in their deadline |
 | [Rate limits and a noisy tenant](gateway-tenants.md) | The quiet tenant's median wait 2.2 s to 41 ms |

@@ -56,8 +56,10 @@ Take the first open item. Split it if it is larger than one session.
 - [x] Soak test: an hour of mixed traffic against misbehaving servers ([results](docs/results/soak.md)): 270,293 requests, none stuck, mixed up or left over. The first 90 seconds found that clients who left could keep their place in the queue and that broken replies passed for empty answers. A minute of it runs in CI
 - [x] Gateway cost per streamed token: 75 to about 40 microseconds of CPU without the `BaseHTTPMiddleware` layer, some 25,000 tokens a second per process
 - [x] Soak the parts that were switched off: tenants, cascade, semantic cache, PDF reading ([results](docs/results/soak.md#the-parts-a-plain-gateway-leaves-off-dec-31-2026)). Found calls that ran on after their client had left, a semantic cache that one failure switched off, a metrics page a tenant's name could break, and names that piled up. All fixed. Memory still rises: finished batches, new tenant names and tables with a limit explain part of it
-- [ ] Break down the 28 MB an hour that memory rises with `soak.py --all-parts`: new tenant names explain about 6. Give the soak a run without new names to compare
+- [x] Break down the 28 MB an hour that memory rises with `soak.py --all-parts` ([results](docs/results/soak.md#what-still-grows)): nearly half is the table of which questions come back, full after 20,000; new tenant names are a sixth to a third
+- [x] Semantic cache by meaning: a question alone in its context keeps its vector once, not twice (28 MB instead of 48 for 5,000 with 1,024 numbers)
 - [x] Without `--api-keys` a tenant was named by its bearer key, so that key showed up on `/stats`, `/metrics` and in the ledger. It is a short hash of the key now, which nobody else can claim
+- [ ] Show that memory stops rising once every table is full: an `--all-parts --no-new-tenants` run with a small `--max-entries`, after the tables have filled
 - [ ] Per-tenant limits on uploads and open batches
 - [ ] Shared cache for several gateway processes (Redis), so scaling out does not split the hit rate
 
