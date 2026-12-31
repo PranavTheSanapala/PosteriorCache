@@ -14,6 +14,8 @@ minor versions.
   gave clients an empty answer or a bare 500, and one that stopped halfway looked finished.
   These are now errors (502, `upstream_bad_reply`), tried on another server first if there
   is one, and never cached.
+- Fixed: the gateway remembered every different cacheable question it was ever asked, about
+  215 bytes each, for as long as it ran. It now remembers ten for each entry of `--max-entries`.
 - Fixed: every client that left before the first word put a page of traceback in the log.
 - Fixed: idle connections were closed after 5 seconds, the moment the OpenAI SDK may reuse
   them, which could lose a request. They now stay open for 75.

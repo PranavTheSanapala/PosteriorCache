@@ -105,3 +105,15 @@ def test_keep_shared_prefix_caches_system_prompt_of_rejected_turn():
     cache.insert(r, 0.0)
     cache.release(r, 1.0)
     assert cache.inner.match_prefix((1, 2, 3, 4, 5, 6)) == 3  # system prompt only
+
+
+def test_a_limited_model_forgets_the_key_not_heard_of_for_longest():
+    m = ReuseModel(horizon=10, max_keys=2)
+    fresh = m.probability("new", "chat").mean
+    for t, key in ((0, "a"), (1, "b"), (2, "a"), (3, "c")):
+        m.observe(key, "chat", t)
+    m.observe("later", "chat", 100)  # settles a, b, a, c in the order they were last seen
+    assert list(m._keys) == ["a", "c"]
+    assert m.probability("b", "chat").mean == pytest.approx(m.probability("new", "chat").mean)
+    assert m.probability("a", "chat").mean > m.probability("c", "chat").mean
+    assert fresh == 0.5

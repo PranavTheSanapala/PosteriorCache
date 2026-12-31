@@ -47,13 +47,19 @@ class BetaPosterior:
 
 
 class ReuseModel:
-    """Online estimate of P(key is reused within ``horizon`` seconds)."""
+    """Online estimate of P(key is reused within ``horizon`` seconds).
 
-    def __init__(self, horizon: float = 60.0, prior_strength: float = 4.0):
+    ``max_keys`` limits how many keys have a history of their own. Past it, the
+    one not heard of for longest is judged by its category again, like a new one.
+    Without it the model grows with every key it ever sees.
+    """
+
+    def __init__(self, horizon: float = 60.0, prior_strength: float = 4.0, max_keys: int | None = None):
         if horizon <= 0 or prior_strength <= 0:
             raise ValueError("horizon and prior_strength must be positive")
         self.horizon = horizon
         self.prior_strength = prior_strength
+        self.max_keys = max_keys
         self.categories: dict[str, BetaPosterior] = {}
         self._keys: dict[Hashable, list[int]] = {}  # key -> [successes, failures]
         self._open: dict[Hashable, tuple[float, str]] = {}  # key -> (seen at, category)
@@ -102,8 +108,11 @@ class ReuseModel:
 
     def _close(self, key: Hashable, category: str, success: bool) -> None:
         self.categories.setdefault(category, BetaPosterior()).update(success)
-        counts = self._keys.setdefault(key, [0, 0])
+        counts = self._keys.pop(key, None) or [0, 0]
         counts[0 if success else 1] += 1
+        self._keys[key] = counts  # last, so the first is the one to forget
+        if self.max_keys is not None and len(self._keys) > self.max_keys:
+            del self._keys[next(iter(self._keys))]
 
 
 def prefix_key(request: Request) -> Hashable:

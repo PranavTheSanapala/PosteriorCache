@@ -27,6 +27,8 @@ IGNORED_FIELDS = frozenset({
 })
 
 SNAPSHOT_VERSION = 1
+# Questions whose repeats are remembered, for each answer kept. A few hundred bytes each.
+KEYS_PER_ENTRY = 10
 
 
 def is_cacheable(body: ChatRequest) -> bool:
@@ -86,7 +88,7 @@ class ResponseCache:
         self.max_entries = max_entries
         self.ttl_s = ttl_s
         self.admission_threshold = admission_threshold
-        self.model = ReuseModel(horizon=horizon)
+        self.model = ReuseModel(horizon=horizon, max_keys=KEYS_PER_ENTRY * max_entries)
         self.clock = clock
         self.fair_share = fair_share
         # key -> (stored at, response, owner, ttl seconds)
