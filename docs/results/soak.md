@@ -54,10 +54,63 @@ Removing the middleware behind the tracebacks also cut the CPU time of a streame
 from 75 to about 40 microseconds (`python benchmarks/stream_cpu.py`, old and new version
 in turn on the same machine).
 
+## The parts a plain gateway leaves off (Dec 31, 2026)
+
+`--all-parts` adds tenants with rate limits and caches of their own, a cascade whose small
+model breaks the JSON schema in 30% of its answers, the semantic cache by meaning, and PDF
+reading, with one PDF in ten broken. Its clients would notice another tenant's answer, the
+wrong PDF, JSON that breaks its schema, and a metrics page that Prometheus cannot read.
+
+Half an hour of it on the fixed code, at three quarters of the first run's rate:
+
+| | |
+|---|---:|
+| Requests | 101,766 |
+| Answered in full | 73,324 |
+| of those, JSON through the cascade / questions about a PDF | 10,152 / 2,272 |
+| Left by the client on purpose | 18,106 |
+| Refused with a 429: tenant over its limit, or the queue full | 9,185 |
+| Failed with a proper error | 852 |
+| Broken PDFs refused with a 400 | 288 |
+| Batches in which some lines failed | 11 of 186 |
+| Answers served by the semantic cache | 9,403 |
+| **Answers of another tenant or question, broken JSON passed on, stuck requests, crashes** | **0** |
+| **Places in the queue, model calls or requests left over at the end** | **0** |
+
+It found four mistakes, all fixed and tested:
+
+- **Calls that ran on for nobody.** When a client left a stream that cannot be cached, the
+  cascade's calls stayed open, and a real server would have gone on generating: 20 of 20 in
+  a test made for it, 0 now. The first half hour ended with 3 such calls. Hedged calls had
+  the same mistake.
+- **A semantic cache that was mostly off.** One failed call to the embedding server stopped
+  all lookups for 5 seconds. With 9% of its calls failing, 640 of 795 questions were never
+  looked up. It now takes three failures in a row.
+- **A metrics page that one name could break.** A quote in a tenant's or category's name
+  made the whole page unreadable for Prometheus.
+- **Names that piled up.** Clients choose these names in a header, and each new one was kept
+  forever. Now the 10,000 tenants and 1,000 categories used last are (3,000 in the cascade).
+
+## What still grows
+
+We compared the gateway's Python objects between minutes 5 and 7 of a run with small caches.
+What had grown were tables that have a limit but fill slowly, above all the estimate of
+which questions come back, and finished batches, which stay listed for 90 days: 1.8 KB each,
+1 MB an hour in the run above. That does not account for all of the 5 MB an hour. We did not
+find the rest among the Python objects, so it may be memory the allocator holds on to.
+
+With `--all-parts` memory rose faster, by 28 MB an hour in the second half (123 MB after 15
+minutes, 129 after 30). One request in fifty comes from a tenant never seen before, some
+3,000 an hour, and each such name takes about 2 KB before the cascade's share. That explains
+about 6 MB of it; the rest is not broken down yet. The tenant table stops at its limit. The spend ledger does not, because it
+is the record of who spent what: with `--usage-ledger`, use `--api-keys`, so that clients
+cannot invent tenants.
+
 ## What it does not show
 
 - The model servers are stand-ins: they fail in the ways we thought of.
 - One hour on one machine. Leaks slower than a few MB an hour would not stand out.
-- Tenants, the model cascade, the semantic cache and PDF reading were switched off.
+- The run with all parts was half an hour, and its embedding model is a stand-in too, so it
+  says nothing about how often the semantic cache is right ([that is here](semantic-real.md)).
 
-A one-minute version runs in CI on every change.
+A minute of each version runs in CI on every change.

@@ -7,6 +7,14 @@ minor versions.
 
 ## Unreleased
 
+- Fixed: when a client left a stream that cannot be cached, a cascade's calls stayed open and
+  the model servers went on generating for nobody. The same for hedged calls.
+- Fixed: one failed call to the embedding server switched the semantic cache off for five
+  seconds, on a busy gateway most of the time. It now takes three in a row.
+- Fixed: a quote in a tenant's or category's name made `/metrics` unreadable for Prometheus.
+- Changed: without `--api-keys`, the 10,000 tenants seen last are kept apart on `/stats` and
+  `/metrics`, and older ones are added up as `(others)`. The number had no limit before.
+  Categories have one too.
 - Fixed: when a client left a stream, its place under `--max-concurrency` could stay taken
   until Python's garbage collector came by. A quiet gateway with few places could stop
   answering until then. The place is now free as soon as the client is gone.

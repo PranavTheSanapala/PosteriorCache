@@ -55,7 +55,9 @@ Take the first open item. Split it if it is larger than one session.
 - [x] Split `gateway/app.py`: 2,200 lines, most in one function, became `core.py`, `chat.py` and one module per API in `routes/` ([how to read it](docs/layout.md#reading-the-gateway)). Same API schema and same CPU per request and per token as before
 - [x] Soak test: an hour of mixed traffic against misbehaving servers ([results](docs/results/soak.md)): 270,293 requests, none stuck, mixed up or left over. The first 90 seconds found that clients who left could keep their place in the queue and that broken replies passed for empty answers. A minute of it runs in CI
 - [x] Gateway cost per streamed token: 75 to about 40 microseconds of CPU without the `BaseHTTPMiddleware` layer, some 25,000 tokens a second per process
-- [ ] Soak the parts that were switched off: tenants, cascade, semantic cache, PDF reading. And find what still grows by about 5 MB an hour
+- [x] Soak the parts that were switched off: tenants, cascade, semantic cache, PDF reading ([results](docs/results/soak.md#the-parts-a-plain-gateway-leaves-off-dec-31-2026)). Found calls that ran on after their client had left, a semantic cache that one failure switched off, a metrics page a tenant's name could break, and names that piled up. All fixed. Memory still rises: finished batches, new tenant names and tables with a limit explain part of it
+- [ ] Break down the 28 MB an hour that memory rises with `soak.py --all-parts`: new tenant names explain about 6. Give the soak a run without new names to compare
+- [ ] Without `--api-keys` a tenant is named by its bearer key, so that key shows up on `/stats`, `/metrics` and in the ledger. Show a short hash instead
 - [ ] Per-tenant limits on uploads and open batches
 - [ ] Shared cache for several gateway processes (Redis), so scaling out does not split the hit rate
 
