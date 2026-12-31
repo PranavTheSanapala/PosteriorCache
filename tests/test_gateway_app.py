@@ -5,9 +5,10 @@ import pytest
 from fastapi.testclient import TestClient
 from settling import settle
 
-from softmaxx.gateway.app import LatencyHistogram, create_app
+from softmaxx.gateway.app import create_app
 from softmaxx.gateway.backends import MockBackend
 from softmaxx.gateway.ledger import SpendLedger
+from softmaxx.gateway.metrics import LatencyHistogram
 from softmaxx.gateway.response_cache import ResponseCache
 
 

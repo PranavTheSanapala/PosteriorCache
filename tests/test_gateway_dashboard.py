@@ -5,9 +5,10 @@ import re
 import pytest
 from fastapi.testclient import TestClient
 
-from softmaxx.gateway.app import GatewayMetrics, create_app
+from softmaxx.gateway.app import create_app
 from softmaxx.gateway.backends import MockBackend
 from softmaxx.gateway.dashboard import FILES, HERE
+from softmaxx.gateway.metrics import GatewayMetrics
 from softmaxx.gateway.tenants import TenantLimiter
 
 SCRIPT = (HERE / "dashboard.js").read_text()
