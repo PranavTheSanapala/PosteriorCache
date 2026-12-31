@@ -1,4 +1,5 @@
 """What the gateway counts, and the page Prometheus reads it from."""
+
 from __future__ import annotations
 
 from typing import Any
