@@ -16,6 +16,10 @@ tenant may overdraw once; the bucket then goes negative and further misses are
 refused until it refills. This mirrors how TPM limits work at OpenAI-style
 providers and in gateways such as LiteLLM.
 
+Without ``api_keys`` a client can call itself anything, so only the ``MAX_TENANTS``
+seen last are kept apart. The usage of older ones is added up under ``(others)``;
+one that comes back starts with full buckets.
+
 Refused requests raise :class:`RateLimited`, which carries a ``retry_after``
 computed from the bucket's refill rate.
 """
@@ -24,11 +28,14 @@ from __future__ import annotations
 
 import math
 import time
+from collections import OrderedDict
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 
 TENANT_HEADER = "X-Softmaxx-Tenant"
 ANONYMOUS = "anonymous"
+OTHERS = "(others)"
+MAX_TENANTS = 10_000
 
 
 class RateLimited(Exception):
@@ -69,6 +76,14 @@ class TenantUsage:
     saved_tokens: int = 0
     by_outcome: dict[str, int] = field(default_factory=dict)
 
+    def add(self, other: TenantUsage) -> None:
+        self.requests += other.requests
+        self.throttled += other.throttled
+        self.backend_tokens += other.backend_tokens
+        self.saved_tokens += other.saved_tokens
+        for outcome, n in other.by_outcome.items():
+            self.by_outcome[outcome] = self.by_outcome.get(outcome, 0) + n
+
     def as_dict(self) -> dict:
         return {
             "requests": self.requests,
@@ -100,14 +115,19 @@ class TenantLimiter:
         api_keys: Mapping[str, str] | None = None,
         overrides: Mapping[str, Mapping[str, float]] | None = None,
         clock: Callable[[], float] = time.monotonic,
+        max_tenants: int = MAX_TENANTS,
     ) -> None:
+        if max_tenants < 1:
+            raise ValueError("max_tenants must be >= 1")
+        self.max_tenants = max_tenants
         self.defaults = {"rps": rps, "burst": burst, "tokens_per_minute": tokens_per_minute}
         self.api_keys = dict(api_keys) if api_keys else None
         self.overrides = {k: dict(v) for k, v in (overrides or {}).items()}
         self.clock = clock
         self.requests: dict[str, TokenBucket | None] = {}
         self.tokens: dict[str, TokenBucket | None] = {}
-        self.usage: dict[str, TenantUsage] = {}
+        self.usage: OrderedDict[str, TenantUsage] = OrderedDict()  # the last seen last
+        self.others = TenantUsage()  # of tenants no longer kept apart
 
     # identity -------------------------------------------------------------
     def identify(self, headers: Mapping[str, str]) -> str:
@@ -130,6 +150,13 @@ class TenantLimiter:
             self.requests[tenant] = TokenBucket(rps, burst, now) if rps else None
             self.tokens[tenant] = TokenBucket(tpm / 60.0, tpm, now) if tpm else None
             self.usage[tenant] = TenantUsage()
+            # Tenants with a key are as many as their owner made, and all are kept.
+            while self.api_keys is None and len(self.usage) > self.max_tenants:
+                old, usage = self.usage.popitem(last=False)
+                self.others.add(usage)
+                del self.requests[old], self.tokens[old]
+        else:
+            self.usage.move_to_end(tenant)
         return self.requests[tenant], self.tokens[tenant]
 
     # enforcement ----------------------------------------------------------
@@ -161,7 +188,8 @@ class TenantLimiter:
 
     def record(self, tenant: str, outcome: str, total_tokens: int) -> None:
         """Account a finished request; backend outcomes are charged to the budget."""
-        usage = self.usage.setdefault(tenant, TenantUsage())
+        # One that was dropped while its request ran does not come back for it.
+        usage = self.usage.get(tenant, self.others)
         usage.by_outcome[outcome] = usage.by_outcome.get(outcome, 0) + 1
         if outcome in FREE_OUTCOMES:
             usage.saved_tokens += total_tokens
@@ -182,4 +210,6 @@ class TenantLimiter:
                 tok.refill(now)
                 row["token_budget_remaining"] = math.floor(tok.level)
             out[tenant] = row
+        if self.others.requests or self.others.throttled:
+            out[OTHERS] = self.others.as_dict()
         return out

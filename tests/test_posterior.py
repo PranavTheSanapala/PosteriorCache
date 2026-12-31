@@ -117,3 +117,13 @@ def test_a_limited_model_forgets_the_key_not_heard_of_for_longest():
     assert m.probability("b", "chat").mean == pytest.approx(m.probability("new", "chat").mean)
     assert m.probability("a", "chat").mean > m.probability("c", "chat").mean
     assert fresh == 0.5
+
+
+def test_categories_named_by_clients_do_not_pile_up():
+    m = ReuseModel(horizon=10, max_categories=2)
+    for i in range(50):
+        m.observe("popular", "chat", now=2 * i)
+        m.observe("popular 2", f"visitor {i}", now=2 * i + 1)
+    assert len(m.categories) == 2 and "chat" in m.categories
+    assert len(m._gaps) == 2
+    assert m.mean_gap("chat") == 2  # still from all of its history

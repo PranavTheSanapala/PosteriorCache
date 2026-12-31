@@ -13,6 +13,7 @@ import os
 import time
 from collections import OrderedDict
 from collections.abc import Callable, Iterator
+from functools import partial
 from typing import Any
 
 from ..cache.posterior import BetaPosterior, ReuseModel
@@ -29,6 +30,8 @@ IGNORED_FIELDS = frozenset({
 SNAPSHOT_VERSION = 1
 # Questions whose repeats are remembered, for each answer kept. A few hundred bytes each.
 KEYS_PER_ENTRY = 10
+# Categories are named by a request header. One that was not used for longest is forgotten.
+MAX_CATEGORIES = 1000
 
 
 def is_cacheable(body: ChatRequest) -> bool:
@@ -88,7 +91,9 @@ class ResponseCache:
         self.max_entries = max_entries
         self.ttl_s = ttl_s
         self.admission_threshold = admission_threshold
-        self.model = ReuseModel(horizon=horizon, max_keys=KEYS_PER_ENTRY * max_entries)
+        self.model = ReuseModel(
+            horizon=horizon, max_keys=KEYS_PER_ENTRY * max_entries, max_categories=MAX_CATEGORIES
+        )
         self.clock = clock
         self.fair_share = fair_share
         # key -> (stored at, response, owner, ttl seconds)
@@ -234,7 +239,7 @@ class ResponseCache:
             if header.get("version") != SNAPSHOT_VERSION:
                 raise ValueError(f"unsupported cache snapshot version: {header.get('version')!r}")
             for cat, (alpha, beta) in header.get("priors", {}).items():
-                self.model.categories.setdefault(cat, BetaPosterior(alpha, beta))
+                self.model.categories.use(cat, partial(BetaPosterior, alpha, beta))
             for line in f:
                 if not line.strip():
                     continue

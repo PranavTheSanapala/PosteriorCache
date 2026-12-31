@@ -7,6 +7,7 @@ from softmaxx.gateway.cascade import CascadeBackend
 from softmaxx.gateway.ledger import SpendLedger
 from softmaxx.gateway.tenants import (
     ANONYMOUS,
+    OTHERS,
     RateLimited,
     TenantLimiter,
     TokenBucket,
@@ -181,6 +182,29 @@ def test_cli_builds_tenant_limiter(tmp_path):
     assert lim.api_keys == {"sk-x": "team-x"}
     assert lim._setting("team-x", "tokens_per_minute") == 50000
     assert lim._setting("other", "tokens_per_minute") == 1000
+
+
+def test_names_clients_make_up_do_not_pile_up():
+    lim = TenantLimiter(rps=1, burst=1, tokens_per_minute=600, clock=FakeClock(), max_tenants=2)
+    for i in range(50):
+        lim.admit(f"visitor {i}")
+        lim.record(f"visitor {i}", "miss", 10)
+    lim.record("visitor 0", "hit", 5)  # was dropped while its request ran
+    assert len(lim.usage) == len(lim.requests) == len(lim.tokens) == 2
+    stats = lim.stats()
+    assert set(stats) == {"visitor 48", "visitor 49", OTHERS}
+    assert sum(row["requests"] for row in stats.values()) == 50
+    assert sum(row["backend_tokens"] for row in stats.values()) == 500
+    assert stats[OTHERS]["by_outcome"] == {"miss": 48, "hit": 1}
+    with pytest.raises(RateLimited):
+        lim.admit("visitor 49")  # one that is known is still held to its limit
+
+
+def test_tenants_with_a_key_are_all_kept():
+    lim = TenantLimiter(api_keys={f"k{i}": f"t{i}" for i in range(5)}, max_tenants=2)
+    for i in range(5):
+        lim.admit(f"t{i}")
+    assert len(lim.stats()) == 5
 
 
 def test_a_quote_in_a_name_does_not_break_the_metrics_page():

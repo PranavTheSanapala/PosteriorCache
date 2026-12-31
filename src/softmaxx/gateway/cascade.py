@@ -112,6 +112,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from ..recent import RecentDict
 from .audio import message_text
 from .backends import (
     Backend,
@@ -210,6 +211,8 @@ MAX_UNSETTLED_WAITS = 512
 CASCADE_SNAPSHOT_VERSION = 1
 # Categories come from a client's header, so a file must not keep them all.
 MAX_SAVED_CATEGORIES = 1000
+# Nor must the memory. Each is counted up to three times, plain, for JSON and for tools.
+MAX_CATEGORIES = 3000
 
 
 class _SmallRefused(Exception):
@@ -333,10 +336,10 @@ class CascadeBackend:
         self._timing_call: asyncio.Task | None = None  # the one still running
         # How long the small model keeps requests waiting, by (what for,
         # category), and by (what for, None) for categories still unknown.
-        self._waits: dict[tuple[str, str | None], HedgePolicy] = {}
+        self._waits: RecentDict[tuple[str, str | None], HedgePolicy] = RecentDict(MAX_CATEGORIES)
         # How long the large model takes to get as far, by category only: other
         # categories' answers may be much shorter.
-        self._large_waits: dict[tuple[str, str], _LargeTimes] = {}
+        self._large_waits: RecentDict[tuple[str, str], _LargeTimes] = RecentDict(MAX_CATEGORIES)
         # Waits of overtaken calls, not yet known to be stragglers or an outage.
         self._unsettled: deque[tuple[str, str, float]] = deque(maxlen=MAX_UNSETTLED_WAITS)
         self._late_call: asyncio.Task | None = None  # the overtaken call still running
@@ -362,7 +365,7 @@ class CascadeBackend:
         self.prior = prior
         self.decay = decay
         self.rng = random.Random(seed)
-        self.posteriors: dict[str, _Posterior] = {}
+        self.posteriors: RecentDict[str, _Posterior] = RecentDict(MAX_CATEGORIES)
         self.counts = {
             "requests": 0,
             "passthrough": 0,
@@ -396,9 +399,7 @@ class CascadeBackend:
 
     # -- decision -------------------------------------------------------
     def _posterior(self, category: str) -> _Posterior:
-        if category not in self.posteriors:
-            self.posteriors[category] = _Posterior(*self.prior)
-        return self.posteriors[category]
+        return self.posteriors.use(category, lambda: _Posterior(*self.prior))
 
     def should_try_small(self, category: str) -> bool:
         if self.policy == "large":
@@ -479,11 +480,10 @@ class CascadeBackend:
 
     # -- patience with a silent small model -----------------------------
     def _waits_of(self, wait_for: str, category: str | None) -> HedgePolicy:
-        return self._waits.setdefault((wait_for, category), _new_waits())
+        return self._waits.use((wait_for, category), _new_waits)
 
     def _large_waits_of(self, wait_for: str, category: str) -> _LargeTimes:
-        new = _LargeTimes(self.refresh_large_s)
-        return self._large_waits.setdefault((wait_for, category), new)
+        return self._large_waits.use((wait_for, category), lambda: _LargeTimes(self.refresh_large_s))
 
     def _note_large(self, wait_for: str, category: str, seconds: float) -> None:
         self._large_waits_of(wait_for, category).observe(seconds, self.clock())

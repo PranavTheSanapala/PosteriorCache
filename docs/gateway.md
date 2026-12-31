@@ -109,6 +109,8 @@ tokens are charged, so cached answers are free. Over-limit requests get a 429
 with `Retry-After`, and per-tenant usage is on `/stats` and `/metrics`, which then need
 `--metrics-token` or the key of a `--ledger-admins` tenant
 ([results](results/gateway-tenants.md)).
+Without `--api-keys` anyone can make up names, so the gateway keeps the 10,000 tenants seen
+last apart and adds the older ones up as `(others)`. The spend ledger keeps every name.
 `--cache-scope tenant` keeps each tenant's cached answers private (no
 cross-tenant hits or timing probes); `--cache-fair-share` evicts from the
 tenant holding the most entries so a flood cannot flush everyone else
