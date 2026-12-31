@@ -71,6 +71,7 @@ from .backends import (
 )
 from .costroute import LatencyModel, current_deadline
 from .hedging import HedgePolicy
+from .streaming import closing
 
 POLICIES = ("round_robin", "least_loaded", "cache_aware", "cost_slo")
 
@@ -550,10 +551,11 @@ class ReplicaRouter:
             t0, load = self.clock(), self._load_before(i, body)
             started, usage = False, None
             try:
-                async for chunk in self.backends[i].stream(body):
-                    started = True
-                    usage = _usage(chunk) or usage
-                    yield chunk
+                async with closing(self.backends[i].stream(body)) as chunks:
+                    async for chunk in chunks:
+                        started = True
+                        usage = _usage(chunk) or usage
+                        yield chunk
             except Exception as exc:
                 if not is_replica_fault(exc):
                     raise

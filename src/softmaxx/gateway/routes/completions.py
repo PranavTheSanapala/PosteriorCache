@@ -65,7 +65,7 @@ def register_completion_routes(app: FastAPI, gw: Gateway, chat: ChatService) -> 
                 completion_events(response.body_iterator),
                 refused=gw.upstream_failed,
                 broken=lambda exc: sse({"error": gw.upstream_broke(exc)}),
-                media_type="text/event-stream", headers=passthrough_headers(response),
+                inner=response, media_type="text/event-stream", headers=passthrough_headers(response),
             )
         if gw.tenants is not None and len(prompts) > 1:  # one request, however many prompts
             request.state.tenant = gw.tenants.identify(request.headers)

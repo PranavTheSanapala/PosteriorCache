@@ -25,7 +25,7 @@ from .lint import lint_request
 from .metrics import LatencyHistogram
 from .response_cache import is_cacheable
 from .scheduler import Claim, Ticket
-from .streaming import DONE, StreamAccumulator, StreamFanout, response_to_chunks, sse
+from .streaming import DONE, StreamAccumulator, StreamFanout, closing, response_to_chunks, sse
 from .usage import partial_usage, served_response, served_usage, usage_headers, wants_usage
 
 
@@ -238,8 +238,9 @@ class ChatService:
             if ticket is not None:
                 await ticket.granted()
             start = time.perf_counter()
-            async for chunk in gw.backend.stream(body):
-                yield chunk
+            async with closing(gw.backend.stream(body)) as chunks:
+                async for chunk in chunks:
+                    yield chunk
 
         def finish(done: StreamFanout) -> None:
             if key in self.stream_inflight and self.stream_inflight[key][0] is done:

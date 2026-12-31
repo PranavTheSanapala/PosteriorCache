@@ -66,7 +66,7 @@ def register_message_routes(app: FastAPI, gw: Gateway, chat: ChatService, reason
                 broken=lambda exc: event("error", chat_error_to_message(
                     describe_failure(exc).status, {"error": gw.upstream_broke(exc)}
                 )),
-                media_type="text/event-stream", headers=headers,
+                inner=response, media_type="text/event-stream", headers=headers,
             )
         data = json.loads(response.body)
         if response.status_code >= 400:

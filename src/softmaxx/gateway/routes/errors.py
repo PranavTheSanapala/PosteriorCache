@@ -5,7 +5,8 @@ from __future__ import annotations
 import math
 
 from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
+from starlette.requests import ClientDisconnect
 
 from ..core import Gateway
 from ..embeddings import BadEmbeddingRequest
@@ -17,6 +18,12 @@ from ..tenants import RateLimited, UnknownKey
 
 
 def register_error_handlers(app: FastAPI, gw: Gateway) -> None:
+    @app.exception_handler(ClientDisconnect)
+    async def gone(request: Request, exc: ClientDisconnect) -> Response:
+        """Left while still sending. Nobody reads this; it keeps a client's
+        change of mind from being logged as a crash."""
+        return Response(status_code=499)
+
     @app.exception_handler(Overloaded)
     async def shed(request: Request, exc: Overloaded) -> JSONResponse:
         gw.metrics.by_outcome["shed"] += 1

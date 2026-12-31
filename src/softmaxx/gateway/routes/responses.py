@@ -87,7 +87,7 @@ def register_response_routes(app: FastAPI, gw: Gateway, chat: ChatService, reaso
                 response_events(reply.body_iterator, ResponseStream(body, response_id, created), keep),
                 refused=gw.upstream_failed,
                 broken=lambda exc: sse({"error": gw.upstream_broke(exc)}),
-                media_type="text/event-stream", headers=headers,
+                inner=reply, media_type="text/event-stream", headers=headers,
             )
         data = json.loads(reply.body)
         if reply.status_code < 400:

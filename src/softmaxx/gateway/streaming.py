@@ -18,6 +18,7 @@ from __future__ import annotations
 import asyncio
 import json
 from collections.abc import AsyncIterator, Callable, Iterator
+from contextlib import asynccontextmanager
 from typing import Any
 
 from .audio import SpokenAnswer, spoken_deltas
@@ -325,6 +326,18 @@ class StreamOrphaned(Exception):
     """The shared upstream call was cancelled because every client left."""
 
 
+@asynccontextmanager
+async def closing(source: Any) -> AsyncIterator[Any]:
+    """``source``, closed on the way out if it can be. A plain ``async for`` that
+    is abandoned leaves that to the garbage collector, whenever it comes by."""
+    try:
+        yield source
+    finally:
+        aclose = getattr(source, "aclose", None)
+        if aclose is not None:
+            await aclose()
+
+
 class StreamFanout:
     """Broadcasts one upstream chunk stream to any number of subscribers.
 
@@ -364,11 +377,12 @@ class StreamFanout:
 
     async def _pump(self, source: AsyncIterator[Chunk]) -> None:
         try:
-            async for chunk in source:
-                self.accumulator.add(chunk)
-                self.chunks.append(chunk)
-                async with self._changed:
-                    self._changed.notify_all()
+            async with closing(source):
+                async for chunk in source:
+                    self.accumulator.add(chunk)
+                    self.chunks.append(chunk)
+                    async with self._changed:
+                        self._changed.notify_all()
         except Exception as exc:  # surfaced to every subscriber
             self.error = exc
         except asyncio.CancelledError:
