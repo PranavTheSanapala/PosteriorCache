@@ -53,8 +53,9 @@ Take the first open item. Split it if it is larger than one session.
 **Harden it**
 - [x] `/stats` and `/metrics` closed on a gateway with API keys; request size limit
 - [x] Split `gateway/app.py`: 2,200 lines, most in one function, became `core.py`, `chat.py` and one module per API in `routes/` ([how to read it](docs/layout.md#reading-the-gateway)). Same API schema and same CPU per request and per token as before
-- [ ] Soak test: an hour of mixed traffic against a misbehaving server, watching memory, open connections and stuck requests
-- [ ] Gateway cost per streamed token: 78 microseconds of CPU today, about 12,000 tokens a second per process. Drop the `BaseHTTPMiddleware` layer and measure again
+- [x] Soak test: an hour of mixed traffic against misbehaving servers ([results](docs/results/soak.md)): 270,293 requests, none stuck, mixed up or left over. The first 90 seconds found that clients who left could keep their place in the queue and that broken replies passed for empty answers. A minute of it runs in CI
+- [x] Gateway cost per streamed token: 75 to about 40 microseconds of CPU without the `BaseHTTPMiddleware` layer, some 25,000 tokens a second per process
+- [ ] Soak the parts that were switched off: tenants, cascade, semantic cache, PDF reading. And find what still grows by about 5 MB an hour
 - [ ] Per-tenant limits on uploads and open batches
 - [ ] Shared cache for several gateway processes (Redis), so scaling out does not split the hit rate
 
