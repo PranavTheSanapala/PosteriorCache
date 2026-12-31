@@ -51,6 +51,13 @@ def test_make_server_rejects_bad_settings():
         make_server(app, drain_timeout=0)
 
 
+def test_idle_connections_outlive_those_of_clients_and_load_balancers():
+    """Whoever closes first must be the client, or it can lose a request."""
+    app = create_app(MockBackend(time_scale=0))
+    assert make_server(app).config.timeout_keep_alive > 60
+    assert make_server(app, timeout_keep_alive=9).config.timeout_keep_alive == 9
+
+
 def test_cli_defaults():
     args = parse_args([])
     assert args.drain_delay == 0 and args.drain_timeout == 20
