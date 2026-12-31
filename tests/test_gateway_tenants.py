@@ -1,5 +1,10 @@
 import pytest
+from fastapi.testclient import TestClient
 
+from softmaxx.gateway.app import create_app
+from softmaxx.gateway.backends import MockBackend
+from softmaxx.gateway.cascade import CascadeBackend
+from softmaxx.gateway.ledger import SpendLedger
 from softmaxx.gateway.tenants import (
     ANONYMOUS,
     RateLimited,
@@ -98,10 +103,7 @@ def test_no_limits_means_accounting_only():
 
 
 # --- gateway integration -------------------------------------------------
-from fastapi.testclient import TestClient  # noqa: E402
 
-from softmaxx.gateway.app import create_app  # noqa: E402
-from softmaxx.gateway.backends import MockBackend  # noqa: E402
 
 
 def body(text="hi", **extra):
@@ -179,3 +181,17 @@ def test_cli_builds_tenant_limiter(tmp_path):
     assert lim.api_keys == {"sk-x": "team-x"}
     assert lim._setting("team-x", "tokens_per_minute") == 50000
     assert lim._setting("other", "tokens_per_minute") == 1000
+
+
+def test_a_quote_in_a_name_does_not_break_the_metrics_page():
+    small = MockBackend()
+    cascade = CascadeBackend(small, small, min_logprob=-9.0, alias=None)
+    with TestClient(create_app(cascade, tenants=TenantLimiter(), ledger=SpendLedger(default_price=(1.0, 1.0)))) as client:
+        name = 'the "big\\ one'
+        headers = {"X-Softmaxx-Tenant": name, "X-Softmaxx-Category": name}
+        body = {"model": "m", "temperature": 0, "messages": [{"role": "user", "content": "hi"}]}
+        assert client.post("/v1/chat/completions", json=body, headers=headers).status_code == 200
+        page = client.get("/metrics").text
+    named = [line for line in page.splitlines() if "big" in line]
+    assert len(named) >= 7
+    assert all('="the \\"big\\\\ one"' in line for line in named)

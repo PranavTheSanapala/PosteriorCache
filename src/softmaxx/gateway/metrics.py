@@ -209,7 +209,7 @@ def render_prometheus(
         f"softmaxx_cache_evicted_total {c['evicted']}",
         "# HELP softmaxx_cache_owner_entries Cached responses per owning tenant.",
         "# TYPE softmaxx_cache_owner_entries gauge",
-        *(f'softmaxx_cache_owner_entries{{owner="{o}"}} {n}' for o, n in c["owners"].items()),
+        *(f'softmaxx_cache_owner_entries{{owner="{_label(o)}"}} {n}' for o, n in c["owners"].items()),
         "# HELP softmaxx_lint_findings_total Cache-busting prompt layouts seen.",
         "# TYPE softmaxx_lint_findings_total counter",
         f"softmaxx_lint_findings_total {metrics.lint_findings}",
@@ -329,19 +329,19 @@ def render_prometheus(
         lines += [
             "# HELP softmaxx_tenant_requests_total Requests admitted per tenant.",
             "# TYPE softmaxx_tenant_requests_total counter",
-        ] + [f'softmaxx_tenant_requests_total{{tenant="{t}"}} {r["requests"]}' for t, r in rows.items()]
+        ] + [f'softmaxx_tenant_requests_total{{tenant="{_label(t)}"}} {r["requests"]}' for t, r in rows.items()]
         lines += [
             "# HELP softmaxx_tenant_throttled_total Requests refused by tenant limits.",
             "# TYPE softmaxx_tenant_throttled_total counter",
-        ] + [f'softmaxx_tenant_throttled_total{{tenant="{t}"}} {r["throttled"]}' for t, r in rows.items()]
+        ] + [f'softmaxx_tenant_throttled_total{{tenant="{_label(t)}"}} {r["throttled"]}' for t, r in rows.items()]
         lines += [
             "# HELP softmaxx_tenant_tokens_total Tokens per tenant, by who paid for them.",
             "# TYPE softmaxx_tenant_tokens_total counter",
         ]
         for t, r in rows.items():
             lines += [
-                f'softmaxx_tenant_tokens_total{{tenant="{t}",source="backend"}} {r["backend_tokens"]}',
-                f'softmaxx_tenant_tokens_total{{tenant="{t}",source="cache"}} {r["saved_tokens"]}',
+                f'softmaxx_tenant_tokens_total{{tenant="{_label(t)}",source="backend"}} {r["backend_tokens"]}',
+                f'softmaxx_tenant_tokens_total{{tenant="{_label(t)}",source="cache"}} {r["saved_tokens"]}',
             ]
     if ledger is not None:
         lines += [
@@ -351,8 +351,8 @@ def render_prometheus(
         for t in ledger.tenants():
             tot = ledger.totals(t)
             lines += [
-                f'softmaxx_tenant_dollars_total{{tenant="{t}",kind="billed"}} {tot["billed_dollars"]}',
-                f'softmaxx_tenant_dollars_total{{tenant="{t}",kind="saved"}} {tot["saved_dollars"]}',
+                f'softmaxx_tenant_dollars_total{{tenant="{_label(t)}",kind="billed"}} {tot["billed_dollars"]}',
+                f'softmaxx_tenant_dollars_total{{tenant="{_label(t)}",kind="saved"}} {tot["saved_dollars"]}',
             ]
         lines += [
             "# HELP softmaxx_spend_cap_refused_total Backend-bound requests refused by a dollar cap.",
@@ -543,7 +543,7 @@ def render_prometheus(
             "# TYPE softmaxx_cascade_acceptance gauge",
         ]
         lines += [
-            f'softmaxx_cascade_acceptance{{category="{c}"}} {p}'
+            f'softmaxx_cascade_acceptance{{category="{_label(c)}"}} {p}'
             for c, p in cs["acceptance"].items()
         ]
     lines += _histogram(
@@ -577,6 +577,12 @@ def render_prometheus(
         metrics.ttft,
     )
     return "\n".join(lines) + "\n"
+
+
+def _label(value: str) -> str:
+    """A label's value. Tenants and categories are named by request headers, and one
+    quote in a name would make Prometheus refuse the whole page."""
+    return value.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n")
 
 
 def _histogram(name: str, help_text: str, by_outcome: dict[str, LatencyHistogram]) -> list[str]:
