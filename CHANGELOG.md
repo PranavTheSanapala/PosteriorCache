@@ -7,6 +7,17 @@ minor versions.
 
 ## Unreleased
 
+- Fixed: when a client left a stream, its place under `--max-concurrency` could stay taken
+  until Python's garbage collector came by. A quiet gateway with few places could stop
+  answering until then. The place is now free as soon as the client is gone.
+- Fixed: a model server that answered 200 with an empty stream, broken JSON or a web page
+  gave clients an empty answer or a bare 500, and one that stopped halfway looked finished.
+  These are now errors (502, `upstream_bad_reply`), tried on another server first if there
+  is one, and never cached.
+- Fixed: every client that left before the first word put a page of traceback in the log.
+- Fixed: idle connections were closed after 5 seconds, the moment the OpenAI SDK may reuse
+  them, which could lose a request. They now stay open for 75.
+- Changed: passing on a streamed token takes about 40 microseconds of CPU instead of 75.
 - New: [a guide](docs/clients.md) for LangChain, LlamaIndex and the Vercel AI SDK, with one
   complete program for each. CI runs them as printed against a real model.
 - Fixed: agents built on the Vercel AI SDK's OpenAI provider failed with a 400 after their

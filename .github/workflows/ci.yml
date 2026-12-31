@@ -18,6 +18,20 @@ jobs:
       - run: pip install -e ".[dev]"
       - run: pytest -q
 
+  soak:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -e ".[dev]"
+      - name: A minute of mixed traffic against model servers that misbehave
+        run: python benchmarks/soak.py --minutes 1 --rate 30
+      - if: failure()
+        run: tail -n 100 soak.jsonl.log
+
   lint:
     runs-on: ubuntu-latest
     steps:
