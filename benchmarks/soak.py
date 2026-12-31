@@ -11,7 +11,12 @@ ten seconds the gateway's memory, open files and queue are written down. At the
 end all clients stop, and after a pause nothing may be left over: no slot held,
 no request open, no call still running on a model server.
 
+``--all-parts`` also switches on what a plain gateway leaves off: tenants with rate
+limits and caches of their own, the model cascade, the semantic cache by meaning and
+PDF reading, each with clients that would notice a mistake.
+
     python benchmarks/soak.py --minutes 60 --out soak.jsonl
+    python benchmarks/soak.py --minutes 60 --all-parts
 
 Exits with 1 and says why if anything is wrong. Linux only (reads /proc),
 Python 3.11 or later.
@@ -21,11 +26,13 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import base64
 import collections
 import hashlib
 import json
 import os
 import random
+import re
 import socket
 import subprocess
 import sys
@@ -49,8 +56,58 @@ CONCURRENCY = 16  # its --max-concurrency
 STUCK_S = 90  # no request may take longer: queue, three attempts, and room to spare
 
 
+# What --all-parts adds to the gateway's flags, besides two addresses.
+ALL_PARTS = (
+    "--tenant-rps", "12", "--tenant-burst", "60", "--tenant-tpm", "60000", "--cache-scope", "tenant",
+    "--cascade-small-model", "small", "--cascade-large-model", "soak", "--cascade-alias", "auto",
+    "--semantic-embedding-model", "meaning", "--read-pdfs", "--pdf-timeout", "5",
+)
+# A line of /metrics: a name, labels in quotes, a number.
+LABEL = r'\w+="(?:[^"\\]|\\.)*"'
+METRIC = re.compile(rf"\w+(\{{{LABEL}(,{LABEL})*\}})? [-+.\w]+")
+SMALL_IS_WRONG = 0.3  # share of the small model's JSON that breaks the schema
+BROKEN_PDFS = 0.1
+MEANING_DIMS = 64
+JSON_ANSWER = {"type": "json_schema", "json_schema": {"name": "answer", "schema": {
+    "type": "object", "properties": {"answer": {"type": "string"}, "words": {"type": "array"}},
+    "required": ["answer", "words"]}}}
+
+
+def asked_for(text: str) -> str:
+    """The question in a prompt, without the politeness. One about a PDF is known
+    by what the PDF says, which the gateway has to have read."""
+    in_pdf = re.search(r"pdf question \d+", text)
+    return in_pdf.group() if in_pdf else text.removesuffix(", please")
+
+
 def tag(question: str) -> str:
-    return hashlib.sha256(question.encode()).hexdigest()[:12]
+    return hashlib.sha256(asked_for(question).encode()).hexdigest()[:12]
+
+
+def meaning(question: str) -> list[float]:
+    """The same for a question and its polite form, unlike any other question's."""
+    rng = random.Random(asked_for(question))
+    return [rng.gauss(0, 1) for _ in range(MEANING_DIMS)]
+
+
+def pdf(text: str) -> bytes:
+    """A PDF of one page that says ``text``."""
+    content = f"BT /F1 12 Tf 20 100 Td ({text}) Tj ET".encode()
+    objects = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Contents 4 0 R"
+        b" /Resources << /Font << /F1 5 0 R >> >> >>",
+        b"<< /Length %d >>\nstream\n%s\nendstream" % (len(content), content),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+    ]
+    out, starts = b"%PDF-1.4\n", []
+    for i, body in enumerate(objects, 1):
+        starts.append(len(out))
+        out += b"%d 0 obj\n%s\nendobj\n" % (i, body)
+    table = b"".join(b"%010d 00000 n \n" % start for start in starts)
+    return out + (b"xref\n0 6\n0000000000 65535 f \n%strailer\n<< /Size 6 /Root 1 0 R >>\n"
+                  b"startxref\n%d\n%%%%EOF" % (table, len(out)))
 
 
 # --- the model server -------------------------------------------------------
@@ -123,13 +180,20 @@ class ModelServer:
 
         if path.endswith("/embeddings"):
             texts = body["input"] if isinstance(body["input"], list) else [body["input"]]
-            data = [{"object": "embedding", "index": i, "embedding": [len(t), *range(255)]}
+            by_meaning = body["model"] == "meaning"
+            data = [{"object": "embedding", "index": i,
+                     "embedding": meaning(t) if by_meaning else [len(t), *range(255)]}
                     for i, t in enumerate(texts)]
             return self.reply(writer, {"object": "list", "model": "soak", "data": data,
                                        "usage": {"prompt_tokens": 5, "total_tokens": 5}})
         raw = path.endswith("/completions") and not path.endswith("/chat/completions")
         question = body["prompt"] if raw else last_text(body["messages"])
         words = [tag(question), *(f" word{i}" for i in range(WORDS))]
+        if body.get("response_format"):
+            wrong = body["model"] == "small" and self.rng.random() < SMALL_IS_WRONG
+            self.seen["wrong_json"] += wrong
+            reply = json.dumps({"answer": 0 if wrong else words[0], "words": words[1:]})
+            words = [reply[i:i + 20] for i in range(0, len(reply), 20)]
         usage = {"prompt_tokens": 50, "completion_tokens": len(words), "total_tokens": 50 + len(words)}
         top = {"id": "x", "created": 1, "model": "soak"}
         if not body.get("stream"):
@@ -151,7 +215,7 @@ class ModelServer:
             await writer.drain()
 
         for i, word in enumerate(words):
-            if fault == "cut" and i == WORDS // 2:
+            if fault == "cut" and i == len(words) // 2:
                 return False
             part = {"text": word} if raw else {"delta": {"role": "assistant", "content": word}}
             await event(json.dumps({**top, "object": "chat.completion.chunk",
@@ -192,10 +256,13 @@ class Wrong(Exception):
 class Clients:
     """Each method is one kind of client; it returns how the request ended."""
 
-    def __init__(self, base: str, rng: random.Random) -> None:
+    def __init__(self, base: str, rng: random.Random, all_parts: bool = False) -> None:
         import httpx
 
-        self.rng = rng
+        self.rng, self.all_parts = rng, all_parts
+        self.kinds = self.KINDS | (self.MORE_KINDS if all_parts else {})
+        self.asked_by: collections.Counter[tuple[str, str]] = collections.Counter()  # (tenant, tag)
+        self.outcomes: collections.Counter[str] = collections.Counter()
         self.http = httpx.AsyncClient(
             base_url=base, timeout=None, limits=httpx.Limits(max_connections=None, max_keepalive_connections=50)
         )
@@ -205,7 +272,8 @@ class Clients:
         """A third are popular questions that come back, the rest are new."""
         self.asked += 1
         if self.rng.random() < 0.33:
-            return f"popular question {int(self.rng.paretovariate(0.8)) % 3000}"
+            polite = ", please" if self.all_parts and self.rng.random() < 0.5 else ""
+            return f"popular question {int(self.rng.paretovariate(0.8)) % 3000}{polite}"
         return f"new question {self.asked}"
 
     def chat(self, **extra) -> tuple[str, dict]:
@@ -216,8 +284,29 @@ class Clients:
         body["temperature"] = 0 if self.rng.random() < 0.7 else 1
         return q, body
 
-    async def post(self, path: str, body: dict, read) -> str:
-        r = await self.http.post(path, json=body)
+    def sender(self, question: str) -> dict[str, str]:
+        """The headers of a client: which tenant it belongs to. Most are from a few
+        shops, one is far over its limit, and some were never seen before."""
+        if not self.all_parts:
+            return {}
+        roll = self.rng.random()
+        tenant = f"shop {self.rng.randrange(5)}" if roll < 0.7 else "greedy" if roll < 0.98 else f'guest "{self.asked}"'
+        self.asked_by[tenant, tag(question)] += 1
+        return {"X-Softmaxx-Tenant": tenant, "X-Softmaxx-Category": tenant}
+
+    def check_origin(self, question: str, sent: dict[str, str], reply_headers) -> None:
+        """Caches are per tenant here: what only others asked must not be served."""
+        outcome = reply_headers.get("x-softmaxx", "none")
+        self.outcomes[outcome] += 1
+        tenant = sent.get("X-Softmaxx-Tenant")
+        if tenant and outcome in ("hit", "semantic", "coalesced") and self.asked_by[tenant, tag(question)] < 2:
+            raise Wrong(f"{tenant!r} was served another tenant's answer to {question!r} ({outcome})")
+
+    async def post(self, path: str, body: dict, read, question: str = "") -> str:
+        sent = self.sender(question) if question else {}
+        r = await self.http.post(path, json=body, headers=sent)
+        if question:
+            self.check_origin(question, sent, r.headers)
         if r.status_code != 200:
             if r.status_code not in (429, 500, 502, 503, 504) or not r.text.startswith("{"):
                 raise Wrong(f"{path}: status {r.status_code}: {r.text[:200]}")
@@ -232,7 +321,7 @@ class Clients:
     async def plain(self) -> str:
         q, body = self.chat()
         return await self.post("/v1/chat/completions", body,
-                               lambda r: self.check(q, r["choices"][0]["message"]["content"]))
+                               lambda r: self.check(q, r["choices"][0]["message"]["content"]), q)
 
     async def completion(self) -> str:
         q = self.question()
@@ -270,10 +359,47 @@ class Clients:
 
         return await self.post("/v1/embeddings", {"model": "soak", "input": texts}, read)
 
-    async def stream(self, leave_after: int | None = None) -> str:
-        q, body = self.chat(stream=True)
+    async def structured(self) -> str:
+        """JSON from the cascade, whose small model often breaks the schema."""
+        q, body = self.chat(response_format=JSON_ANSWER, max_tokens=256)
+        body["model"] = "auto"
+
+        def check(text: str) -> None:
+            reply = json.loads(text)
+            if reply["answer"] != tag(q) or len(reply["words"]) != WORDS:
+                raise Wrong(f"wrong JSON for {q!r}: {text[:80]!r}")
+
+        if self.rng.random() < 0.5:
+            return await self.stream(asked=(q, {**body, "stream": True}), check=check)
+        return await self.post("/v1/chat/completions", body,
+                               lambda r: check(r["choices"][0]["message"]["content"]), q)
+
+    async def ask_pdf(self) -> str:
+        """The same words every time, so that only the PDF tells the questions apart."""
+        q = f"pdf question {int(self.rng.paretovariate(0.8)) % 3000}"
+        data = pdf(q)
+        broken = self.rng.random() < BROKEN_PDFS
+        if broken:
+            data = data[:40] + self.rng.randbytes(60)
+        file = {"filename": "a.pdf", "file_data": "data:application/pdf;base64," + base64.b64encode(data).decode()}
+        body = {"model": "soak", "max_tokens": 64, "temperature": 0, "messages": [{"role": "user", "content": [
+            {"type": "file", "file": file}, {"type": "text", "text": "What does it ask?"}]}]}
+        if broken:
+            r = await self.http.post("/v1/chat/completions", json=body)
+            if r.status_code == 429:
+                return "error_429"
+            if r.status_code != 400:
+                raise Wrong(f"a broken PDF got status {r.status_code}: {r.text[:200]}")
+            return "refused_as_broken"
+        return await self.post("/v1/chat/completions", body,
+                               lambda r: self.check(q, r["choices"][0]["message"]["content"]), q)
+
+    async def stream(self, leave_after: int | None = None, asked=None, check=None) -> str:
+        q, body = asked or self.chat(stream=True)
         text, finished, done = "", False, False
-        async with self.http.stream("POST", "/v1/chat/completions", json=body) as r:
+        sent = self.sender(q)
+        async with self.http.stream("POST", "/v1/chat/completions", json=body, headers=sent) as r:
+            self.check_origin(q, sent, r.headers)
             if r.status_code != 200:
                 await r.aread()
                 return f"error_{r.status_code}"
@@ -295,7 +421,7 @@ class Clients:
                     return "left"
         if not (finished and done):
             raise Wrong(f"a stream stopped without an error after {text[-20:]!r}")
-        self.check(q, text)
+        check(text) if check else self.check(q, text)
         return "ok"
 
     async def stream_and_leave(self) -> str:
@@ -305,7 +431,9 @@ class Clients:
         """Leaves after a moment, whatever the gateway is doing by then."""
         try:
             async with asyncio.timeout(self.rng.uniform(0.001, 0.3)):
-                return await (self.stream() if self.rng.random() < 0.7 else self.plain())
+                return await self.rng.choices(
+                    [self.stream, self.plain, self.structured, self.ask_pdf],
+                    [70, 30, 20, 10] if self.all_parts else [70, 30, 0, 0])[0]()
         except TimeoutError:
             return "left"
 
@@ -338,6 +466,7 @@ class Clients:
 
     KINDS = {"plain": 22, "stream": 25, "stream_and_leave": 12, "impatient": 15, "completion": 6,
              "messages": 7, "conversation": 5, "embeddings": 7.8, "batch": 0.2}
+    MORE_KINDS = {"structured": 12, "ask_pdf": 3}  # with --all-parts
 
 
 # --- watching the gateway ---------------------------------------------------
@@ -372,7 +501,7 @@ async def soak(args, gateway: subprocess.Popen, base: str, servers: list[str], o
     import httpx
 
     rng = random.Random(args.seed)
-    clients = Clients(base, rng)
+    clients = Clients(base, rng, args.all_parts)
     ended: collections.Counter[str] = collections.Counter()
     problems: collections.Counter[str] = collections.Counter()
     running: set[asyncio.Task] = set()
@@ -407,7 +536,7 @@ async def soak(args, gateway: subprocess.Popen, base: str, servers: list[str], o
         raise SystemExit("the gateway did not start")
 
     start = time.monotonic()
-    kinds, weights = list(Clients.KINDS), list(Clients.KINDS.values())
+    kinds, weights = list(clients.kinds), list(clients.kinds.values())
     due, next_sample = 0.0, args.every
     while (t := time.monotonic() - start) < args.minutes * 60:
         burst = t % 60 < 5  # so that requests queue, and are left there
@@ -435,6 +564,9 @@ async def soak(args, gateway: subprocess.Popen, base: str, servers: list[str], o
             break
         await asyncio.sleep(1)
 
+    page = (await ops.get(f"{base}/metrics")).text
+    unreadable = [line for line in page.splitlines() if not (line.startswith("#") or METRIC.fullmatch(line))]
+
     found = [f"{n}x {what}" for what, n in problems.most_common(20)]
     for name, what in (("active", "slots still held"), ("queue", "requests still queued"),
                        ("upstream_calls", "calls still open on the model servers")):
@@ -444,14 +576,17 @@ async def soak(args, gateway: subprocess.Popen, base: str, servers: list[str], o
         found.append(f"{after['open_requests'] - idle['open_requests']} requests never finished in the gateway")
     with open(f"{args.out}.log") as log:
         crashes = sum(line.startswith("Traceback") for line in log)
+    if unreadable:
+        found.append(f"{len(unreadable)} lines of /metrics that Prometheus cannot read, as {unreadable[0]}")
     if crashes:
         found.append(f"{crashes} tracebacks in the gateway's log ({args.out}.log)")
     if gateway.poll() is not None:
         found.append(f"the gateway exited with {gateway.returncode}")
     summary = {
         "minutes": args.minutes, "requests": sum(ended.values()) + sum(problems.values()),
-        "ended": dict(sorted(ended.items())), "idle": {k: idle[k] for k in ("rss_mb", "files")},
-        "after": {k: after[k] for k in ("rss_mb", "files", "cpu_s", "active", "queue", "upstream_calls")},
+        "ended": dict(sorted(ended.items())), "outcomes": clients.outcomes,
+        "idle": {k: idle[k] for k in ("rss_mb", "files")},
+        "metrics_kb": round(len(page) / 1024), "after": {k: after[k] for k in ("rss_mb", "files", "cpu_s", "active", "queue", "upstream_calls")},
         "rss_mb_per_hour_second_half": round(growth(samples), 1),
         "peak_files": max((s["files"] for s in samples), default=0),
         "servers": after["servers"], "problems": found, "stats": after["stats"],
@@ -465,6 +600,8 @@ def main() -> None:
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     p.add_argument("--minutes", type=float, default=60)
     p.add_argument("--rate", type=float, default=60, help="requests per second between the bursts")
+    p.add_argument("--all-parts", action="store_true",
+                   help="also tenants, the model cascade, the semantic cache by meaning, and PDFs")
     p.add_argument("--every", type=float, default=10, help="seconds between two looks at the gateway")
     p.add_argument("--seed", type=int, default=1)
     p.add_argument("--out", default="soak.jsonl")
@@ -483,7 +620,9 @@ def main() -> None:
             "--max-concurrency", str(CONCURRENCY), "--max-queue", "200", "--hedge-quantile", "0.95",
             "--orphan-policy", "posterior", "--max-entries", "2000", "--embedding-cache-size", "2000",
             "--response-store-size", "500", "--usage-ledger", f"{tmp}/ledger", "--cache-snapshot", f"{tmp}/cache",
-            "--snapshot-interval", "60", "--batch-state-dir", f"{tmp}/batches",
+            "--snapshot-interval", "60", "--batch-state-dir", f"{tmp}/batches", *(ALL_PARTS if args.all_parts else ()),
+            *(("--cascade-small", f"{servers[0]}/v1", "--semantic-embeddings", f"{servers[1]}/v1")
+              if args.all_parts else ()),
         ], stdout=log, stderr=subprocess.STDOUT)
         children.append(gateway)
         try:

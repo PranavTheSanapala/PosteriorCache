@@ -21,6 +21,10 @@ jobs:
   soak:
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        parts: ["", "--all-parts"]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -28,7 +32,7 @@ jobs:
           python-version: "3.12"
       - run: pip install -e ".[dev]"
       - name: A minute of mixed traffic against model servers that misbehave
-        run: python benchmarks/soak.py --minutes 1 --rate 30
+        run: python benchmarks/soak.py --minutes 1 --rate 30 ${{ matrix.parts }}
       - if: failure()
         run: tail -n 100 soak.jsonl.log
 
