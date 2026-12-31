@@ -52,7 +52,7 @@ Take the first open item. Split it if it is larger than one session.
 
 **Harden it**
 - [x] `/stats` and `/metrics` closed on a gateway with API keys; request size limit
-- [ ] Split `gateway/app.py`: 2,200 lines, most of them inside one function, is the first thing a reviewer will object to
+- [x] Split `gateway/app.py`: 2,200 lines, most in one function, became `core.py`, `chat.py` and one module per API in `routes/` ([how to read it](docs/layout.md#reading-the-gateway)). Same API schema and same CPU per request and per token as before
 - [ ] Soak test: an hour of mixed traffic against a misbehaving server, watching memory, open connections and stuck requests
 - [ ] Gateway cost per streamed token: 78 microseconds of CPU today, about 12,000 tokens a second per process. Drop the `BaseHTTPMiddleware` layer and measure again
 - [ ] Per-tenant limits on uploads and open batches
