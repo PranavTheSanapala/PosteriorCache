@@ -71,6 +71,7 @@ from .backends import (
 )
 from .costroute import LatencyModel, current_deadline
 from .hedging import HedgePolicy
+from .stopping import stop
 from .streaming import closing
 
 POLICIES = ("round_robin", "least_loaded", "cache_aware", "cost_slo")
@@ -514,11 +515,9 @@ class ReplicaRouter:
                         hedge_pending = False
         finally:
             now = loop.time()
-            for task, (_, started, _) in running.items():
-                task.cancel()
+            for _, started, _ in running.values():
                 hedge.observe(now - started, size)  # a lower bound on its latency
-            if running:
-                await asyncio.gather(*running, return_exceptions=True)
+            await stop(running)
 
     async def complete(self, body: ChatRequest) -> ChatResponse:
         if self.hedge is not None and len(self.backends) > 1:

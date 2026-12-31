@@ -126,6 +126,7 @@ from .errors import log_failure
 from .formats import cannot_be_json, format_problem, wanted_format
 from .hedging import HedgePolicy, usual_time
 from .snapshot_file import Snapshot, write_snapshot
+from .stopping import stop
 
 if TYPE_CHECKING:
     from .streaming import StreamedAnswer
@@ -534,8 +535,7 @@ class CascadeBackend:
         try:
             await asyncio.wait({call}, timeout=seconds)
         finally:
-            call.cancel()
-            await asyncio.gather(call, return_exceptions=True)
+            await stop([call])
             if close is not None:
                 await close()
 
@@ -665,9 +665,7 @@ class CascadeBackend:
             return False, answer
         finally:
             tasks = [t for t in (small_task, large_task) if t is not None]
-            for task in tasks:
-                task.cancel()
-            await asyncio.gather(*tasks, return_exceptions=True)
+            await stop(tasks)
 
     # -- routing --------------------------------------------------------
     async def models(self) -> list[str]:
