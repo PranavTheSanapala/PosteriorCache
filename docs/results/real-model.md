@@ -17,8 +17,9 @@ the lowest and highest round.
 ## What this shows
 
 - With nothing to reuse, no cost from the gateway shows above the noise. The noise
-  is large here, so a cost of a few percent could hide in it. Its own work is 78
-  microseconds of CPU per streamed token, measured apart with a fast stand-in server.
+  is large here, so a cost of a few percent could hide in it. Its own work was 78
+  microseconds of CPU per streamed token in this run. It is about 40 since Dec 31,
+  measured apart with a fast stand-in server (`benchmarks/stream_cpu.py`).
 - Answering 60% of requests without the model does not give 2.5x the throughput. In
   a run of 40 requests, half of those repeats came while the original was still being
   written, and had to wait for it. Longer runs have fewer of those.
