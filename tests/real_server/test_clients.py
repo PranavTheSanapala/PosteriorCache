@@ -7,7 +7,6 @@ import re
 import shutil
 import subprocess
 import sys
-import uuid
 from pathlib import Path
 
 import pytest
@@ -23,13 +22,14 @@ def program(section, language):
     return code
 
 
-def run(command, code, gateway, model, tmp_path, cwd=None):
+def run(client, command, code, gateway, model, tmp_path, cwd=None):
     """What the program printed, as ``{label: [text, ...]}``."""
     assert "http://localhost:8080/v1" in code and "my-model" in code
     code = code.replace("http://localhost:8080", gateway).replace("my-model", model)
     # The clients can send the very same request, and share a gateway: ask in words of our own.
+    # Not random ones: about one in 16 sent Qwen3-0.6B into reasoning that never ends.
     assert "Name three colors." in code
-    code = code.replace("Name three colors.", f"Name three colors. (request {uuid.uuid4().hex[:8]})")
+    code = code.replace("Name three colors.", f"Name three colors. ({client})")
     done = subprocess.run(command, input=code, cwd=cwd or tmp_path, capture_output=True,
                           text=True, timeout=300)
     assert done.returncode == 0, done.stderr[-3000:]
@@ -54,7 +54,7 @@ def needs(*modules):
 
 def test_langchain(gateway, model, tmp_path):
     needs("langchain", "langchain_openai")
-    printed = run([sys.executable, "-"], program("LangChain", "python"), gateway, model, tmp_path)
+    printed = run("LangChain", [sys.executable, "-"], program("LangChain", "python"), gateway, model, tmp_path)
     [stream] = printed["stream"]
     assert stream.startswith("hit ")
     check_replies(*printed["invoke"], stream.removeprefix("hit "))
@@ -64,7 +64,7 @@ def test_langchain(gateway, model, tmp_path):
 
 def test_llamaindex(gateway, model, tmp_path):
     needs("llama_index")
-    printed = run([sys.executable, "-"], program("LlamaIndex", "python"), gateway, model, tmp_path)
+    printed = run("LlamaIndex", [sys.executable, "-"], program("LlamaIndex", "python"), gateway, model, tmp_path)
     check_replies(*printed["complete"], *printed["stream"])
     assert re.fullmatch(r"Person\(name='.+', age=\d+\)", printed["structured"][0])
     assert "sunny" in printed["agent"][0].lower()
@@ -79,7 +79,8 @@ def test_vercel_ai_sdk(gateway, model, tmp_path, provider):
         code = code.replace("createOpenAICompatible", "createOpenAI").replace(
             "@ai-sdk/openai-compatible", "@ai-sdk/openai")
     node = shutil.which("node") or "node"
-    printed = run([node, "--input-type=module", "-"], code, gateway, model, tmp_path, cwd=NODE_DIR)
+    printed = run("AI SDK" if provider == "openai-compatible" else "AI SDK, OpenAI",
+                  [node, "--input-type=module", "-"], code, gateway, model, tmp_path, cwd=NODE_DIR)
     [stream] = printed["stream"]
     assert stream.startswith("hit ")
     check_replies(*printed["generate"], stream.removeprefix("hit "))
