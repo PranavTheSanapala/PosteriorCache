@@ -13,10 +13,12 @@ no request open, no call still running on a model server.
 
 ``--all-parts`` also switches on what a plain gateway leaves off: tenants with rate
 limits and caches of their own, the model cascade, the semantic cache by meaning and
-PDF reading, each with clients that would notice a mistake.
+PDF reading, each with clients that would notice a mistake. ``--parts`` switches on
+only some of them, to see which one costs what.
 
     python benchmarks/soak.py --minutes 60 --out soak.jsonl
     python benchmarks/soak.py --minutes 60 --all-parts
+    python benchmarks/soak.py --minutes 60 --parts cascade,pdfs
 
 Exits with 1 and says why if anything is wrong. Linux only (reads /proc),
 Python 3.11 or later.
@@ -56,12 +58,15 @@ CONCURRENCY = 16  # its --max-concurrency
 STUCK_S = 90  # no request may take longer: queue, three attempts, and room to spare
 
 
-# What --all-parts adds to the gateway's flags, besides two addresses.
-ALL_PARTS = (
-    "--tenant-rps", "12", "--tenant-burst", "60", "--tenant-tpm", "60000", "--cache-scope", "tenant",
-    "--cascade-small-model", "small", "--cascade-large-model", "soak", "--cascade-alias", "auto",
-    "--semantic-embedding-model", "meaning", "--read-pdfs", "--pdf-timeout", "5",
-)
+# What a plain gateway leaves off, and the flags that switch it on. {0} and {1} are
+# the model servers.
+PARTS = {
+    "tenants": ("--tenant-rps", "12", "--tenant-burst", "60", "--tenant-tpm", "60000", "--cache-scope", "tenant"),
+    "cascade": ("--cascade-small-model", "small", "--cascade-large-model", "soak", "--cascade-alias", "auto",
+                "--cascade-small", "{0}/v1"),
+    "semantic": ("--semantic-embedding-model", "meaning", "--semantic-embeddings", "{1}/v1"),
+    "pdfs": ("--read-pdfs", "--pdf-timeout", "5"),
+}
 # A line of /metrics: a name, labels in quotes, a number.
 LABEL = r'\w+="(?:[^"\\]|\\.)*"'
 METRIC = re.compile(rf"\w+(\{{{LABEL}(,{LABEL})*\}})? [-+.\w]+")
@@ -256,12 +261,12 @@ class Wrong(Exception):
 class Clients:
     """Each method is one kind of client; it returns how the request ended."""
 
-    def __init__(self, base: str, rng: random.Random, all_parts: bool = False,
+    def __init__(self, base: str, rng: random.Random, parts: frozenset[str] = frozenset(),
                  new_tenants: bool = True) -> None:
         import httpx
 
-        self.rng, self.all_parts, self.new_tenants = rng, all_parts, new_tenants
-        self.kinds = self.KINDS | (self.MORE_KINDS if all_parts else {})
+        self.rng, self.parts, self.new_tenants = rng, parts, new_tenants
+        self.kinds = self.KINDS | {k: w for k, (part, w) in self.MORE_KINDS.items() if part in parts}
         self.asked_by: collections.Counter[tuple[str, str]] = collections.Counter()  # (tenant, tag)
         self.outcomes: collections.Counter[str] = collections.Counter()
         self.http = httpx.AsyncClient(
@@ -273,7 +278,7 @@ class Clients:
         """A third are popular questions that come back, the rest are new."""
         self.asked += 1
         if self.rng.random() < 0.33:
-            polite = ", please" if self.all_parts and self.rng.random() < 0.5 else ""
+            polite = ", please" if "semantic" in self.parts and self.rng.random() < 0.5 else ""
             return f"popular question {int(self.rng.paretovariate(0.8)) % 3000}{polite}"
         return f"new question {self.asked}"
 
@@ -289,7 +294,7 @@ class Clients:
         """The headers of a client: which tenant it belongs to. Most are from a few
         shops, one is far over its limit, and some were never seen before (or, with
         ``--no-new-tenants``, share one name)."""
-        if not self.all_parts:
+        if "tenants" not in self.parts:
             return {}
         roll = self.rng.random()
         guest = f'guest "{self.asked if self.new_tenants else 0}"'
@@ -436,7 +441,7 @@ class Clients:
             async with asyncio.timeout(self.rng.uniform(0.001, 0.3)):
                 return await self.rng.choices(
                     [self.stream, self.plain, self.structured, self.ask_pdf],
-                    [70, 30, 20, 10] if self.all_parts else [70, 30, 0, 0])[0]()
+                    [70, 30, 20 * ("cascade" in self.parts), 10 * ("pdfs" in self.parts)])[0]()
         except TimeoutError:
             return "left"
 
@@ -469,7 +474,7 @@ class Clients:
 
     KINDS = {"plain": 22, "stream": 25, "stream_and_leave": 12, "impatient": 15, "completion": 6,
              "messages": 7, "conversation": 5, "embeddings": 7.8, "batch": 0.2}
-    MORE_KINDS = {"structured": 12, "ask_pdf": 3}  # with --all-parts
+    MORE_KINDS = {"structured": ("cascade", 12), "ask_pdf": ("pdfs", 3)}  # the part each one needs
 
 
 # --- watching the gateway ---------------------------------------------------
@@ -532,7 +537,7 @@ async def soak(args, gateway: subprocess.Popen, base: str, servers: list[str], o
     import httpx
 
     rng = random.Random(args.seed)
-    clients = Clients(base, rng, args.all_parts, not args.no_new_tenants)
+    clients = Clients(base, rng, args.parts, not args.no_new_tenants)
     ended: collections.Counter[str] = collections.Counter()
     problems: collections.Counter[str] = collections.Counter()
     running: set[asyncio.Task] = set()
@@ -632,14 +637,22 @@ async def soak(args, gateway: subprocess.Popen, base: str, servers: list[str], o
     return found
 
 
+def parts(names: str) -> frozenset[str]:
+    chosen = frozenset(names.split(","))
+    if unknown := chosen - PARTS.keys():
+        raise argparse.ArgumentTypeError(f"no such part: {', '.join(sorted(unknown))}")
+    return chosen
+
+
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     p.add_argument("--minutes", type=float, default=60)
     p.add_argument("--rate", type=float, default=60, help="requests per second between the bursts")
-    p.add_argument("--all-parts", action="store_true",
-                   help="also tenants, the model cascade, the semantic cache by meaning, and PDFs")
+    p.add_argument("--parts", type=parts, default=frozenset(), metavar="A,B",
+                   help=f"also switch on these, of {', '.join(PARTS)}")
+    p.add_argument("--all-parts", action="store_const", dest="parts", const=frozenset(PARTS), help="all of them")
     p.add_argument("--no-new-tenants", action="store_true",
-                   help="with --all-parts: no tenant names never seen before, to tell their memory from the rest")
+                   help="with tenants: no tenant names never seen before, to tell their memory from the rest")
     p.add_argument("--max-entries", type=int, default=2000,
                    help="the gateway's --max-entries; a small one fills its tables soon, to see what grows after that")
     p.add_argument("--every", type=float, default=10, help="seconds between two looks at the gateway")
@@ -661,9 +674,8 @@ def main() -> None:
             "--orphan-policy", "posterior", "--max-entries", str(args.max_entries),
             "--embedding-cache-size", str(args.max_entries),
             "--response-store-size", "500", "--usage-ledger", f"{tmp}/ledger", "--cache-snapshot", f"{tmp}/cache",
-            "--snapshot-interval", "60", "--batch-state-dir", f"{tmp}/batches", *(ALL_PARTS if args.all_parts else ()),
-            *(("--cascade-small", f"{servers[0]}/v1", "--semantic-embeddings", f"{servers[1]}/v1")
-              if args.all_parts else ()),
+            "--snapshot-interval", "60", "--batch-state-dir", f"{tmp}/batches",
+            *(flag.format(*servers) for part, flags in PARTS.items() if part in args.parts for flag in flags),
         ], stdout=log, stderr=subprocess.STDOUT)
         children.append(gateway)
         try:
