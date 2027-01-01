@@ -60,7 +60,8 @@ Take the first open item. Split it if it is larger than one session.
 - [x] Semantic cache by meaning: a question alone in its context keeps its vector once, not twice (28 MB instead of 48 for 5,000 with 1,024 numbers)
 - [x] Without `--api-keys` a tenant was named by its bearer key, so that key showed up on `/stats`, `/metrics` and in the ledger. It is a short hash of the key now, which nobody else can claim
 - [x] Show that memory stops rising once every table is full ([results](docs/results/soak.md#once-every-table-is-full)): a plain gateway levels off (0.1 MB in the last 24 minutes of an hour). With every part on it still rose by 5.8 MB an hour, and slower over time
-- [ ] Find those 5.8 MB an hour, by switching on one part at a time (`--all-parts` adds tenants, the cascade, the semantic cache and PDFs at once), or show over several hours that they stop
+- [x] Switch on one part at a time (`soak.py --parts`) to find those 5.8 MB an hour ([results](docs/results/soak.md#one-part-at-a-time-jan-1-2027)): only the semantic cache keeps rising. Its answers are kept as JSON now, which made the gateway 6 MB smaller but did not stop the rise
+- [ ] Explain the 4 MB an hour that are left with the semantic cache on, or show over several hours that they stop. Ruled out: the cache by itself, its small objects, and any table that tracing could see
 - [x] `/stats`, `/metrics` and the dashboard show the model servers with the cascade on too. They were left out, so a dead one went unnoticed
 - [x] Per-tenant limits on batch files and open batches (`--batch-storage-mb`, `--batch-max-open`, [docs](docs/results/batch-api.md#how-much-one-tenant-can-use))
 - [ ] Shared cache for several gateway processes (Redis), so scaling out does not split the hit rate

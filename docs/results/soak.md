@@ -152,6 +152,46 @@ left over.
 `soak.py` now writes down how full each table is, and how memory moves after the last one
 has filled.
 
+### One part at a time (Jan 1, 2027)
+
+`--parts` switches on only some of the parts. Five runs of 45 minutes side by side, with
+`--max-entries 200 --no-new-tenants` at half the first run's rate, about 101,000 requests
+each and no mistakes:
+
+| Memory, MB, at minute | 5 | 10 | 15 | 20 | 30 | 40 | 44 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| `--parts tenants` | 73.6 | 75.8 | 75.8 | 75.9 | 76.0 | 76.0 | 76.9 |
+| `--parts pdfs` | 75.2 | 76.3 | 76.6 | 76.6 | 76.7 | 76.7 | 76.8 |
+| `--parts cascade` | 75.9 | 77.3 | 77.8 | 77.9 | 78.1 | 78.3 | 79.2 |
+| `--parts semantic` | 99.2 | 108.3 | 109.0 | 109.2 | 110.2 | 110.9 | 111.2 |
+| all four | 101.9 | 109.7 | 110.4 | 111.1 | 112.3 | 113.3 | 113.5 |
+
+**It is the semantic cache.** With tenants, PDFs or the cascade memory levels off, as it does
+for a plain gateway. With the semantic cache it rose by 4.7 MB an hour in the second half, and
+with all four by 6.3. That cache was full, at 5,000 answers, after 7 minutes.
+
+We then looked for what it keeps, and did not find it:
+
+- The cache by itself, without a gateway, stayed flat over 100,000 questions.
+- Each cached answer was dozens of small Python objects, which could leave the heap full of
+  holes. It is now one block of JSON. Live memory for 5,000 short answers fell from 15.4 to
+  8.6 MB in a test of the cache alone. In a gateway, side by side for 30 minutes, the
+  process was 6 MB smaller (103 instead of 109 MB). But both still rose by 1.0 MB between
+  minutes 15 and 29, so the holes were not the reason.
+- We traced every allocation for five minutes, in a run with a 500-entry semantic cache. Half
+  of the 0.8 MB that Python's objects grew by was the table of which questions come back,
+  which was still filling. Nothing in the semantic cache's code was among the 25 lines that
+  grew most.
+
+So about 4 MB an hour remains without an explanation. We have not seen it stop, and no
+run was longer than an hour. Until it is explained, plan for it on a gateway with
+`--semantic-embeddings` that runs for weeks.
+
+Reading the code for this turned up one table with a limit that did not work for small
+things: texts of PDFs were limited by their characters, so millions of one-line PDFs would
+have fit. At most 5,000 are kept now. It played no part in the numbers above, where the
+gateway had read a few hundred.
+
 ## What it does not show
 
 - The model servers are stand-ins: they fail in the ways we thought of.
