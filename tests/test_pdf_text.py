@@ -100,6 +100,18 @@ def test_oldest_texts_make_room():
     asyncio.run(main())
 
 
+def test_tiny_texts_make_room_too():
+    async def main():
+        reader = PdfReader(cache_texts=2)
+        for text in ("a", "b", "c"):
+            await reader.text(b64(make_pdf(text)))
+        assert (reader.stats()["cached"], reader.stats()["cached_chars"]) == (2, 2)
+        await reader.text(b64(make_pdf("a")))  # the oldest: gone, so read again
+        assert (reader.read, reader.reused) == (4, 0)
+
+    asyncio.run(main())
+
+
 def test_read_pdfs_swaps_only_the_pdfs():
     question = {"type": "text", "text": "When?"}
     csv = {"type": "file", "file": {"filename": "a.csv", "file_data": "data:text/csv;base64,YSxi"}}
