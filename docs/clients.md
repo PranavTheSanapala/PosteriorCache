@@ -2,7 +2,8 @@
 
 All three talk to the gateway once their base URL points at it. This page has one
 complete program for each, and the settings that decide whether the gateway can help.
-The programs are run exactly as printed here against a real model in CI
+CI runs these programs against a real model, changing only the address, the model's name
+and a note in each question that turns the model's reasoning off
 ([the test](../tests/real_server/test_clients.py)).
 
 They expect a gateway in front of a model that can call tools:

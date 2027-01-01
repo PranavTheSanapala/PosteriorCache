@@ -1,5 +1,5 @@
-"""The programs in docs/clients.md, run as printed, except for the gateway's address
-and the model's name."""
+"""The programs in docs/clients.md, run as printed, except for the gateway's address,
+the model's name and a note at the end of each question."""
 
 import importlib.util
 import os
@@ -27,9 +27,11 @@ def run(client, command, code, gateway, model, tmp_path, cwd=None):
     assert "http://localhost:8080/v1" in code and "my-model" in code
     code = code.replace("http://localhost:8080", gateway).replace("my-model", model)
     # The clients can send the very same request, and share a gateway: ask in words of our own.
-    # Not random ones: about one in 16 sent Qwen3-0.6B into reasoning that never ends.
-    assert "Name three colors." in code
-    code = code.replace("Name three colors.", f"Name three colors. ({client})")
+    # /no_think is Qwen3's switch. Left to reason, the 0.6B model never stopped in about 1 of
+    # 16 tries, and stopped without an answer after 4 of 10 tool calls.
+    for question in ("Name three colors.", "Invent a person.", "Use the tool."):
+        assert question in code
+        code = code.replace(question, f"{question} ({client}) /no_think")
     done = subprocess.run(command, input=code, cwd=cwd or tmp_path, capture_output=True,
                           text=True, timeout=300)
     assert done.returncode == 0, done.stderr[-3000:]
