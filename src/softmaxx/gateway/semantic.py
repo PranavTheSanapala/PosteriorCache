@@ -198,6 +198,10 @@ class _Bucket:
         return None if best is None else (best, best_sim)
 
 
+def _packed(response: ChatResponse) -> bytes:
+    return json.dumps(response, separators=(",", ":")).encode()
+
+
 class SemanticCache:
     def __init__(
         self,
@@ -217,8 +221,9 @@ class SemanticCache:
             from .meaning import DenseBucket
 
             self._new_bucket = DenseBucket
-        # (context key, message) -> (vector, response), in LRU order
-        self._entries: OrderedDict[tuple[str, str], tuple[Any, ChatResponse]] = OrderedDict()
+        # (context key, message) -> (vector, response), in LRU order. The response is
+        # kept as JSON: one block of memory instead of dozens of small objects.
+        self._entries: OrderedDict[tuple[str, str], tuple[Any, bytes]] = OrderedDict()
         self._by_context: dict[str, Any] = {}
         self.hits = 0
         self.misses = 0
@@ -266,7 +271,7 @@ class SemanticCache:
         best, best_sim = (context, nearest[0]), nearest[1]
         self._entries.move_to_end(best)
         self.hits += 1
-        return self._entries[best][1], best_sim
+        return json.loads(self._entries[best][1]), best_sim
 
     def stats(self) -> dict:
         out: dict[str, Any] = {
@@ -288,7 +293,7 @@ class SemanticCache:
                 vector = self._entries[parts][0]
             if vector is None or len(vector) != self.meaning.dims:
                 return
-        self._entries[parts] = (vector, response)
+        self._entries[parts] = (vector, _packed(response))
         self._entries.move_to_end(parts)
         self._by_context.setdefault(parts[0], self._new_bucket()).add(parts[1], vector)
         while len(self._entries) > self.max_entries:
@@ -313,7 +318,7 @@ class SemanticCache:
         def lines() -> Iterator[str]:
             yield header
             for (context, message), (vector, response) in entries:
-                line = {"ctx": context, "msg": message, "resp": response}
+                line = {"ctx": context, "msg": message, "resp": json.loads(response)}
                 if self.meaning is not None:
                     line["vec"] = base64.b64encode(vector.tobytes()).decode()
                 yield json.dumps(line, separators=(",", ":"))
@@ -351,14 +356,14 @@ class SemanticCache:
                     path, header.get("embeddings") or "text", model or "text",
                 )
                 return 0
-            loaded: OrderedDict[tuple[str, str], tuple[Vector, ChatResponse]] = OrderedDict()
+            loaded: OrderedDict[tuple[str, str], tuple[Any, bytes]] = OrderedDict()
             for line in f:
                 if not line.strip():
                     continue
                 entry = json.loads(line)
                 parts = (str(entry["ctx"]), str(entry["msg"]))
                 if parts not in self._entries:
-                    loaded[parts] = (self._restored_vector(parts[1], entry), entry["resp"])
+                    loaded[parts] = (self._restored_vector(parts[1], entry), _packed(entry["resp"]))
         live = list(self._entries.items())
         restored = len(loaded)
         self._entries = loaded

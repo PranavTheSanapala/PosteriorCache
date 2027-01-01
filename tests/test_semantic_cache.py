@@ -148,6 +148,17 @@ def test_indexed_search_finds_what_comparing_with_every_entry_finds():
     assert len(cache) == 150
 
 
+def test_an_answer_changed_after_it_was_cached_stays_as_it_was():
+    cache = SemanticCache(threshold=0.9)
+    answer = {"usage": {"prompt_tokens": 5}}
+    cache.put(body("How do I reset my password?"), answer)
+    answer["usage"]["prompt_tokens"] = 0
+    served, _ = cache.get(body("how do i reset my password"))
+    assert served == {"usage": {"prompt_tokens": 5}}
+    served.clear()
+    assert cache.get(body("how do i reset my password"))[0] == {"usage": {"prompt_tokens": 5}}
+
+
 def test_snapshot_round_trip_keeps_live_entries(tmp_path):
     path = tmp_path / "s"
     cache = SemanticCache(threshold=0.9)
