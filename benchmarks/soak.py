@@ -658,6 +658,8 @@ def main() -> None:
     p.add_argument("--every", type=float, default=10, help="seconds between two looks at the gateway")
     p.add_argument("--seed", type=int, default=1)
     p.add_argument("--out", default="soak.jsonl")
+    p.add_argument("--heap", action="store_true",
+                   help="also write OUT.heap: how much of the gateway's memory is in use and how much is holes")
     p.add_argument("--serve", type=int, help=argparse.SUPPRESS)
     args = p.parse_args()
     if args.serve:
@@ -667,8 +669,10 @@ def main() -> None:
     servers = [f"http://127.0.0.1:{port}" for port in ports[1:]]
     children = [subprocess.Popen([sys.executable, __file__, "--serve", str(port)]) for port in ports[1:]]
     with tempfile.TemporaryDirectory() as tmp, open(args.out, "w") as out, open(f"{args.out}.log", "w") as log:
+        probe = os.path.join(os.path.dirname(os.path.abspath(__file__)), "heap_log.py")
+        start = [probe, f"{args.out}.heap"] if args.heap else ["-m"]
         gateway = subprocess.Popen([
-            sys.executable, "-m", "softmaxx.gateway", "--port", str(ports[0]),
+            sys.executable, *start, "softmaxx.gateway", "--port", str(ports[0]),
             "--upstream", ",".join(f"{s}/v1" for s in servers), "--upstream-timeout", str(SILENCE_S),
             "--max-concurrency", str(CONCURRENCY), "--max-queue", "200", "--hedge-quantile", "0.95",
             "--orphan-policy", "posterior", "--max-entries", str(args.max_entries),
