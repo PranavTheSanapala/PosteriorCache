@@ -29,6 +29,7 @@ The store also runs Anthropic's message batches; what differs about them is in
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import math
@@ -41,7 +42,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from . import message_batches
+from . import message_batches, stopping
 from .batch_common import TERMINAL, BatchError, line_failed
 
 logger = logging.getLogger(__name__)
@@ -190,6 +191,9 @@ class BatchStore:
     Results are always written, even past that: they are paid for. None = no
     limit. Without tenants all clients are one owner."""
 
+    expiry_check_s = 60.0  # how often a running batch looks whether its window is over
+    stop_grace_s = 60.0  # what lines in flight get once a batch is cancelled or expired
+
     def __init__(
         self,
         send: Sender,
@@ -215,6 +219,7 @@ class BatchStore:
         self.clock = clock
         self.retention_s = retention_s
         self.max_open, self.max_stored_bytes = max_open, max_stored_bytes
+        self._wake: dict[str, asyncio.Event] = {}  # by running batch: has it ended, or should it?
         self.expired_files = 0
         self._next_expiry = 0.0  # when expire() next has something to do
         self._sweeper: asyncio.Task | None = None
@@ -672,6 +677,8 @@ class BatchStore:
         if batch["status"] in ("validating", "in_progress", "finalizing"):
             batch.update(status="cancelling", cancelling_at=int(self.clock()))
             self._save_batch(batch)
+            if batch_id in self._wake:
+                self._wake[batch_id].set()
         return self.public(batch)
 
     def message_results(self, batch_id: str, owner: str | None) -> StoredFile:
@@ -743,9 +750,13 @@ class BatchStore:
             results[i] = {"custom_id": item["custom_id"], "response": response, "error": None}
             self._journal(batch["id"], i, results[i])
 
-        todo = [(i, item) for i, item in enumerate(requests) if results[i] is None]
+        lines = [
+            asyncio.create_task(one(i, item))
+            for i, item in enumerate(requests)
+            if results[i] is None
+        ]
         try:
-            await asyncio.gather(*(one(i, item) for i, item in todo))
+            await self._wait_for_lines(batch, lines)
         except asyncio.CancelledError:
             # Shutting down: a durable batch stays active for resume().
             if self.state_dir is None:
@@ -754,6 +765,43 @@ class BatchStore:
                 self.tasks.pop(batch["id"], None)
             raise
         self._finish(batch, requests, results)
+
+    async def _wait_for_lines(self, batch: dict, lines: list[asyncio.Task]) -> None:
+        """Until every line has ended, the client cancels the batch or its window
+        is over. Lines in flight then get ``stop_grace_s`` to end, and are stopped:
+        on a busy gateway they may only be waiting for a slot, for as long as it
+        stays busy."""
+        wake = self._wake[batch["id"]] = asyncio.Event()
+        left = len(lines)
+        broken: list[BaseException] = []  # a line handles its own errors; these are ours
+
+        def ended(line: asyncio.Task) -> None:
+            nonlocal left
+            left -= 1
+            if not line.cancelled() and line.exception() is not None:
+                broken.append(line.exception())
+            if broken or not left:
+                wake.set()
+
+        for line in lines:
+            line.add_done_callback(ended)
+        try:
+            while left and not broken and batch["status"] != "cancelling":
+                window = batch["expires_at"] - self.clock()
+                if window <= 0:
+                    batch["_expired"] = True
+                    break
+                with contextlib.suppress(asyncio.TimeoutError):
+                    await asyncio.wait_for(wake.wait(), min(window, self.expiry_check_s))
+            if left and not broken:
+                wake.clear()
+                with contextlib.suppress(asyncio.TimeoutError):
+                    await asyncio.wait_for(wake.wait(), self.stop_grace_s)
+        finally:
+            del self._wake[batch["id"]]
+            await stopping.stop([line for line in lines if not line.done()])
+        if broken:
+            raise broken[0]
 
     def _finish(self, batch: dict, requests: list[dict], results: list[dict | None]) -> None:
         """Write the result files and close the batch."""
