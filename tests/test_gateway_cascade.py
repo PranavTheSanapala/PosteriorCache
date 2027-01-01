@@ -329,3 +329,17 @@ def test_warns_once_about_a_bar_that_stops_nothing(bar, warned, caplog):
     assert len(found) == warned
     if warned:
         assert "lowest was -2.500" in found[0].getMessage()
+
+
+def test_model_servers_behind_a_cascade_are_reported():
+    """A server that is down must show up, on the dashboard too, which reads /stats."""
+    app = build_app(build_parser().parse_args([
+        "--mock-replicas", "2", "--mock-time-scale", "0", "--cascade-small", "mock",
+        "--cascade-small-model", "small", "--cascade-large-model", "large",
+    ]))
+    client = TestClient(app)
+    for q in ("one", "two"):
+        assert client.post("/v1/chat/completions", json=body(q, "large")).status_code == 200
+    replicas = client.get("/stats").json()["router"]["replicas"]
+    assert len(replicas) == 2 and sum(r["requests"] for r in replicas) == 2
+    assert "softmaxx_router_retries_total 0" in client.get("/metrics").text

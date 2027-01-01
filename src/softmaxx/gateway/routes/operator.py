@@ -18,6 +18,11 @@ from ..tenants import UnknownKey
 def register_operator_routes(
     app: FastAPI, gw: Gateway, metrics_token: str | None = None, ledger_admins: Sequence[str] = ()
 ) -> None:
+    # Of a ReplicaRouter, which a cascade keeps behind it as its large model.
+    router_stats = getattr(gw.backend, "stats", None) or getattr(
+        getattr(gw.backend, "large", None), "stats", None
+    )
+
     def check_operator(request: Request) -> None:
         """``/stats`` and ``/metrics`` name tenants and count what they do. They
         are open on a gateway without keys; otherwise they take the metrics token
@@ -39,7 +44,7 @@ def register_operator_routes(
             gw.metrics,
             gw.cache,
             gw.scheduler,
-            router=getattr(gw.backend, "stats", None),
+            router=router_stats,
             tenants=gw.tenants,
             cascade=getattr(gw.backend, "cascade_stats", None),
             snapshot=gw.snapshot,
@@ -61,8 +66,8 @@ def register_operator_routes(
         out["responses"] = {"stored": len(gw.responses), "max_entries": gw.responses.max_entries}
         if gw.scheduler is not None:
             out["scheduler"] = gw.scheduler.stats()
-        if hasattr(gw.backend, "stats"):  # e.g. a ReplicaRouter
-            out["router"] = gw.backend.stats()
+        if router_stats is not None:
+            out["router"] = router_stats()
         if hasattr(gw.backend, "cascade_stats"):
             out["cascade"] = gw.backend.cascade_stats()
         if gw.tenants is not None:

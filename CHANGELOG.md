@@ -7,6 +7,8 @@ minor versions.
 
 ## Unreleased
 
+- Fixed: with the model cascade on, `/stats`, `/metrics` and the dashboard left out the model
+  servers, so nobody was told when one was down.
 - Security: without `--api-keys`, a client's own API key was its tenant name and could be read
   on `/stats`, `/metrics` and in the spend ledger. The name is now `key-` and a short hash.
   Limits and caps configured by key still apply. After the upgrade such a client starts with an
