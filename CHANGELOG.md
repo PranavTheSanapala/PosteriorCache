@@ -7,6 +7,12 @@ minor versions.
 
 ## Unreleased
 
+- Changed: with `--max-concurrency` 8 or more, batch requests may hold one slot once the oldest
+  has waited 30 seconds, even while chat waits. Before, a gateway that stayed overloaded never
+  finished a batch. `--batch-min-slots` sets how many, 0 brings the old behaviour back
+  ([measurements](docs/results/batch-overload.md)).
+- Fixed: on a busy gateway a cancelled batch could hang in `cancelling`, and one past its 24
+  hours did not end `expired`. Lines in flight now get a minute to end.
 - Fixed: with `--semantic-embeddings` the gateway's memory rose by about 4 MB an hour for as
   long as we watched. Nothing leaked: cached vectors kept holes in the heap open. They are kept
   together now ([measurements](docs/results/soak.md#holes-not-a-leak-jan-1-2027)).

@@ -415,3 +415,17 @@ def test_call_is_dropped_once_every_claim_is_shed():
             first.ticket.join()
 
     run(main())
+
+
+def test_batch_overload_benchmark_shows_starvation_and_its_price(monkeypatch):
+    from pathlib import Path
+
+    monkeypatch.syspath_prepend(Path(__file__).parents[1] / "benchmarks")
+    from batch_overload import run as simulate
+
+    load = "40 a second (overloaded)"
+    before = simulate(load, "no slot of its own", 120.0)
+    now = simulate(load, "1 slot after 30 s (default)", 120.0)
+    assert before["lines"] == 16  # those that started before chat filled the slots
+    assert now["lines"] > before["lines"] + 30
+    assert now["served"] > before["served"] - 1 / 16

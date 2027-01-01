@@ -52,6 +52,10 @@ hits skip the queue. `/stats` and `/metrics` report queue depth, wait time and
 shed counts. Under 2x overload this keeps chat turns 100% inside their SLO
 versus 4% with FIFO ([results](results/gateway-scheduling.md)).
 
+Batch work runs in the gaps. If there are none for 30 seconds it gets one slot, so that batches
+finish on a gateway that stays overloaded; `--batch-min-slots` sets how many
+([what that costs chat](results/batch-overload.md)).
+
 A model server's own errors reach the client with their status and message, in
 streams too ([errors.md](errors.md)). `--upstream-timeout` sets how
 long a silent server is given: 600 seconds by default, as long as OpenAI's own client

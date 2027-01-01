@@ -241,7 +241,8 @@ this time with the cache written to disk every minute, as in the sections above:
 The runs at realistic sizes ended with no mistakes, 144,000 requests each. The runs at 100 a
 second, 412,000 each, were more than the 16 calls at a time could carry: in both versions 100
 batches, which wait for everyone else, were not done within 90 seconds, and before the change so
-was one stream. None got a wrong answer. We stopped the longer comparisons above by hand,
+was one stream. None got a wrong answer. ([Batches now get a slot of their own](batch-overload.md)
+after 30 seconds.) We stopped the longer comparisons above by hand,
 so they have no such check at the end.
 
 ## What it does not show

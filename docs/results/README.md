@@ -40,6 +40,7 @@ Small Qwen3 models on CPUs. No GPU yet ([how to run one](../gpu-benchmark.md)).
 | [Deadline scheduling at 2x overload](gateway-scheduling.md) | Chat in its deadline 4% to 100% |
 | [Batch work in the gaps of chat](batch-priority.md) | Server busy 22% to 84% with 99.9% of chat in its deadline |
 | [Batch API next to live chat](batch-api.md) | Chat 100% in its deadline, against 26-47% with a client-side loop |
+| [Batches while overloaded](batch-overload.md) | 440 lines done instead of 16 in 15 minutes, for 4.7 points less chat served |
 | [Batches across restarts](batch-restart.md) | 2,032 model calls instead of 5,040 over three restarts |
 | [Routing over four replicas](gateway-routing.md) | Prompt work halved, 35% more requests per second; [real servers](routing-real.md) agree on the direction |
 | [Failover when a replica hangs](gateway-failover.md) | Success 87.5% to 100% |
