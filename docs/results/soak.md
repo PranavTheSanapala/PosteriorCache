@@ -183,19 +183,71 @@ We then looked for what it keeps, and did not find it:
   which was still filling. Nothing in the semantic cache's code was among the 25 lines that
   grew most.
 
-So about 4 MB an hour remains without an explanation. We have not seen it stop, and no
-run was longer than an hour. Until it is explained, plan for it on a gateway with
-`--semantic-embeddings` that runs for weeks.
+What it was is in [the next section](#holes-not-a-leak-jan-1-2027).
 
 Reading the code for this turned up one table with a limit that did not work for small
 things: texts of PDFs were limited by their characters, so millions of one-line PDFs would
 have fit. At most 5,000 are kept now. It played no part in the numbers above, where the
 gateway had read a few hundred.
 
+### Holes, not a leak (Jan 1, 2027)
+
+The size of a process does not say whether it holds more or only has more holes in it. So
+`soak.py --heap` now writes down both, as Python's and the C library's allocators count them.
+An hour and a half with the semantic cache on, small tables and no copies to disk,
+at 40 requests a second between bursts:
+
+| MB, at minute | 10 | 30 | 50 | 70 | 90 |
+|---|---:|---:|---:|---:|---:|
+| The process | 100.6 | 102.6 | 104.0 | 105.5 | 107.9 |
+| In use, Python's objects | 41.2 | 41.1 | 40.5 | 41.7 | 41.3 |
+| In use, C heap | 22.3 | 22.5 | 22.4 | 22.7 | 22.8 |
+| **Free, but held, C heap** | **3.0** | **4.7** | **5.8** | **6.9** | **9.1** |
+
+**Nothing leaks: what grows is free space the gateway cannot give back.** The heap shrinks
+only from its end, and fills a hole only with something that fits. Each cached vector was
+a small block of its own in there, for minutes or hours, among the buffers of requests that
+came and went in milliseconds. That is also why no search for objects ever found anything.
+
+We tried five cures side by side, for 20 minutes to an hour each. Free space in the C heap, MB:
+
+| At minute | 10 | 20 | 30 | 50 | |
+|---|---:|---:|---:|---:|---|
+| As it was | 3.0 | 3.9 | 4.7 | 5.8 | |
+| **All vectors in a few large blocks** | 3.1 | 3.5 | 3.7 | 3.8 | no cost in CPU that we could measure |
+| Buffers from 16 KB outside the heap (`MALLOC_MMAP_THRESHOLD_`) | 2.5 | 2.7 | 2.7 | 2.8 | about 5 microseconds more for each read from a socket |
+| The same from 128 KB | 2.6 | 2.6 | | | the same: the buffers that matter are the 256 KB ones Python reads sockets into. A streamed token cost 47 microseconds instead of 40 to 44 |
+| Reading sockets 64 KB at a time | 3.0 | 4.1 | | | no help |
+| `malloc_trim` every ten minutes | 3.0 | 4.0 | 4.6 | | no help |
+
+The first is now how the semantic cache works. Old and new again, side by side for 55 minutes,
+this time with the cache written to disk every minute, as in the sections above:
+
+| The process, MB, at minute | 10 | 20 | 30 | 40 | 55 | Second half |
+|---|---:|---:|---:|---:|---:|---:|
+| 100 requests a second, before | 144.6 | 147.6 | 150.5 | 153.0 | 155.4 | 11.8 MB an hour |
+| **100 requests a second, now** | 138.4 | 139.5 | 140.4 | 140.4 | 140.4 | **0.0 MB an hour** |
+| Realistic sizes, before | 131.7 | 138.0 | 140.6 | 140.8 | 141.8 | |
+| **Realistic sizes, now** | 136.9 | 138.9 | 138.9 | 138.9 | 141.2 | |
+
+- **Many requests, small vectors:** the rise is gone. Free space reached 16.7 MB before and
+  was still growing; now it stays below 6.
+- **Realistic sizes** (35 requests a second, vectors of 1,024 numbers instead of 64, answers of
+  200 words instead of 20): no gain in size. Before, free space levelled off by itself after
+  half an hour, at 13.5 MB. Now it stays at 8, but the vectors of the last 1,024 questions are in
+  memory twice, which takes the difference. The 2 MB at the end came within two minutes, half
+  of it one more block for Python's objects, and we did not look into the rest.
+
+The runs at realistic sizes ended with no mistakes, 144,000 requests each. The runs at 100 a
+second, 412,000 each, were more than the 16 calls at a time could carry: in both versions 100
+batches, which wait for everyone else, were not done within 90 seconds, and before the change so
+was one stream. None got a wrong answer. We stopped the longer comparisons above by hand,
+so they have no such check at the end.
+
 ## What it does not show
 
 - The model servers are stand-ins: they fail in the ways we thought of.
-- One hour on one machine. Leaks slower than a few MB an hour would not stand out.
+- An hour, once an hour and a half, on one machine. Leaks slower than a few MB an hour would not stand out.
 - The run with all parts was half an hour, and its embedding model is a stand-in too, so it
   says nothing about how often the semantic cache is right ([that is here](semantic-real.md)).
 

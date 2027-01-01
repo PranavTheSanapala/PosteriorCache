@@ -7,6 +7,9 @@ minor versions.
 
 ## Unreleased
 
+- Fixed: with `--semantic-embeddings` the gateway's memory rose by about 4 MB an hour for as
+  long as we watched. Nothing leaked: cached vectors kept holes in the heap open. They are kept
+  together now ([measurements](docs/results/soak.md#holes-not-a-leak-jan-1-2027)).
 - New: limits on what one tenant may use of the Batch APIs: 10 GB of files (`--batch-storage-mb`)
   and 100 batches that have not ended (`--batch-max-open`). There were none before; 0 lifts them.
 - Fixed: with the model cascade on, `/stats`, `/metrics` and the dashboard left out the model
