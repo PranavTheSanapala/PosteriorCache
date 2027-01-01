@@ -120,12 +120,37 @@ minutes 15 and 30, 5.6 MB:
 - The rest is spread thinly. Finished batches are 1%.
 
 The semantic cache was the largest part of the first 10 minutes, until it held its 5,000
-answers. We have not yet run it long enough after every table is full to say that memory then
-stops rising.
+answers. Whether memory stops rising once every table is full is the next section.
 
 The tenant table stops at its limit. The spend ledger does not, because it
 is the record of who spent what: with `--usage-ledger`, use `--api-keys`, so that clients
 cannot invent tenants.
+
+### Once every table is full
+
+To get there soon, we gave the gateway small tables (`--max-entries 200`) and ran an hour of
+each version side by side, at three quarters of the first run's rate. Every table was full
+after about 6 minutes, except the prefixes the router remembers of each model server: it
+forgets them whenever a server fails, which here is all the time.
+
+| Memory, MB, at minute | 10 | 20 | 30 | 40 | 50 | 59 | Second half |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Plain gateway | 76.9 | 77.7 | 77.7 | 78.6 | 78.6 | 78.7 | 0.4 MB an hour |
+| `--all-parts --no-new-tenants` | 109.8 | 111.9 | 113.3 | 114.3 | 115.2 | 116.0 | 5.8 MB an hour |
+
+Each run made about 202,700 requests, without a wrong answer, a stuck request or anything
+left over.
+
+- **A plain gateway levels off.** It rose by 1.8 MB between minutes 10 and 35 and by 0.1 MB in
+  the 24 minutes after that. The finished batches that stay listed explain as much: 417 of
+  them, at 1.8 KB each.
+- **With every part on it slows down, but we have not seen it stop.** It rose by 12 MB an hour
+  between minutes 10 and 25, and by 5 after that. Comparing Python's allocations 10 and 17
+  minutes into a separate run found no table that keeps growing. That run was slowed by
+  the counting until requests queued, so it would not have shown a small one.
+
+`soak.py` now writes down how full each table is, and how memory moves after the last one
+has filled.
 
 ## What it does not show
 

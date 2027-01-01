@@ -501,9 +501,12 @@ def tables(stats: dict) -> dict[str, int]:
 def filled_at(samples: list[dict]) -> dict[str, int | None]:
     """The second at which each table first held as much as it ever did, less 1%
     for entries that expire. None if that was in the last tenth of the run: it
-    may still have been filling."""
+    may still have been filling. Not the prefix blocks: the gateway forgets a
+    server's when it fails, here every few minutes, so they never fill."""
     out: dict[str, int | None] = {}
     for name in samples[-1]["tables"] if samples else ():
+        if name == "prefix_blocks":
+            continue
         most = max(s["tables"][name] for s in samples)
         t = next(s["t"] for s in samples if s["tables"][name] >= 0.99 * most)
         out[name] = t if t < 0.9 * samples[-1]["t"] else None
