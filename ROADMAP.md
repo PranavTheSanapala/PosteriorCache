@@ -60,7 +60,7 @@ Take the first open item. Split it if it is larger than one session.
 - [x] Semantic cache by meaning: a question alone in its context keeps its vector once, not twice (28 MB instead of 48 for 5,000 with 1,024 numbers)
 - [x] Without `--api-keys` a tenant was named by its bearer key, so that key showed up on `/stats`, `/metrics` and in the ledger. It is a short hash of the key now, which nobody else can claim
 - [ ] Show that memory stops rising once every table is full: an `--all-parts --no-new-tenants` run with a small `--max-entries`, after the tables have filled
-- [ ] Per-tenant limits on uploads and open batches
+- [x] Per-tenant limits on batch files and open batches (`--batch-storage-mb`, `--batch-max-open`, [docs](docs/results/batch-api.md#how-much-one-tenant-can-use))
 - [ ] Shared cache for several gateway processes (Redis), so scaling out does not split the hit rate
 
 ## Phase 1: Simulator foundations

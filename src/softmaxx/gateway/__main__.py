@@ -371,6 +371,21 @@ def build_parser() -> argparse.ArgumentParser:
         "(default 30; 0 = keep them until a client deletes them)",
     )
     p.add_argument(
+        "--batch-max-open",
+        type=int,
+        default=100,
+        metavar="N",
+        help="batches one tenant may have unfinished at a time; one more gets a 429 (default 100; 0 = no limit)",
+    )
+    p.add_argument(
+        "--batch-storage-mb",
+        type=float,
+        default=10_240,
+        metavar="MB",
+        help="batch files, results included, one tenant may have stored; past it uploads and new batches get a "
+        "413 (default 10240; 0 = no limit). Without --batch-state-dir they are in memory: set it lower",
+    )
+    p.add_argument(
         "--served-models",
         help="comma-separated model ids for GET /v1/models (default: ask the upstream)",
     )
@@ -757,6 +772,8 @@ def build_app(args: argparse.Namespace):
         batch_concurrency=max(1, args.batch_concurrency),
         batch_state_dir=args.batch_state_dir,
         batch_retention_s=args.batch_file_days * 86_400 or None,
+        batch_max_open=args.batch_max_open or None,
+        batch_max_stored_bytes=int(args.batch_storage_mb * 2**20) or None,
         embeddings=(
             EmbeddingService(backend.embed, EmbeddingCache(args.embedding_cache_size))
             if hasattr(backend, "embed")

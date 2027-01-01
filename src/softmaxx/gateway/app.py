@@ -100,6 +100,8 @@ def create_app(
     batch_concurrency: int = 16,
     batch_state_dir: str | None = None,
     batch_retention_s: float | None = RETENTION_S,
+    batch_max_open: int | None = None,
+    batch_max_stored_bytes: int | None = None,
     embeddings: EmbeddingService | None = None,
     rerank: RerankService | None = None,
     honest_usage: bool = True,
@@ -141,6 +143,8 @@ def create_app(
     ``batch_state_dir`` makes files and batches durable: unfinished batches are
     resumed when the app starts, re-sending only lines without a result.
     Uploads and results are deleted after ``batch_retention_s`` (None = never).
+    ``batch_max_open`` and ``batch_max_stored_bytes`` limit the unfinished
+    batches and the files of each tenant.
 
     ``/v1/embeddings`` is served when the backend has ``embed()``: each input
     is cached on its own (:mod:`.embeddings`), so only inputs nobody has
@@ -225,7 +229,8 @@ def create_app(
     if batch_api:
         batches = BatchStore(
             line_sender(app), concurrency=batch_concurrency, state_dir=batch_state_dir,
-            retention_s=batch_retention_s,
+            retention_s=batch_retention_s, max_open=batch_max_open,
+            max_stored_bytes=batch_max_stored_bytes,
         )
     if snapshot is not None:
         fill_snapshot(snapshot, embeddings, rerank, semantic, responses, backend)

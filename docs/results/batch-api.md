@@ -85,3 +85,24 @@ until a client deletes them.
 - Expired files are gone for clients at once and deleted from disk within 10
   minutes. `/metrics` has `softmaxx_batch_files`,
   `softmaxx_batch_file_bytes` and `softmaxx_batch_files_expired_total`.
+
+### How much one tenant can use
+
+So that one tenant cannot fill the disk or the queue for all the others:
+
+| Flag | Default | Past it |
+|---|---|---|
+| `--batch-storage-mb` | 10,240 MB of files, results included | uploads and new batches get a 413, `storage_limit_exceeded` |
+| `--batch-max-open` | 100 batches that have not ended | new batches get a 429, `too_many_open_batches` |
+
+0 lifts a limit. Both count OpenAI and Anthropic batches together.
+
+- Results are always written, even if they take the tenant past its storage: the
+  model has already been paid. It then has to delete files, or ended message
+  batches, before it can upload again.
+- Without `--batch-state-dir` the files are in memory. 10 GB is then too much for most
+  machines, so set a lower limit.
+- The limits are per tenant only with `--api-keys`. A gateway that lets clients name their
+  tenant in a header lets them invent a new one, and one without tenants has one
+  limit for everybody.
+- A single upload is limited by `--max-body-mb`.

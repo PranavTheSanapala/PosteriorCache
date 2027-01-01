@@ -7,6 +7,8 @@ minor versions.
 
 ## Unreleased
 
+- New: limits on what one tenant may use of the Batch APIs: 10 GB of files (`--batch-storage-mb`)
+  and 100 batches that have not ended (`--batch-max-open`). There were none before; 0 lifts them.
 - Fixed: with the model cascade on, `/stats`, `/metrics` and the dashboard left out the model
   servers, so nobody was told when one was down.
 - Security: without `--api-keys`, a client's own API key was its tenant name and could be read

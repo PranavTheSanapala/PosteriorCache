@@ -183,7 +183,12 @@ class BatchStore:
     running event loop) restarts the batches a previous process left active.
 
     Files are deleted ``retention_s`` after they were made; None keeps them until
-    a client deletes them. A client can ask for less, not for more."""
+    a client deletes them. A client can ask for less, not for more.
+
+    An owner who has ``max_open`` unfinished batches cannot start another, and
+    one whose files hold ``max_stored_bytes`` can neither upload nor start one.
+    Results are always written, even past that: they are paid for. None = no
+    limit. Without tenants all clients are one owner."""
 
     def __init__(
         self,
@@ -194,17 +199,22 @@ class BatchStore:
         clock: Callable[[], float] = time.time,
         state_dir: str | os.PathLike[str] | None = None,
         retention_s: float | None = RETENTION_S,
+        max_open: int | None = None,
+        max_stored_bytes: int | None = None,
     ):
         if concurrency < 1:
             raise ValueError("concurrency must be >= 1")
         if retention_s is not None and retention_s <= 0:
             raise ValueError("retention_s must be > 0, or None to keep files")
+        if (max_open is not None and max_open < 1) or (max_stored_bytes is not None and max_stored_bytes < 1):
+            raise ValueError("the batch limits must be > 0, or None for no limit")
         self.send = send
         self.concurrency = concurrency
         self.max_retries = max_retries
         self.max_retry_after = max_retry_after
         self.clock = clock
         self.retention_s = retention_s
+        self.max_open, self.max_stored_bytes = max_open, max_stored_bytes
         self.expired_files = 0
         self._next_expiry = 0.0  # when expire() next has something to do
         self._sweeper: asyncio.Task | None = None
@@ -442,7 +452,32 @@ class BatchStore:
         if purpose not in ("batch", "batch_output"):
             raise BatchError(400, f"purpose {purpose!r} is not supported; use 'batch'")
         seconds = expiry_seconds(expires_after, "expires_after")
+        self._check_room(owner, len(content))
         return self._add_file(content, purpose, filename, owner, seconds).as_dict()
+
+    def _check_room(self, owner: str | None, size: int) -> None:
+        """Refuse ``size`` more bytes if they would take the owner past the limit."""
+        if self.max_stored_bytes is None:
+            return
+        self.expire()
+        stored = sum(f.size for f in self.files.values() if f.owner == owner)
+        if stored + size > self.max_stored_bytes:
+            raise BatchError(
+                413, f"your batch files hold {stored} bytes and this needs {size} more, past the limit of "
+                f"{self.max_stored_bytes}; delete files or ended batches you no longer need",
+                "storage_limit_exceeded",
+            )
+
+    def _check_open(self, owner: str | None) -> None:
+        """Refuse a batch of an owner who has too many that have not ended."""
+        if self.max_open is None:
+            return
+        running = sum(b["_owner"] == owner and b["status"] in ACTIVE for b in self.batches.values())
+        if running >= self.max_open:
+            raise BatchError(
+                429, f"{running} of your batches have not ended, and the limit is {self.max_open}; "
+                "wait for one to end or cancel one", "too_many_open_batches",
+            )
 
     def _add_file(
         self, content: bytes, purpose: str, filename: str, owner: str | None,
@@ -567,6 +602,8 @@ class BatchStore:
         source = self.get_file(str(spec.get("input_file_id")), owner)
         if source.purpose != "batch":
             raise BatchError(400, "input file must have purpose 'batch'")
+        self._check_open(owner)
+        self._check_room(owner, 1)  # its results need some
         requests, errors = parse_batch_file(source.content, endpoint)
         return self.public(
             self._start(
@@ -579,6 +616,8 @@ class BatchStore:
     ) -> dict[str, Any]:
         """Start an Anthropic message batch (see :mod:`.message_batches`)."""
         content = message_batches.input_lines(spec)
+        self._check_open(owner)
+        self._check_room(owner, len(content))
         requests, _ = parse_batch_file(content, message_batches.MESSAGES_ENDPOINT)
         source = self._add_file(content, INTERNAL, "requests.jsonl", owner)
         return self._start(
