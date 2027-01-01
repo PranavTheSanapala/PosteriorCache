@@ -19,8 +19,9 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+import weakref
 from collections import OrderedDict
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Hashable
 from typing import Any
 
 import numpy as np
@@ -110,6 +111,61 @@ class ServerEmbedder:
             "model": self.model, "calls": self.calls, "errors": self.errors,
             "skipped": self.skipped, "seconds": round(self.seconds, 6),
         }
+
+
+class VectorShelf:
+    """The cached vectors, side by side in a few large blocks.
+
+    A numpy array of its own for each would sit in the C heap, among the buffers of
+    the requests that came and went. Thousands of them that stay for hours hold the
+    heap open: the gateway grew by 4 MB an hour of free space it could not give back
+    (docs/results/soak.md).
+
+    A row is used again once its vector is dropped, but not while someone who called
+    :meth:`hold` may still read it."""
+
+    ROWS = 1_024  # per block
+
+    def __init__(self) -> None:
+        self._blocks: list[np.ndarray] = []
+        self._row_of: dict[Hashable, int] = {}
+        self._free: list[int] = []
+        self._dropped: list[int] = []  # free once nobody holds the shelf
+        self._holds: weakref.WeakSet[_Hold] = weakref.WeakSet()
+
+    def put(self, key: Hashable, vector: np.ndarray) -> np.ndarray:
+        """Copy ``vector`` to the shelf and return the copy; the one ``key`` had goes."""
+        if self._blocks and self._blocks[0].shape[1] != len(vector):
+            # The server changed its model. The old blocks live as long as their rows do.
+            self._blocks, self._row_of, self._free, self._dropped = [], {}, [], []
+        if self._dropped and not self._holds:
+            self._free += self._dropped
+            self._dropped = []
+        if not self._free:
+            start = len(self._blocks) * self.ROWS
+            self._blocks.append(np.empty((self.ROWS, len(vector)), dtype=np.float32))
+            self._free = list(range(start + self.ROWS - 1, start - 1, -1))
+        row = self._free.pop()
+        kept = self._blocks[row // self.ROWS][row % self.ROWS]
+        kept[:] = vector
+        self.drop(key)
+        self._row_of[key] = row
+        return kept
+
+    def drop(self, key: Hashable) -> None:
+        row = self._row_of.pop(key, None)
+        if row is not None:
+            self._dropped.append(row)
+
+    def hold(self) -> object:
+        """While the returned object exists, no row is written over."""
+        hold = _Hold()
+        self._holds.add(hold)
+        return hold
+
+
+class _Hold:
+    pass
 
 
 class DenseBucket:

@@ -8,8 +8,9 @@ from fastapi.testclient import TestClient
 from softmaxx.gateway.__main__ import build_app, parse_args
 from softmaxx.gateway.app import create_app
 from softmaxx.gateway.backends import MockBackend
-from softmaxx.gateway.meaning import DenseBucket, ServerEmbedder
+from softmaxx.gateway.meaning import DenseBucket, ServerEmbedder, VectorShelf
 from softmaxx.gateway.semantic import SemanticCache
+from softmaxx.gateway.snapshot_file import write_snapshot
 
 # Two questions about a lost card, and one about something else.
 VECTORS = {
@@ -247,3 +248,53 @@ def test_a_lone_question_shares_its_vector_until_a_second_one_comes():
     assert bucket.nearest(three, 0.9) is None
     # Its caller's vectors were never written to.
     assert np.array_equal([one, two, three], np.eye(3))
+
+
+async def vector_per_question(body):
+    """A server that gives question i a vector of its own."""
+    vector = np.random.default_rng(int(body["input"][0].split()[-1])).normal(size=16)
+    return {"data": [{"index": 0, "embedding": vector.tolist()}]}
+
+
+def test_the_shelf_uses_a_row_again_once_its_vector_is_gone():
+    shelf = VectorShelf()
+    for i in range(5 * shelf.ROWS):
+        kept = shelf.put(i, np.full(4, i, dtype=np.float32))
+        assert kept[0] == i
+        shelf.drop(i - 10)
+    assert len(shelf._blocks) == 1
+    assert shelf.put(0, np.ones(6, dtype=np.float32)).shape == (6,)  # another model
+    shelf.drop(5 * shelf.ROWS - 1)  # a vector of the one before
+    assert shelf.put(1, np.zeros(6, dtype=np.float32)).sum() == 0
+
+
+def test_a_cache_that_turned_over_many_times_still_finds_the_right_answers():
+    cache = meaning_cache(vector_per_question, max_entries=20)
+    for i in range(3000):
+        n = i % 7 if i % 3 == 0 else i  # some come back all the time
+        hit = ask(cache, f"question {n}", {"n": n})
+        assert hit is None or hit[0] == {"n": n}
+    for (_, message), (vector, _) in cache._entries.items():
+        assert np.allclose(vector, cache.meaning.recent(message))
+    assert len(cache._shelf._blocks) == 1 and len(cache._shelf._row_of) == 20
+
+
+def test_a_snapshot_keeps_its_vectors_while_the_cache_moves_on(tmp_path):
+    cache = meaning_cache(vector_per_question, max_entries=10)
+    for i in range(10):
+        ask(cache, f"question {i}", {"n": i})
+    then = {key: vector.copy() for key, (vector, _) in cache._entries.items()}
+    snapshot = cache.snapshot()  # written on another thread while requests go on
+    for i in range(10, 2 * cache._shelf.ROWS):
+        ask(cache, f"question {i}", {"n": i})
+    path = tmp_path / "semantic.jsonl"
+    assert write_snapshot(path, snapshot) == 10
+    restored = meaning_cache(vector_per_question)
+    assert restored.load(path) == 10
+    for key, (vector, _) in restored._entries.items():
+        assert np.array_equal(vector, then[key])
+    del snapshot
+    blocks = len(cache._shelf._blocks)
+    for i in range(3 * cache._shelf.ROWS):  # the rows it held are free again
+        ask(cache, f"question {i}", {"n": i})
+    assert len(cache._shelf._blocks) == blocks

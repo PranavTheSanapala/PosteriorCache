@@ -33,7 +33,7 @@ from .response_cache import key_fields
 from .snapshot_file import Snapshot, write_snapshot
 
 if TYPE_CHECKING:
-    from .meaning import ServerEmbedder
+    from .meaning import ServerEmbedder, VectorShelf
 
 log = logging.getLogger(__name__)
 
@@ -217,10 +217,12 @@ class SemanticCache:
         self.embed = embedder or NgramEmbedder()
         self.meaning = meaning
         self._new_bucket: Callable[[], Any] = _Bucket
+        self._shelf: VectorShelf | None = None  # where the vectors of an embedding model are
         if meaning is not None:
-            from .meaning import DenseBucket
+            from .meaning import DenseBucket, VectorShelf
 
             self._new_bucket = DenseBucket
+            self._shelf = VectorShelf()
         # (context key, message) -> (vector, response), in LRU order. The response is
         # kept as JSON: one block of memory instead of dozens of small objects.
         self._entries: OrderedDict[tuple[str, str], tuple[Any, bytes]] = OrderedDict()
@@ -293,6 +295,8 @@ class SemanticCache:
                 vector = self._entries[parts][0]
             if vector is None or len(vector) != self.meaning.dims:
                 return
+        if self._shelf is not None:
+            vector = self._shelf.put(parts, vector)
         self._entries[parts] = (vector, _packed(response))
         self._entries.move_to_end(parts)
         self._by_context.setdefault(parts[0], self._new_bucket()).add(parts[1], vector)
@@ -302,6 +306,8 @@ class SemanticCache:
             bucket.remove(old[1])
             if not bucket:
                 del self._by_context[old[0]]
+            if self._shelf is not None:
+                self._shelf.drop(old)
 
     def snapshot(self) -> Snapshot:
         """The entries (LRU first) as of now, ready to be written as JSON lines.
@@ -314,8 +320,9 @@ class SemanticCache:
             "embeddings": self.meaning.model if self.meaning is not None else None,
         })
         entries = list(self._entries.items())
+        hold = self._shelf.hold() if self._shelf is not None else None
 
-        def lines() -> Iterator[str]:
+        def lines(hold: object = hold) -> Iterator[str]:  # which goes with these lines
             yield header
             for (context, message), (vector, response) in entries:
                 line = {"ctx": context, "msg": message, "resp": json.loads(response)}
@@ -372,6 +379,9 @@ class SemanticCache:
         while len(self._entries) > self.max_entries:
             self._entries.popitem(last=False)  # oldest first: restored before live
             restored = max(0, restored - 1)
-        for (context, message), (vector, _) in self._entries.items():
+        for (context, message), (vector, response) in self._entries.items():
+            if self._shelf is not None:
+                vector = self._shelf.put((context, message), vector)
+                self._entries[context, message] = (vector, response)
             self._by_context.setdefault(context, self._new_bucket()).add(message, vector)
         return restored
