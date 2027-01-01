@@ -220,6 +220,7 @@ function drawQueue(q) {
   table('queue-table', [], [
     ['Model calls running', `${q.active} of ${q.max_concurrency}`],
     ['Requests waiting', whole(q.queue_depth + q.batch_queue_depth)],
+    ['Oldest batch request has waited', q.batch_queue_depth ? time(q.batch_oldest_wait_seconds) : '–'],
     ['Longest the queue has been', whole(q.max_queue_depth)],
     ['Average wait of those that waited', q.queued ? time(q.queue_wait_seconds / q.queued) : '–'],
     ['Refused, queue full', whole(q.shed_queue_full)],
