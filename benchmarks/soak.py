@@ -484,15 +484,40 @@ def process(pid: int) -> dict:
     return {"rss_mb": round(rss_kb / 1024, 1), "files": len(os.listdir(f"/proc/{pid}/fd")), "cpu_s": round(cpu, 2)}
 
 
+def tables(stats: dict) -> dict[str, int]:
+    """How much is in each table of the gateway that has a limit, from ``/stats``."""
+    found = {
+        "answers": stats["cache"]["entries"],
+        "reuse_records": stats["cache"]["reuse_records"],
+        "prefix_blocks": sum(r["prefix_blocks"] for r in stats["router"]["replicas"]),
+        "responses": stats["responses"]["stored"],
+        "embeddings": stats["embeddings"]["entries"],
+    }
+    if "semantic" in stats:
+        found["semantic"] = stats["semantic"]["entries"]
+    return found
+
+
+def filled_at(samples: list[dict]) -> dict[str, int | None]:
+    """The second at which each table first held as much as it ever did, less 1%
+    for entries that expire. None if that was in the last tenth of the run: it
+    may still have been filling."""
+    out: dict[str, int | None] = {}
+    for name in samples[-1]["tables"] if samples else ():
+        most = max(s["tables"][name] for s in samples)
+        t = next(s["t"] for s in samples if s["tables"][name] >= 0.99 * most)
+        out[name] = t if t < 0.9 * samples[-1]["t"] else None
+    return out
+
+
 def free_port() -> int:
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         return s.getsockname()[1]
 
 
-def growth(samples: list[dict]) -> float:
-    """MB per hour over the second half, when the caches are full (least squares)."""
-    late = samples[len(samples) // 2:]
+def growth(late: list[dict]) -> float:
+    """MB per hour over these samples (least squares)."""
     if len(late) < 3:
         return 0.0
     xs, ys = [s["t"] / 3600 for s in late], [s["rss_mb"] for s in late]
@@ -516,7 +541,7 @@ async def soak(args, gateway: subprocess.Popen, base: str, servers: list[str], o
         calls = [(await ops.get(f"{u}/open")).json() for u in servers]
         return {"active": s["scheduler"]["active"], "queue": s["scheduler"]["queue_depth"],
                 "open_requests": s["drain"]["in_flight"],
-                "upstream_calls": sum(c["open_calls"] for c in calls), "stats": s, "servers": calls}
+                "upstream_calls": sum(c["open_calls"] for c in calls), "tables": tables(s), "stats": s, "servers": calls}
 
     async def one(kind: str) -> None:
         try:
@@ -552,7 +577,7 @@ async def soak(args, gateway: subprocess.Popen, base: str, servers: list[str], o
             next_sample += args.every
             now = await stats()
             sample = {"t": round(t), **process(gateway.pid), "clients": len(running), "asked": clients.asked,
-                      **{k: now[k] for k in ("active", "queue", "open_requests", "upstream_calls")}}
+                      **{k: now[k] for k in ("active", "queue", "open_requests", "upstream_calls", "tables")}}
             samples.append(sample)
             out.write(json.dumps(sample) + "\n")
             out.flush()
@@ -585,12 +610,17 @@ async def soak(args, gateway: subprocess.Popen, base: str, servers: list[str], o
         found.append(f"{crashes} tracebacks in the gateway's log ({args.out}.log)")
     if gateway.poll() is not None:
         found.append(f"the gateway exited with {gateway.returncode}")
+    full = filled_at(samples)
+    last = max((t for t in full.values() if t is not None), default=None)
     summary = {
         "minutes": args.minutes, "requests": sum(ended.values()) + sum(problems.values()),
         "ended": dict(sorted(ended.items())), "outcomes": clients.outcomes,
         "idle": {k: idle[k] for k in ("rss_mb", "files")},
         "metrics_kb": round(len(page) / 1024), "after": {k: after[k] for k in ("rss_mb", "files", "cpu_s", "active", "queue", "upstream_calls")},
-        "rss_mb_per_hour_second_half": round(growth(samples), 1),
+        "rss_mb_per_hour_second_half": round(growth(samples[len(samples) // 2:]), 1),
+        "tables_filled_at_s": full,
+        "rss_mb_per_hour_after_the_last_filled": None if last is None else round(
+            growth([s for s in samples if s["t"] >= last]), 1),
         "peak_files": max((s["files"] for s in samples), default=0),
         "servers": after["servers"], "problems": found, "stats": after["stats"],
     }
@@ -607,6 +637,8 @@ def main() -> None:
                    help="also tenants, the model cascade, the semantic cache by meaning, and PDFs")
     p.add_argument("--no-new-tenants", action="store_true",
                    help="with --all-parts: no tenant names never seen before, to tell their memory from the rest")
+    p.add_argument("--max-entries", type=int, default=2000,
+                   help="the gateway's --max-entries; a small one fills its tables soon, to see what grows after that")
     p.add_argument("--every", type=float, default=10, help="seconds between two looks at the gateway")
     p.add_argument("--seed", type=int, default=1)
     p.add_argument("--out", default="soak.jsonl")
@@ -623,7 +655,8 @@ def main() -> None:
             sys.executable, "-m", "softmaxx.gateway", "--port", str(ports[0]),
             "--upstream", ",".join(f"{s}/v1" for s in servers), "--upstream-timeout", str(SILENCE_S),
             "--max-concurrency", str(CONCURRENCY), "--max-queue", "200", "--hedge-quantile", "0.95",
-            "--orphan-policy", "posterior", "--max-entries", "2000", "--embedding-cache-size", "2000",
+            "--orphan-policy", "posterior", "--max-entries", str(args.max_entries),
+            "--embedding-cache-size", str(args.max_entries),
             "--response-store-size", "500", "--usage-ledger", f"{tmp}/ledger", "--cache-snapshot", f"{tmp}/cache",
             "--snapshot-interval", "60", "--batch-state-dir", f"{tmp}/batches", *(ALL_PARTS if args.all_parts else ()),
             *(("--cascade-small", f"{servers[0]}/v1", "--semantic-embeddings", f"{servers[1]}/v1")

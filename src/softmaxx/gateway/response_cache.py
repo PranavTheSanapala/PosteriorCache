@@ -272,4 +272,5 @@ class ResponseCache:
             "evicted": self.evicted,
             "fair_share": self.fair_share,
             "owners": self.owner_entries(),
+            "reuse_records": self.model.records,
         }

@@ -649,6 +649,7 @@ class ReplicaRouter:
                     "failures": r.failures,
                     "ejections": r.ejections,
                     "price": self.prices[i],
+                    "prefix_blocks": len(r.blocks),
                     "prompt_tokens": r.prompt_tokens,
                     "cached_tokens": r.cached_tokens,
                     "expected_cached_tokens": round(r.expected_cached),

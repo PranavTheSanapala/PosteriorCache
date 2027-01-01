@@ -70,6 +70,11 @@ class ReuseModel:
         # category -> [sum of reuse gaps, count]
         self._gaps: RecentDict[str, list[float]] = RecentDict(max_categories)
 
+    @property
+    def records(self) -> int:
+        """How many keys have a history of their own, at most ``max_keys``."""
+        return len(self._keys)
+
     def observe(self, key: Hashable, category: str, now: float) -> None:
         """Record that ``key`` was requested at time ``now``."""
         self._expire(now)
