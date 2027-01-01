@@ -2,7 +2,7 @@ import asyncio
 
 import pytest
 
-from softmaxx.gateway.scheduler import DeadlineScheduler, Overloaded
+from softmaxx.gateway.scheduler import DeadlineScheduler, Overloaded, default_batch_min_slots
 
 
 class FakeClock:
@@ -146,6 +146,85 @@ def test_batch_never_takes_reserved_slots():
     run(main())
 
 
+def overloaded(**kwargs):
+    """A full scheduler of 4 slots with a long interactive queue and 3 batch waiters."""
+    clock = FakeClock()
+    s = DeadlineScheduler(4, clock=clock, batch_patience=30.0, **kwargs)
+    for _ in range(4):
+        s.enqueue()
+    chats = [s.enqueue() for _ in range(50)]
+    return s, clock, chats, [s.enqueue(priority="batch") for _ in range(3)]
+
+
+def test_overdue_batch_work_gets_its_slots_and_no_more():
+    async def main():
+        s, clock, _, jobs = overloaded(batch_min_slots=1)
+        clock.now += 29
+        s.release()
+        assert s.active_batch == 0  # a short burst: chat goes first
+        clock.now += 1
+        assert s.stats()["batch_oldest_wait_seconds"] == 30
+        for _ in range(5):
+            s.release()
+        assert [j.ticket.state for j in jobs] == ["started", "queued", "queued"]
+        assert s.active == 4 and s.active_batch == 1
+        s.release("batch")  # the next one is overdue too
+        assert [j.ticket.state for j in jobs] == ["started", "started", "queued"]
+        assert s.stats()["overdue_batch"] == 2
+
+    run(main())
+
+
+def test_without_min_slots_batch_work_waits_as_long_as_chat_does():
+    async def main():
+        s, clock, _, jobs = overloaded()
+        clock.now += 1e6
+        for _ in range(50):
+            s.release()
+        assert s.queue_depth == 0 and s.admitted_batch == 0
+        s.release()
+        assert jobs[0].ticket.state == "started" and s.overdue_batch == 0
+
+    run(main())
+
+
+def test_overdue_batch_work_may_use_a_reserved_slot():
+    """Chat that keeps all but the reserved slots busy starves batches as well."""
+    async def main():
+        clock = FakeClock()
+        s = DeadlineScheduler(4, clock=clock, batch_reserve=2, batch_min_slots=1)
+        for _ in range(4):
+            s.enqueue()
+        job = s.enqueue(priority="batch")
+        s.release()
+        assert job.ticket.state == "queued"
+        s.enqueue()
+        clock.now += 31
+        s.release()
+        assert job.ticket.state == "started" and s.overdue_batch == 1
+
+    run(main())
+
+
+def test_a_batch_waiter_that_left_does_not_make_the_next_one_overdue():
+    async def main():
+        s = DeadlineScheduler(2, clock=FakeClock(), batch_min_slots=1, batch_patience=0.0)
+        s.enqueue(), s.enqueue(), s.enqueue()
+        gone = asyncio.create_task(s.acquire(priority="batch"))
+        await asyncio.sleep(0)
+        gone.cancel()
+        await asyncio.gather(gone, return_exceptions=True)
+        s.release()  # nobody is left in the batch queue
+        assert s.active == 2 and s.active_batch == 0
+
+    run(main())
+
+
+@pytest.mark.parametrize("slots, expected", [(1, 0), (7, 0), (8, 1), (64, 1)])
+def test_default_min_slots_take_at_most_an_eighth(slots, expected):
+    assert default_batch_min_slots(slots) == expected
+
+
 def test_interactive_waiters_go_before_batch_waiters():
     async def main():
         s = DeadlineScheduler(1, clock=FakeClock())
@@ -210,6 +289,10 @@ def test_full_batch_queue_sheds_and_cancelled_batch_does_not_leak():
 def test_rejects_bad_reserve_and_priority():
     with pytest.raises(ValueError):
         DeadlineScheduler(2, batch_reserve=2)
+    with pytest.raises(ValueError):
+        DeadlineScheduler(2, batch_min_slots=2)
+    with pytest.raises(ValueError):
+        DeadlineScheduler(4, batch_reserve=2, batch_min_slots=3)
 
     async def main():
         with pytest.raises(ValueError):

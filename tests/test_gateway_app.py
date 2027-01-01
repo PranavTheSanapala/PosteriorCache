@@ -583,6 +583,7 @@ def test_batch_reserve_cli_flags_and_metrics():
     app = build_app(build_parser().parse_args(args + ["--mock-time-scale", "0"]))
     assert app.state.scheduler.batch_reserve == 1
     assert app.state.scheduler.max_batch_queue == 8
+    assert app.state.scheduler.batch_min_slots == 0  # 4 slots are too few to give one away
     client = TestClient(app)
     r = client.post(
         "/v1/chat/completions", json=body(), headers={"X-Softmaxx-Priority": "Batch"}
@@ -592,6 +593,12 @@ def test_batch_reserve_cli_flags_and_metrics():
     assert 'softmaxx_priority_requests_total{priority="batch"} 1' in text
     assert "softmaxx_batch_active 0" in text
     assert "softmaxx_batch_queue_depth 0" in text
+    assert "softmaxx_batch_oldest_wait_seconds 0.0" in text
+    assert "softmaxx_batch_overdue_total 0" in text
+
+    for more, slots in (([], 1), (["--batch-min-slots", "3"], 3), (["--batch-min-slots", "0"], 0)):
+        app = build_app(build_parser().parse_args(["--max-concurrency", "16", *more]))
+        assert app.state.scheduler.batch_min_slots == slots
 
 
 @pytest.mark.parametrize("waiter_streams", [False, True])

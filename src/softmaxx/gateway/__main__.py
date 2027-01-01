@@ -21,7 +21,7 @@ from .rerank import RERANK_MODES, RerankCache, RerankService
 from .response_cache import ResponseCache
 from .responses import ResponseStore
 from .router import POLICIES, ReplicaRouter
-from .scheduler import DeadlineScheduler
+from .scheduler import BATCH_PATIENCE_S, DeadlineScheduler, default_batch_min_slots
 from .semantic import SemanticCache
 from .short_help import CommonHelp
 from .snapshot import CacheSnapshotter
@@ -484,7 +484,15 @@ def build_parser() -> argparse.ArgumentParser:
         type=int,
         default=0,
         help="with --max-concurrency: backend slots that X-Softmaxx-Priority: batch "
-        "requests may never use, kept free for interactive traffic",
+        "requests may not use, kept free for interactive traffic",
+    )
+    p.add_argument(
+        "--batch-min-slots",
+        type=int,
+        default=None,
+        help="with --max-concurrency: backend slots that batch requests may hold even while "
+        f"interactive ones wait, once the oldest has waited {BATCH_PATIENCE_S:.0f} s, so that an "
+        "overloaded gateway still finishes batches (default: 1 from 8 slots up, else 0)",
     )
     p.add_argument(
         "--max-batch-queue",
@@ -719,6 +727,9 @@ def build_app(args: argparse.Namespace):
             max_queue=args.max_queue,
             batch_reserve=args.batch_reserve,
             max_batch_queue=args.max_batch_queue,
+            batch_min_slots=default_batch_min_slots(args.max_concurrency)
+            if args.batch_min_slots is None
+            else args.batch_min_slots,
         )
         if args.max_concurrency is not None
         else None

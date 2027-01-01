@@ -20,6 +20,12 @@ remaining service time of the batch calls already running. They have their
 own queue (``max_batch_queue``) and are not shed by default, since they
 carry no deadline unless the client sends one.
 
+"Only when no interactive request is waiting" means never while the gateway is
+overloaded. ``batch_min_slots`` is the way out: once the oldest batch request
+has waited ``batch_patience`` seconds, batch work may hold that many slots even
+though interactive requests wait or only reserved slots are free. Short bursts end before that and cost
+interactive traffic nothing (docs/results/batch-overload.md).
+
 One backend call can serve several clients (coalescing), so a queue entry is a
 :class:`Ticket` holding one :class:`Claim` per client. The call waits as its
 most urgent claim: an interactive client that joins a queued batch call moves
@@ -40,6 +46,13 @@ from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 
 PRIORITIES = ("interactive", "batch")
+BATCH_PATIENCE_S = 30.0
+
+
+def default_batch_min_slots(max_concurrency: int) -> int:
+    """One slot, where that is at most an eighth of them; on a smaller gateway
+    it would take too much from interactive traffic to be given unasked."""
+    return 1 if max_concurrency >= 8 else 0
 
 
 class Overloaded(Exception):
@@ -98,6 +111,7 @@ class Ticket:
         self.priority = "batch"  # that of the most urgent claim; fixed once started
         self.due = math.inf
         self.state = "queued"  # then started, shed or withdrawn
+        self.since = scheduler.clock()
         self.seq = -1  # identifies the live queue entry; older ones are stale
         self._granted: asyncio.Future[None] = asyncio.get_running_loop().create_future()
 
@@ -128,17 +142,26 @@ class DeadlineScheduler:
         clock: Callable[[], float] = time.monotonic,
         batch_reserve: int = 0,
         max_batch_queue: int | None = None,
+        batch_min_slots: int = 0,
+        batch_patience: float = BATCH_PATIENCE_S,
     ) -> None:
         if max_concurrency < 1:
             raise ValueError("max_concurrency must be >= 1")
         if not 0 <= batch_reserve < max_concurrency:
             raise ValueError("batch_reserve must be in [0, max_concurrency)")
+        if not 0 <= batch_min_slots < max_concurrency:
+            raise ValueError("batch_min_slots must be in [0, max_concurrency)")
+        if batch_min_slots > max_concurrency - batch_reserve:
+            raise ValueError("batch_min_slots must fit beside batch_reserve in max_concurrency")
         self.max_concurrency = max_concurrency
         self.max_queue = max_queue
         self.batch_reserve = batch_reserve
+        self.batch_min_slots = batch_min_slots
+        self.batch_patience = batch_patience
         self.max_batch_queue = max_batch_queue
         self.active_batch = 0
         self.admitted_batch = 0
+        self.overdue_batch = 0  # started without spare capacity, having waited too long
         self._batch: deque[tuple[int, Ticket]] = deque()
         self.clock = clock
         self.active = 0
@@ -160,6 +183,13 @@ class DeadlineScheduler:
         return sum(1 for seq, t in self._batch if t.seq == seq)
 
     @property
+    def batch_oldest_wait(self) -> float:
+        """How long the batch call next in line has waited, in seconds."""
+        while self._batch and self._batch[0][1].seq != self._batch[0][0]:
+            self._batch.popleft()  # it moved, or its client was cancelled
+        return self.clock() - self._batch[0][1].since if self._batch else 0.0
+
+    @property
     def batch_limit(self) -> int:
         """Most slots batch work may hold: all but the reserved ones."""
         return self.max_concurrency - self.batch_reserve
@@ -179,6 +209,9 @@ class DeadlineScheduler:
             "active_batch": self.active_batch,
             "batch_queue_depth": self.batch_queue_depth,
             "admitted_batch": self.admitted_batch,
+            "batch_min_slots": self.batch_min_slots,
+            "batch_oldest_wait_seconds": round(self.batch_oldest_wait, 3),
+            "overdue_batch": self.overdue_batch,
             "promoted": self.promoted,
         }
 
@@ -268,6 +301,13 @@ class DeadlineScheduler:
     def _batch_can_start(self) -> bool:
         return self.active < self.batch_limit and not self.queue_depth
 
+    def _batch_overdue(self) -> bool:
+        """Whether the oldest batch call may go ahead of interactive ones."""
+        if self.active_batch >= self.batch_min_slots or self.active >= self.max_concurrency:
+            return False
+        waited = self.batch_oldest_wait  # also drops stale entries
+        return bool(self._batch) and waited >= self.batch_patience
+
     def _start(self, ticket: Ticket) -> None:
         self._settle(ticket, "started")
         self.active += 1
@@ -305,14 +345,19 @@ class DeadlineScheduler:
             self._push(ticket, front=True)
 
     def release(self, priority: str = "interactive") -> None:
-        """Free a slot and hand it on: earliest-deadline interactive waiter
-        first, then the oldest batch waiter if spare capacity remains."""
+        """Free a slot and hand it on: to the oldest batch waiter if it is
+        overdue, else to the earliest-deadline interactive waiter, else to the
+        oldest batch waiter if spare capacity remains."""
         self.active -= 1
         if priority == "batch":
             self.active_batch -= 1
         self._dispatch()
 
     def _dispatch(self) -> None:
+        while self._batch_overdue():
+            _, ticket = self._batch.popleft()
+            self.overdue_batch += not self._batch_can_start()
+            self._start_or_shed(ticket)
         while self._heap and self.active < self.max_concurrency:
             _, seq, ticket = heapq.heappop(self._heap)
             if ticket.seq == seq:  # else it moved, or its client was cancelled
