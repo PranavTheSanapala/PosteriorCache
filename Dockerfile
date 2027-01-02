@@ -6,7 +6,7 @@ RUN pip wheel --no-cache-dir --no-deps --wheel-dir /wheels .
 
 FROM python:3.12-slim
 COPY --from=build /wheels /wheels
-RUN pip install --no-cache-dir "$(ls /wheels/*.whl)[gateway,pdf,semantic]" && rm -r /wheels
+RUN pip install --no-cache-dir "$(ls /wheels/*.whl)[gateway,pdf,semantic,shared]" && rm -r /wheels
 
 # Not root. The number, not a name, is what Kubernetes needs for runAsNonRoot.
 # /data is the one place it can write, and where relative paths such as

@@ -12,6 +12,7 @@ from contextlib import asynccontextmanager
 import httpx
 import pytest
 
+from softmaxx.gateway.__main__ import build_app, parse_args
 from softmaxx.gateway.app import create_app
 from softmaxx.gateway.backends import MockBackend
 from softmaxx.gateway.response_cache import ResponseCache
@@ -264,3 +265,15 @@ async def test_a_silent_redis_costs_one_request_a_short_wait():
             assert a.app.state.shared.stats()["errors"] == 1
     finally:
         server.close()
+
+
+def test_the_flag_and_what_it_refuses(monkeypatch):
+    app = build_app(parse_args(["--upstream", "mock", "--shared-cache", "redis://localhost:1/0"]))
+    assert app.state.shared is not None  # a Redis that is down does not stop the start
+    with pytest.raises(SystemExit) as refused:
+        build_app(parse_args(["--upstream", "mock", "--shared-cache", "me:secret@localhost:6379"]))
+    assert "secret" not in str(refused.value)
+    monkeypatch.setenv("SOFTMAXX_SHARED_CACHE", "redis://elsewhere:6379/2")
+    assert parse_args(["--upstream", "mock"]).shared_cache == "redis://elsewhere:6379/2"
+    monkeypatch.delenv("SOFTMAXX_SHARED_CACHE")
+    assert build_app(parse_args(["--upstream", "mock"])).state.shared is None

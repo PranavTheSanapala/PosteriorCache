@@ -30,6 +30,7 @@ from .scheduler import (
     default_batch_min_slots,
 )
 from .semantic import SemanticCache
+from .shared_cache import SharedCache, connect
 from .short_help import CommonHelp
 from .snapshot import CacheSnapshotter
 from .tenants import TenantLimiter, with_key_names
@@ -403,6 +404,14 @@ def build_parser() -> argparse.ArgumentParser:
         help="when full, evict from the tenant holding the most cache entries",
     )
     p.add_argument(
+        "--shared-cache",
+        default=os.environ.get("SOFTMAXX_SHARED_CACHE"),
+        metavar="URL",
+        help="Redis or Valkey, e.g. redis://cache:6379/0, where several gateways share their cached "
+        "answers; only for gateways with the same model servers and settings (also read from "
+        "SOFTMAXX_SHARED_CACHE, which keeps a password out of the process list)",
+    )
+    p.add_argument(
         "--cache-snapshot",
         default=None,
         metavar="PATH",
@@ -657,6 +666,15 @@ def _meaning(args: argparse.Namespace):
     return ServerEmbedder(server.embed, args.semantic_embedding_model)
 
 
+def _shared_cache(url: str) -> SharedCache:
+    try:
+        return SharedCache(connect(url))
+    except ImportError:
+        raise SystemExit("--shared-cache needs redis. Install it with: pip install redis") from None
+    except ValueError:  # its text would repeat the address, which may hold a password
+        raise SystemExit("--shared-cache: write the whole address, such as redis://localhost:6379/0") from None
+
+
 def build_app(args: argparse.Namespace):
     if args.read_pdfs and not pdf_text.available():
         raise SystemExit("--read-pdfs needs pypdfium2. Install it with: pip install pypdfium2")
@@ -837,6 +855,7 @@ def build_app(args: argparse.Namespace):
         ledger_interval_s=args.ledger_interval or None,
         metrics_token=args.metrics_token,
         max_body_bytes=int(args.max_body_mb * 1e6) or None,
+        shared=_shared_cache(args.shared_cache) if args.shared_cache else None,
     )
 
 

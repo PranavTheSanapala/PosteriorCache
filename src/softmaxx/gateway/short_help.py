@@ -23,6 +23,7 @@ COMMON: dict[str, dict[str, str]] = {
         "--ttl": "seconds an answer is kept",
         "--max-entries": "answers kept at most",
         "--cache-snapshot": "keep the cache in this file across restarts",
+        "--shared-cache": "Redis address where several gateways share their answers",
         "--cache-scope": "'tenant' keeps each tenant's answers to itself",
         "--semantic-embeddings": "also answer reworded questions, compared by this embedding "
         "server; some get another question's answer",
