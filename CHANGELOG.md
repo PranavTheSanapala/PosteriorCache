@@ -7,6 +7,10 @@ minor versions.
 
 ## Unreleased
 
+- New: `--shared-cache redis://host:6379/0` lets several gateways share their cached answers.
+  Before, each paid for the same question again. Without Redis, or while it is down, every
+  gateway uses its own memory as before ([guide](docs/gateway.md#several-gateways),
+  [measurements](docs/results/shared-cache.md)).
 - Changed: with `--max-concurrency`, batch requests with long prompts run one at a time while
   people chat, because chat waits while the model server reads them. `--batch-chat-tokens` sets
   how many prompt tokens may run together (default 2048)

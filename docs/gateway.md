@@ -143,6 +143,35 @@ that goes silent during a deploy does not hold requests until the timeout
 Saves run off the event loop: writing 63 MB of caches delays open streams by
 about 3 ms at p99 instead of over 500 ms ([results](results/snapshot-pause.md)).
 
+## Several gateways
+
+Behind a load balancer each gateway remembers only its own answers, so the same question is
+paid for once per gateway. Give them a Redis or Valkey to share them
+(`pip install redis`, or the `shared` extra; the Docker image has it):
+
+    softmaxx-gateway --upstream http://gpu:8000/v1 --shared-cache redis://cache:6379/0
+
+Four gateways then answer as much without the model as one does, 80% instead of 67% in our
+test with a stand-in model ([results](results/shared-cache.md)). If Redis is down they go on
+with their own memory.
+
+- **Share only between gateways with the same model servers and settings.** An answer is
+  found by the request alone, so two gateways whose `"model": "chat"` are different models
+  would serve each other's answers. Give each group its own database number (`/0`, `/1`).
+- Answers, prompts' hashes and tenant names (with `--cache-scope tenant`) are in that Redis.
+  Keep it private and give it a password; put the address in `SOFTMAXX_SHARED_CACHE` to
+  keep that out of the process list.
+- Set `maxmemory` and `maxmemory-policy allkeys-lru` on it. Without a policy a full Redis
+  takes no new answers. `--max-entries` and `--admission-threshold` are about each
+  gateway's own memory.
+- `Cache-Control: no-cache` replaces the shared answer, but a gateway that already has the
+  old one in memory keeps it until it expires.
+- Only answers to chat, messages, responses and completions are shared. Each gateway still
+  has its own semantic, embedding and rerank caches, stored `/v1/responses` conversations,
+  batches, rate limits and spend caps: with four gateways a tenant can use up to four times
+  its limit, and `previous_response_id` needs a load balancer that keeps a client on one
+  gateway.
+
 ## Zero-downtime deploys
 
 On SIGTERM `/readyz` turns 503 while the gateway keeps

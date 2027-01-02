@@ -67,7 +67,8 @@ Take the first open item. Split it if it is larger than one session.
 - [x] Count batch work beside chat in prompt tokens too, not only in slots (`--batch-chat-tokens`, [results](docs/results/batch-overload-real.md#long-documents)). With documents of 1,500 words, 16% of chat is refused instead of 30%. It does not close the gap: one document still holds up everybody, and only the model server can read it in smaller steps (9% with llama.cpp's `-b 128`)
 - [x] `/stats`, `/metrics` and the dashboard show the model servers with the cascade on too. They were left out, so a dead one went unnoticed
 - [x] Per-tenant limits on batch files and open batches (`--batch-storage-mb`, `--batch-max-open`, [docs](docs/results/batch-api.md#how-much-one-tenant-can-use))
-- [ ] Shared cache for several gateway processes (Redis), so scaling out does not split the hit rate
+- [x] Shared cache for several gateway processes (`--shared-cache`, [results](docs/results/shared-cache.md)), so scaling out does not split the hit rate: four gateways answer 80% without the model instead of 67%, and go on alone when Redis is down
+- [ ] Rate limits, spend caps and stored conversations across gateways. Each gateway counts for itself, so four of them let a tenant spend four times its cap, and `previous_response_id` only works on the gateway that stored it
 
 ## Phase 1: Simulator foundations
 - [x] Project scaffold: packaging, CI, roadmap

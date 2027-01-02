@@ -50,6 +50,7 @@ Small Qwen3 models on CPUs. No GPU yet ([how to run one](../gpu-benchmark.md)).
 | [Price against deadline over a mixed fleet](cost-routing.md) | 19 to 50% cheaper than least-loaded with 98.8% or more in their deadline |
 | [Rate limits and a noisy tenant](gateway-tenants.md) | The quiet tenant's median wait 2.2 s to 41 ms |
 | [One cache for many tenants](gateway-cache-share.md) | Fair eviction lifts quiet tenants' hits 54% to 80%; private caches cost 12 to 14 points |
+| [One cache for several gateways](shared-cache.md) | Four gateways with a shared Redis call the model 39% less than four without, as little as one gateway does; a hit from Redis takes 0.3 ms longer |
 | [Embedding cache](embedding-cache.md) | Caching each text: 5.4x less model work. Caching whole requests: 0.6% |
 | [Rerank cache](rerank-cache.md) | 17% of the model work, against 37% for whole requests; 86% when 4 of 5 queries are new |
 | [Freshness per request](cache-freshness.md) | 80% hits and no stale answers, against 52% with a short lifetime for all |
