@@ -64,5 +64,5 @@ minute to end and are then stopped.
 - `/stats`, `/metrics` (`softmaxx_batch_oldest_wait_seconds`, `softmaxx_batch_overdue_total`) and
   the dashboard show how long the oldest batch request has waited. If that keeps growing, the
   gateway needs more model servers or batches need more slots.
-- We did not measure this in front of a real model, where a batch line also slows down the
-  chat answers that run beside it.
+- In front of [a real model](batch-overload-real.md) with 8 slots, the one slot cost chat about 14
+  points. There a batch line also slows down the chat answers that run beside it.

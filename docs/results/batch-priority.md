@@ -44,7 +44,9 @@ softmaxx-gateway --max-concurrency 32 --batch-reserve 8 --upstream http://vllm:8
 curl localhost:8080/v1/chat/completions -H 'X-Softmaxx-Priority: batch' -d @job.json
 ```
 
-While chat waits all the time, batch requests get [one slot after 30 s](batch-overload.md).
+The gateway now also limits batch work to a quarter of the slots while people chat, because on
+[a real model](batch-overload-real.md) filling the free ones cost chat far more than here. The table
+above was made without that limit. While chat waits all the time, batch requests get [one slot after 30 s](batch-overload.md).
 
 Batch requests get no default deadline (`--slo-ms` applies to interactive
 traffic only), are not shed unless `--max-batch-queue` is set, and with
