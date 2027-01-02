@@ -33,6 +33,11 @@ that fills the last slot makes the next chat request wait for it to end.
 interactive calls run, or ran in the last ``CHAT_QUIET_S`` seconds. After that
 it may fill the gateway (docs/results/batch-overload-real.md).
 
+Slots do not tell a question from a document, and the server reads prompts in
+the order they came: a chat request behind two long ones waits for both. So
+while people chat, a second batch call only starts if the prompts of all
+running ones stay within ``batch_chat_tokens`` together. One may always run.
+
 One backend call can serve several clients (coalescing), so a queue entry is a
 :class:`Ticket` holding one :class:`Claim` per client. The call waits as its
 most urgent claim: an interactive client that joins a queued batch call moves
@@ -55,6 +60,9 @@ from contextlib import asynccontextmanager
 PRIORITIES = ("interactive", "batch")
 BATCH_PATIENCE_S = 30.0
 CHAT_QUIET_S = 30.0
+# What llama.cpp, and vLLM on GPUs below 70 GB, read in one step by default (vLLM
+# on larger ones: 8192). Prompts that fit in it together hold up chat for one step.
+BATCH_CHAT_TOKENS = 2048
 
 
 def default_batch_min_slots(max_concurrency: int) -> int:
@@ -115,10 +123,12 @@ class Ticket:
     """A place in the queue for one backend call, shared by its clients.
 
     Made by :meth:`DeadlineScheduler.enqueue`. Whoever runs the call awaits
-    :meth:`granted` and must then ``scheduler.release(ticket.priority)``."""
+    :meth:`granted` and must then
+    ``scheduler.release(ticket.priority, ticket.tokens)``."""
 
-    def __init__(self, scheduler: DeadlineScheduler) -> None:
+    def __init__(self, scheduler: DeadlineScheduler, tokens: int = 0) -> None:
         self.scheduler = scheduler
+        self.tokens = tokens  # of the prompt; only counted for batch calls
         self.claims: list[Claim] = []
         self.payer: Claim | None = None
         self.priority = "batch"  # that of the most urgent claim; fixed once started
@@ -158,6 +168,7 @@ class DeadlineScheduler:
         batch_min_slots: int = 0,
         batch_patience: float = BATCH_PATIENCE_S,
         batch_beside_chat: int | None = None,
+        batch_chat_tokens: int | None = None,
     ) -> None:
         if max_concurrency < 1:
             raise ValueError("max_concurrency must be >= 1")
@@ -170,15 +181,19 @@ class DeadlineScheduler:
         # With none running, no release would ever let the next batch call start.
         if batch_beside_chat is not None and batch_beside_chat < 1:
             raise ValueError("batch_beside_chat must be >= 1")
+        if batch_chat_tokens is not None and batch_chat_tokens < 1:
+            raise ValueError("batch_chat_tokens must be >= 1")
         self.max_concurrency = max_concurrency
         self.max_queue = max_queue
         self.batch_reserve = batch_reserve
         self.batch_min_slots = batch_min_slots
         self.batch_patience = batch_patience
         self.batch_beside_chat = batch_beside_chat  # None: no limit
+        self.batch_chat_tokens = batch_chat_tokens  # None: no limit
         self._chat_ended = -math.inf
         self.max_batch_queue = max_batch_queue
         self.active_batch = 0
+        self.active_batch_tokens = 0
         self.admitted_batch = 0
         self.overdue_batch = 0  # started without spare capacity, having waited too long
         self._batch: deque[tuple[int, Ticket]] = deque()
@@ -231,10 +246,12 @@ class DeadlineScheduler:
             "queue_wait_seconds": round(self.wait_seconds, 6),
             "batch_reserve": self.batch_reserve,
             "active_batch": self.active_batch,
+            "active_batch_tokens": self.active_batch_tokens,
             "batch_queue_depth": self.batch_queue_depth,
             "admitted_batch": self.admitted_batch,
             "batch_min_slots": self.batch_min_slots,
             "batch_beside_chat": self.batch_beside_chat,
+            "batch_chat_tokens": self.batch_chat_tokens,
             "batch_oldest_wait_seconds": round(self.batch_oldest_wait, 3),
             "overdue_batch": self.overdue_batch,
             "promoted": self.promoted,
@@ -249,23 +266,26 @@ class DeadlineScheduler:
             raise Overloaded("deadline")
         return due
 
-    def enqueue(self, deadline: float | None = None, priority: str = "interactive") -> Claim:
+    def enqueue(
+        self, deadline: float | None = None, priority: str = "interactive", tokens: int = 0
+    ) -> Claim:
         """Queue one backend call, or start it at once if a slot is free, and
         return its first claim. ``deadline`` is on the scheduler clock;
         ``None`` means no deadline (served after every request that has one).
-        ``priority="batch"`` waits for spare capacity instead (see module doc).
+        ``priority="batch"`` waits for spare capacity instead (see module doc),
+        and ``tokens`` is then the length of its prompt.
         Raises :class:`Overloaded` if the deadline has passed or the queue is full."""
         due = self._due(deadline, priority)
         if priority == "batch":
             depth, limit = self.batch_queue_depth, self.max_batch_queue
-            can_start = self._batch_can_start() and not depth
+            can_start = self._batch_can_start(tokens) and not depth
         else:
             depth, limit = self.queue_depth, self.max_queue
             can_start = self.active < self.max_concurrency and not depth
         if not can_start and limit is not None and depth >= limit:
             self.shed["queue_full"] += 1
             raise Overloaded("queue_full")
-        ticket = Ticket(self)
+        ticket = Ticket(self, tokens)
         claim = Claim(ticket, due, priority)
         ticket.claims.append(claim)
         ticket.payer = claim
@@ -278,15 +298,17 @@ class DeadlineScheduler:
                 self.queued += 1
         return claim
 
-    async def acquire(self, deadline: float | None = None, priority: str = "interactive") -> None:
+    async def acquire(
+        self, deadline: float | None = None, priority: str = "interactive", tokens: int = 0
+    ) -> None:
         """Wait for a backend slot of one's own (:meth:`enqueue` for a call
-        nobody else can join); free it with ``release(priority)``."""
-        claim = self.enqueue(deadline, priority)
+        nobody else can join); free it with ``release(priority, tokens)``."""
+        claim = self.enqueue(deadline, priority, tokens)
         try:
             await claim.wait()
         except asyncio.CancelledError:
             if claim.ticket.state == "started":
-                self.release(priority)  # slot was handed over just as we were cancelled
+                self.release(priority, tokens)  # slot was handed over just as we were cancelled
             else:
                 self._settle(claim.ticket, "withdrawn")
             raise
@@ -323,11 +345,15 @@ class DeadlineScheduler:
         ticket.state = state
         ticket.seq = -1
 
-    def _batch_can_start(self) -> bool:
+    def _batch_can_start(self, tokens: int) -> bool:
         if self.active >= self.batch_limit or self.queue_depth:
             return False
-        limit = self.batch_beside_chat
-        return limit is None or self.active_batch < limit or not self.chatting
+        if not self.active_batch or not self.chatting:
+            return True
+        slots, most = self.batch_beside_chat, self.batch_chat_tokens
+        return (slots is None or self.active_batch < slots) and (
+            most is None or self.active_batch_tokens + tokens <= most
+        )
 
     def _batch_overdue(self) -> bool:
         """Whether the oldest batch call may go ahead of interactive ones."""
@@ -342,6 +368,7 @@ class DeadlineScheduler:
         self.admitted += 1
         if ticket.priority == "batch":
             self.active_batch += 1
+            self.active_batch_tokens += ticket.tokens
             self.admitted_batch += 1
         for future in (ticket._granted, *(c._future for c in ticket.claims)):
             if not future.done():
@@ -372,13 +399,14 @@ class DeadlineScheduler:
         else:
             self._push(ticket, front=True)
 
-    def release(self, priority: str = "interactive") -> None:
+    def release(self, priority: str = "interactive", tokens: int = 0) -> None:
         """Free a slot and hand it on: to the oldest batch waiter if it is
         overdue, else to the earliest-deadline interactive waiter, else to the
         oldest batch waiter if spare capacity remains."""
         self.active -= 1
         if priority == "batch":
             self.active_batch -= 1
+            self.active_batch_tokens -= tokens
         else:
             self._chat_ended = self.clock()
         self._dispatch()
@@ -386,23 +414,26 @@ class DeadlineScheduler:
     def _dispatch(self) -> None:
         while self._batch_overdue():
             _, ticket = self._batch.popleft()
-            self.overdue_batch += not self._batch_can_start()
+            self.overdue_batch += not self._batch_can_start(ticket.tokens)
             self._start_or_shed(ticket)
         while self._heap and self.active < self.max_concurrency:
             _, seq, ticket = heapq.heappop(self._heap)
             if ticket.seq == seq:  # else it moved, or its client was cancelled
                 self._start_or_shed(ticket)
-        while self._batch and self._batch_can_start():
-            seq, ticket = self._batch.popleft()
+        while self._batch:
+            seq, ticket = self._batch[0]
+            if ticket.seq == seq and not self._batch_can_start(ticket.tokens):
+                break
+            self._batch.popleft()
             if ticket.seq == seq:
                 self._start_or_shed(ticket)
 
     @asynccontextmanager
     async def slot(
-        self, deadline: float | None = None, priority: str = "interactive"
+        self, deadline: float | None = None, priority: str = "interactive", tokens: int = 0
     ) -> AsyncIterator[None]:
-        await self.acquire(deadline, priority)
+        await self.acquire(deadline, priority, tokens)
         try:
             yield
         finally:
-            self.release(priority)
+            self.release(priority, tokens)

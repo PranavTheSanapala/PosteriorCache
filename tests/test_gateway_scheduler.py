@@ -253,6 +253,54 @@ def test_batch_work_keeps_to_its_share_while_people_chat():
     run(main())
 
 
+def test_long_batch_prompts_go_one_at_a_time_while_people_chat():
+    async def main():
+        clock = FakeClock()
+        s = DeadlineScheduler(8, clock=clock, batch_beside_chat=3, batch_chat_tokens=1000)
+        s.enqueue()
+        jobs = [s.enqueue(priority="batch", tokens=n) for n in (5000, 400, 600, 1, 900)]
+
+        def running():
+            return [j.ticket.tokens for j in jobs if j.ticket.state == "started"]
+
+        assert running() == [5000]  # one may run, however long it is
+        s.release("batch", 5000)
+        assert running() == [5000, 400, 600]  # up to the limit, and in order
+        s.release("batch", 400)
+        assert running() == [5000, 400, 600, 1]
+        s.release("batch", 600)
+        assert running() == [5000, 400, 600, 1, 900]
+        assert s.stats()["active_batch_tokens"] == 901
+
+        long = [s.enqueue(priority="batch", tokens=5000) for _ in range(4)]
+        s.release()
+        clock.now += CHAT_QUIET_S
+        s.release("batch", 1)
+        assert all(j.ticket.state == "started" for j in long)  # nobody chats
+        s.release("batch", 900)
+        for _ in long:
+            s.release("batch", 5000)
+        assert s.active == s.active_batch == s.active_batch_tokens == 0
+
+    run(main())
+
+
+def test_an_abandoned_batch_call_does_not_block_those_behind_it():
+    async def main():
+        s = DeadlineScheduler(8, clock=FakeClock(), batch_chat_tokens=1000)
+        s.enqueue()
+        s.enqueue(priority="batch", tokens=800)
+        gone = asyncio.create_task(s.acquire(priority="batch", tokens=5000))
+        await asyncio.sleep(0)
+        small = s.enqueue(priority="batch", tokens=100)
+        gone.cancel()
+        await asyncio.gather(gone, return_exceptions=True)
+        s.release("batch", 800)
+        assert small.ticket.state == "started" and s.active_batch_tokens == 100
+
+    run(main())
+
+
 def test_batch_work_alone_may_fill_the_gateway():
     async def main():
         s = DeadlineScheduler(8, clock=FakeClock(), batch_beside_chat=2)
@@ -338,6 +386,8 @@ def test_rejects_bad_reserve_and_priority():
         DeadlineScheduler(4, batch_reserve=2, batch_min_slots=3)
     with pytest.raises(ValueError):
         DeadlineScheduler(4, batch_beside_chat=0)
+    with pytest.raises(ValueError):
+        DeadlineScheduler(4, batch_chat_tokens=0)
 
     async def main():
         with pytest.raises(ValueError):
