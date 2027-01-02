@@ -32,7 +32,9 @@ from soak import free_port
 SETUPS = {
     "no batch": (False, lambda slots: []),
     "any free slot": (True, lambda slots: ["--batch-beside-chat", str(slots)]),
-    "a quarter of the slots (default)": (True, lambda slots: []),
+    "and 2048 prompt tokens (default)": (True, lambda slots: []),
+    "a quarter of the slots": (True, lambda slots: ["--batch-chat-tokens", "1000000"]),
+    "one slot": (True, lambda slots: ["--batch-beside-chat", "1"]),
     "no slot of its own": (True, lambda slots: ["--batch-min-slots", "0"]),
 }
 

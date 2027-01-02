@@ -21,7 +21,7 @@ Small Qwen3 models on CPUs. No GPU yet ([how to run one](../gpu-benchmark.md)).
 | [Routing over two vLLM servers](routing-real.md) | Prompt tokens reused 44% to 70%, 47% more requests per second; nothing if every server can cache every prompt |
 | [The semantic cache on real questions](semantic-real.md) | By meaning it saves 12% of calls with 2.8% of the served answers wrong, or 36% with 4.4%; by spelling 4.5% with 4.5% |
 | [Batch jobs and the timeout](profiles-real.md) | 128 lines in flight instead of 16: 1.9x the speed. With the old 120 s timeout, 56 of 128 long answers were lost |
-| [Batches next to live chat](batch-overload-real.md) | At half load a batch of long prompts made the gateway refuse 42% of chat; 9% since batches keep to a quarter of the slots, at half the batch speed. Under overload a batch's one slot of 8 costs chat about 14 points |
+| [Batches next to live chat](batch-overload-real.md) | At half load a batch of long prompts made the gateway refuse 42% of chat; 9% since batches keep to a quarter of the slots, at half the batch speed. With 1,500-word documents 30% was refused, and 16% since they run one at a time. Under overload a batch's one slot of 8 costs chat about 14 points |
 | [The model cascade](cascade-real.md) | 2 to 4 points better than random routing at a 10x price gap, mostly worse at 3x: the small model does not know when it is wrong |
 
 ## Production trace
