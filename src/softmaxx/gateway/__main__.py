@@ -670,7 +670,7 @@ def _shared_cache(url: str) -> SharedCache:
     try:
         return SharedCache(connect(url))
     except ImportError:
-        raise SystemExit("--shared-cache needs redis. Install it with: pip install redis") from None
+        raise SystemExit("--shared-cache needs redis. Install it with: pip install 'redis>=5.2.1'") from None
     except ValueError:  # its text would repeat the address, which may hold a password
         raise SystemExit("--shared-cache: write the whole address, such as redis://localhost:6379/0") from None
 

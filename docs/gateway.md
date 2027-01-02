@@ -147,7 +147,7 @@ about 3 ms at p99 instead of over 500 ms ([results](results/snapshot-pause.md)).
 
 Behind a load balancer each gateway remembers only its own answers, so the same question is
 paid for once per gateway. Give them a Redis or Valkey to share them
-(`pip install redis`, or the `shared` extra; the Docker image has it):
+(`pip install 'redis>=5.2.1'`, or the `shared` extra; the Docker image has it):
 
     softmaxx-gateway --upstream http://gpu:8000/v1 --shared-cache redis://cache:6379/0
 
