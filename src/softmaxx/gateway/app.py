@@ -80,6 +80,7 @@ from .routes.responses import register_response_routes
 from .routes.usage import register_usage_route
 from .scheduler import DeadlineScheduler
 from .semantic import SemanticCache
+from .shared_cache import SharedCache
 from .snapshot import CacheSnapshotter
 from .tenants import TenantLimiter
 
@@ -115,6 +116,7 @@ def create_app(
     pdfs: PdfReader | None = None,
     metrics_token: str | None = None,
     max_body_bytes: int | None = None,
+    shared: SharedCache | None = None,
 ) -> FastAPI:
     """Build the gateway. ``dollars_per_mtok`` prices backend tokens so the
     gateway can report the dollars its caches saved. ``scheduler`` bounds
@@ -186,7 +188,10 @@ def create_app(
 
     ``pdfs`` reads the PDFs in requests, on every chat API, and sends their
     text upstream instead (:mod:`.pdf_text`), for model servers that cannot
-    read PDFs; without it they are sent on as they are."""
+    read PDFs; without it they are sent on as they are.
+
+    ``shared`` holds answers that several gateways share (:mod:`.shared_cache`);
+    it is closed with the app."""
     if reasoning_control not in DIALECTS:
         raise ValueError(f"reasoning_control must be one of {', '.join(DIALECTS)}")
     if orphan_policy not in ("finish", "cancel", "posterior"):
@@ -218,6 +223,8 @@ def create_app(
                 await snapshot.stop()
             if journal is not None:
                 await journal.stop()
+            if shared is not None:
+                await shared.aclose()
 
     app = FastAPI(title="Softmaxx gateway", version=__version__, lifespan=lifespan)
     if embeddings is None and hasattr(backend, "embed"):
@@ -238,12 +245,13 @@ def create_app(
         backend=backend, cache=cache, metrics=GatewayMetrics(dollars_per_mtok), drain=DrainState(),
         responses=responses, semantic=semantic, scheduler=scheduler, default_slo_s=default_slo_s,
         tenants=tenants, cache_scope=cache_scope, ledger=ledger, journal=journal, snapshot=snapshot,
+        shared=shared,
         pdfs=pdfs, embeddings=embeddings, rerank=rerank, batches=batches,
     )
     chat = ChatService(gw, coalesce_streams, honest_usage, orphan_policy, orphan_min_reuse)
     # For tests, and for programs that embed the gateway.
     for part in ("backend", "cache", "metrics", "semantic", "scheduler", "tenants", "ledger",
-                 "drain", "batches", "embeddings", "rerank", "responses", "pdfs"):
+                 "drain", "batches", "embeddings", "rerank", "responses", "pdfs", "shared"):
         setattr(app.state, part, getattr(gw, part))
 
     register_error_handlers(app, gw)

@@ -21,6 +21,7 @@ jobs:
           python-version: "3.12"
       - name: The tag is the package version, and the changelog has its notes
         run: python scripts/release_notes.py "$GITHUB_REF_NAME" > notes.md
+      - run: sudo apt-get update && sudo apt-get install -y redis-server  # for the shared cache tests
       - run: pip install -e ".[dev]"
       - run: pytest -q
       - uses: actions/upload-artifact@v4

@@ -49,7 +49,7 @@ def register_chat_routes(app: FastAPI, gw: Gateway, chat: ChatService) -> None:
             preview = "bypass"
         else:
             key = gw.cache_key(body, request)[0]
-            age = gw.cache.peek(key, max_age=cc.max_age)
+            age = await gw.cached_age(key, cc)
             if age is not None:
                 preview = "hit"
             elif chat.would_join(key, stream=bool(body.get("stream"))):

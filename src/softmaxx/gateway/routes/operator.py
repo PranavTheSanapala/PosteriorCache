@@ -56,6 +56,7 @@ def register_operator_routes(
             journal=gw.journal,
             drain=gw.drain,
             pdfs=gw.pdfs,
+            shared=gw.shared,
         )
 
     @app.get("/stats")
@@ -63,6 +64,8 @@ def register_operator_routes(
         check_operator(request)
         out: dict[str, Any] = {"version": __version__}
         out |= {"gateway": gw.metrics.as_dict(), "cache": gw.cache.stats(), "drain": gw.drain.stats()}
+        if gw.shared is not None:
+            out["shared_cache"] = gw.shared.stats()
         out["responses"] = {"stored": len(gw.responses), "max_entries": gw.responses.max_entries}
         if gw.scheduler is not None:
             out["scheduler"] = gw.scheduler.stats()

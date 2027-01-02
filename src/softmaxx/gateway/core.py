@@ -33,6 +33,7 @@ from .response_cache import ResponseCache, request_key
 from .responses import ResponseStore
 from .scheduler import PRIORITIES, Claim, DeadlineScheduler, Ticket
 from .semantic import SemanticCache
+from .shared_cache import SharedAnswer, SharedCache
 from .snapshot import CacheSnapshotter
 from .tenants import TenantLimiter
 
@@ -55,6 +56,7 @@ class Gateway:
     ledger: SpendLedger | None = None
     journal: LedgerJournal | None = None
     snapshot: CacheSnapshotter | None = None
+    shared: SharedCache | None = None
     pdfs: PdfReader | None = None
     embeddings: EmbeddingService | None = None
     rerank: RerankService | None = None
@@ -94,11 +96,36 @@ class Gateway:
         self.metrics.observe_directives(cc)
         return cc
 
-    def lookup(self, key: str, category: str, cc: CacheDirectives) -> tuple[ChatResponse, float] | None:
+    async def lookup(
+        self, key: str, category: str, owner: str, cc: CacheDirectives
+    ) -> tuple[ChatResponse, float] | None:
+        """(answer, age) from this process's memory, else from the shared cache."""
         if not cc.lookup:
             self.cache.model.observe(key, category, self.cache.clock())  # still evidence of reuse
             return None
-        return self.cache.lookup(key, category, max_age=cc.max_age)
+        found = self.cache.lookup(key, category, max_age=cc.max_age)
+        if found is not None or self.shared is None:
+            return found
+        far = await self._shared_answer(key, cc)
+        if far is not None:
+            # A tenant's own hits count as its entries, whoever paid first elsewhere.
+            self.cache.put(key, far.response, category, owner=owner, ttl=far.ttl, age=far.age)
+            return far.response, far.age
+        # Redis took a moment: a call for the same question may have ended meanwhile.
+        return self.cache.glance(key, max_age=cc.max_age)
+
+    async def _shared_answer(self, key: str, cc: CacheDirectives) -> SharedAnswer | None:
+        far = await self.shared.get(key)
+        limit = self.cache.ttl_s if cc.max_age is None else min(cc.max_age, self.cache.ttl_s)
+        return None if far is None or far.age > limit else far
+
+    async def cached_age(self, key: str, cc: CacheDirectives) -> float | None:
+        """Age of the answer :meth:`lookup` would give, for previews."""
+        age = self.cache.peek(key, max_age=cc.max_age)
+        if age is not None or self.shared is None:
+            return age
+        far = await self._shared_answer(key, cc)
+        return None if far is None else far.age
 
     def store(self, key, body, response, category, owner, namespace, cc: CacheDirectives) -> None:
         if cc.no_store:
@@ -106,6 +133,8 @@ class Gateway:
         ttls = [t for t in (cc.ttl, cache_lifetime(response)) if t is not None]
         ttl = min(ttls, default=None)
         self.cache.put(key, response, category, owner=owner, ttl=ttl)
+        if self.shared is not None:  # also what admission kept out of memory: Redis evicts by itself
+            self.shared.put(key, response, self.cache.ttl_s if ttl is None else min(ttl, self.cache.ttl_s))
         # semantic entries never expire
         if self.semantic is not None and ttl is None and not is_completion(body):
             self.semantic.put(body, response, namespace)

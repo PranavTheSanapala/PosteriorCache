@@ -135,16 +135,21 @@ class ResponseCache:
         return entry[1], age
 
     def peek(self, key: str, max_age: float | None = None) -> float | None:
-        """Age in seconds of the live entry ``lookup`` would serve for
-        ``key``, else None. Read-only: no counters, no recency update and no
-        reuse evidence, so previews never inflate hit rates or admission."""
+        """Age in seconds of what :meth:`glance` finds, else None."""
+        found = self.glance(key, max_age)
+        return None if found is None else found[1]
+
+    def glance(self, key: str, max_age: float | None = None) -> tuple[ChatResponse, float] | None:
+        """What ``lookup`` would serve for ``key``. Read-only: no counters, no
+        recency update and no reuse evidence, so previews never inflate hit
+        rates or admission."""
         entry = self._entries.get(key)
         if entry is None:
             return None
         age = self.clock() - entry[0]
         if age > entry[3] or (max_age is not None and age > max_age):
             return None
-        return age
+        return entry[1], age
 
     def put(
         self,
@@ -153,9 +158,11 @@ class ResponseCache:
         category: str = "default",
         owner: str = "default",
         ttl: float | None = None,
+        age: float = 0.0,
     ) -> bool:
         """Offer a response to the cache. ``ttl`` shortens this entry's
-        lifetime below the cache-wide ``ttl_s`` (it can never extend it)."""
+        lifetime below the cache-wide ``ttl_s`` (it can never extend it).
+        ``age`` is how old the response already is, if it was not just made."""
         if self.admission_threshold is not None:
             p = self.model.probability(key, category).mean
             if p < self.admission_threshold:
@@ -164,7 +171,7 @@ class ResponseCache:
         if key in self._entries:
             self._remove(key)
         lifetime = self.ttl_s if ttl is None else max(0.0, min(ttl, self.ttl_s))
-        self._entries[key] = (self.clock(), response, owner, lifetime)
+        self._entries[key] = (self.clock() - age, response, owner, lifetime)
         self._by_owner.setdefault(owner, OrderedDict())[key] = None
         while len(self._entries) > self.max_entries:
             self._evict_one()

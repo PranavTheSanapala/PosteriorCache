@@ -17,6 +17,7 @@ from .rerank import RerankService
 from .response_cache import ResponseCache
 from .scheduler import DeadlineScheduler
 from .semantic import SemanticCache
+from .shared_cache import SharedCache
 from .snapshot import CacheSnapshotter
 from .tenants import TenantLimiter
 
@@ -159,6 +160,7 @@ def render_prometheus(
     journal: LedgerJournal | None = None,
     drain: DrainState | None = None,
     pdfs: PdfReader | None = None,
+    shared: SharedCache | None = None,
 ) -> str:
     """Metrics in the Prometheus text exposition format."""
     lines = [
@@ -226,6 +228,19 @@ def render_prometheus(
         "# TYPE softmaxx_saved_dollars_total counter",
         f"softmaxx_saved_dollars_total {metrics.saved_dollars:.6f}",
     ]
+    if shared is not None:
+        sh = shared.stats()
+        lines += [
+            "# HELP softmaxx_shared_cache_up Whether the shared cache answered last time.",
+            "# TYPE softmaxx_shared_cache_up gauge",
+            f"softmaxx_shared_cache_up {int(sh['available'])}",
+            "# HELP softmaxx_shared_cache_total What the shared cache was asked and how it went.",
+            "# TYPE softmaxx_shared_cache_total counter",
+            *(
+                f'softmaxx_shared_cache_total{{event="{k}"}} {sh[k]}'
+                for k in ("hits", "misses", "stored", "errors", "skipped")
+            ),
+        ]
     if scheduler is not None:
         st = scheduler.stats()
         lines += [

@@ -163,6 +163,7 @@ function drawAlerts(s, g, answered) {
   const list = [];
   const down = (s.router?.replicas || []).filter((r) => !r.healthy).length;
   if (s.drain?.draining) list.push(['This gateway is shutting down and finishing the requests it has.']);
+  if (s.shared_cache && !s.shared_cache.available) list.push(['The shared cache does not answer. This gateway goes on with its own memory.']);
   if (down) list.push([`${down} of ${s.router.replicas.length} model servers ${down === 1 ? 'is' : 'are'} out of rotation after failing.`]);
   if (g.requests_upstream_error) list.push([`${whole(g.requests_upstream_error)} requests failed because the model server did.`]);
   if (answered >= 20 && g.requests_bypass / answered > 0.2) {

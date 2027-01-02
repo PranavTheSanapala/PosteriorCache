@@ -110,7 +110,7 @@ def register_message_routes(app: FastAPI, gw: Gateway, chat: ChatService, reason
         if not (cc.lookup and is_cacheable(chat_body)):
             preview = "bypass"
         else:
-            age = gw.cache.peek(gw.cache_key(chat_body, inner)[0], max_age=cc.max_age)
+            age = await gw.cached_age(gw.cache_key(chat_body, inner)[0], cc)
             preview = "miss" if age is None else "hit"
         gw.metrics.count_preview[preview] += 1
         headers = {"X-Softmaxx-Preview": preview}

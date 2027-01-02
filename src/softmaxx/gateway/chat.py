@@ -107,7 +107,7 @@ class ChatService:
         key, namespace = gw.cache_key(body, request)
         owner = gw.owner_of(request)
         cc = gw.directives(request)
-        found = gw.lookup(key, category, cc)
+        found = await gw.lookup(key, category, owner, cc)
         if found is not None:
             return self.reply(found[0], "hit", request, age=found[1])
         if gw.semantic is not None and cc.semantic_lookup and not is_completion(body):
@@ -198,7 +198,7 @@ class ChatService:
         key, namespace = gw.cache_key(body, request)
         owner = gw.owner_of(request)
         cc = gw.directives(request)
-        found = gw.lookup(key, category, cc)
+        found = await gw.lookup(key, category, owner, cc)
         if found is not None:
             return self.stream_reply(
                 response_to_chunks(found[0]), "hit", body, request=request, age=found[1]
