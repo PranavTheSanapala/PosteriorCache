@@ -127,7 +127,7 @@ class ChatService:
             return self.reply(await fanout.result(), "miss" if pays else "coalesced", request)
 
         gw.check_budget(request)
-        claim = gw.enqueue(request)
+        claim = gw.enqueue(request, body)
         ticket = None if claim is None else claim.ticket
 
         def finish(done: asyncio.Task[ChatResponse]) -> None:
@@ -183,7 +183,7 @@ class ChatService:
         gw = self.gw
         if not is_cacheable(body):
             gw.check_budget(request)
-            release = await gw.open_slot(request)
+            release = await gw.open_slot(body, request)
 
             def bill_partial(acc: StreamAccumulator) -> None:
                 # the upstream stops with the client: bill what it generated
@@ -229,7 +229,7 @@ class ChatService:
                 )
 
         gw.check_budget(request)
-        claim = gw.enqueue(request)
+        claim = gw.enqueue(request, body)
         ticket = None if claim is None else claim.ticket
         start = time.perf_counter()
 
@@ -250,7 +250,7 @@ class ChatService:
             gw.metrics.backend_calls += 1
             gw.metrics.backend_seconds += time.perf_counter() - start
             if ticket is not None:
-                gw.scheduler.release(ticket.priority)
+                gw.scheduler.release(ticket.priority, ticket.tokens)
             if done.error is None and done.accumulator.complete:
                 gw.store(key, body, done.accumulator.response(), category, owner, namespace, cc)
 

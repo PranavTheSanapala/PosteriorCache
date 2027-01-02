@@ -16,7 +16,7 @@ from fastapi import Request
 from fastapi.responses import JSONResponse
 
 from .audio import cache_lifetime
-from .backends import Backend, ChatResponse
+from .backends import Backend, ChatResponse, prompt_tokens
 from .batches import BatchStore
 from .cache_control import CacheDirectives, parse_cache_control
 from .completions import is_completion
@@ -159,11 +159,18 @@ class Gateway:
         budget = self.budget_for(request)
         return None if budget is None else request.state.arrival + budget
 
-    def enqueue(self, request: Request) -> Claim | None:
-        """Queue a backend call others may join (None without a scheduler)."""
+    def batch_tokens(self, body: dict, request: Request) -> int:
+        """Roughly how long the prompt of a batch request is; 0 for others,
+        which the scheduler does not weigh."""
+        return prompt_tokens(body) if self.priority_of(request) == "batch" else 0
+
+    def enqueue(self, request: Request, body: dict | None = None) -> Claim | None:
+        """Queue a backend call others may join (None without a scheduler).
+        ``body`` is the chat request, if it is one."""
         if self.scheduler is None:
             return None
-        return self.scheduler.enqueue(self.deadline_for(request), self.priority_of(request))
+        tokens = 0 if body is None else self.batch_tokens(body, request)
+        return self.scheduler.enqueue(self.deadline_for(request), self.priority_of(request), tokens)
 
     def joinable(self, ticket: Ticket | None) -> bool:
         """False in the instant between a call being shed and its removal."""
@@ -184,12 +191,13 @@ class Gateway:
         try:
             return await call()
         finally:
-            self.scheduler.release(ticket.priority)
+            self.scheduler.release(ticket.priority, ticket.tokens)
 
     async def call_backend(self, body: dict, request: Request) -> ChatResponse:
         if self.scheduler is None:
             return await self.timed(self.backend.complete, body)
-        async with self.scheduler.slot(self.deadline_for(request), self.priority_of(request)):
+        tokens = self.batch_tokens(body, request)
+        async with self.scheduler.slot(self.deadline_for(request), self.priority_of(request), tokens):
             return await self.timed(self.backend.complete, body)
 
     async def timed(self, call, body: dict) -> dict:
@@ -201,14 +209,15 @@ class Gateway:
             self.metrics.backend_calls += 1
             self.metrics.backend_seconds += time.perf_counter() - start
 
-    async def open_slot(self, request: Request):
+    async def open_slot(self, body: dict, request: Request):
         """Take a scheduler slot now (raising Overloaded before any bytes are
         sent); returns the callback that frees it."""
         if self.scheduler is None:
             return lambda: None
         priority = self.priority_of(request)
-        await self.scheduler.acquire(self.deadline_for(request), priority)
-        return lambda: self.scheduler.release(priority)
+        tokens = self.batch_tokens(body, request)
+        await self.scheduler.acquire(self.deadline_for(request), priority, tokens)
+        return lambda: self.scheduler.release(priority, tokens)
 
     def upstream_failed(self, exc: Exception) -> JSONResponse:
         """Every replica we tried failed: answer like an OpenAI server would

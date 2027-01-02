@@ -55,7 +55,9 @@ versus 4% with FIFO ([results](results/gateway-scheduling.md)).
 Batch work runs in the gaps, on at most a quarter of the slots while people are chatting and
 on all of them when nobody is. On a real model a batch that took every free slot made chat
 wait 7 times as long for its first token ([results](results/batch-overload-real.md)).
-`--batch-beside-chat` sets the share. If there are no gaps for 30 seconds it gets one slot, so that batches
+`--batch-beside-chat` sets the share. Long documents go one at a time meanwhile: a second batch request
+only starts if all their prompts stay within 2,048 tokens together (`--batch-chat-tokens`), because chat
+waits while the server reads them ([results](results/batch-overload-real.md#long-documents)). If there are no gaps for 30 seconds it gets one slot, so that batches
 finish on a gateway that stays overloaded; `--batch-min-slots` sets how many
 ([what that costs chat](results/batch-overload.md)).
 

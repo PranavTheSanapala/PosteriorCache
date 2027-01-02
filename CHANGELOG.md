@@ -7,6 +7,10 @@ minor versions.
 
 ## Unreleased
 
+- Changed: with `--max-concurrency`, batch requests with long prompts run one at a time while
+  people chat, because chat waits while the model server reads them. `--batch-chat-tokens` sets
+  how many prompt tokens may run together (default 2048)
+  ([measurements](docs/results/batch-overload-real.md#long-documents)).
 - Changed: with `--max-concurrency`, batch requests take at most a quarter of the slots while
   people chat or have in the last 30 seconds. Before they took every free one, which on a real
   model made chat wait 7 times as long for its first token. Batches run about half as fast

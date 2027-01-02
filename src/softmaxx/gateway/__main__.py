@@ -22,6 +22,7 @@ from .response_cache import ResponseCache
 from .responses import ResponseStore
 from .router import POLICIES, ReplicaRouter
 from .scheduler import (
+    BATCH_CHAT_TOKENS,
     BATCH_PATIENCE_S,
     CHAT_QUIET_S,
     DeadlineScheduler,
@@ -510,6 +511,15 @@ def build_parser() -> argparse.ArgumentParser:
         "--max-concurrency lifts the limit)",
     )
     p.add_argument(
+        "--batch-chat-tokens",
+        type=int,
+        default=BATCH_CHAT_TOKENS,
+        help="with --max-concurrency: while interactive requests run, start another batch "
+        "request only if the prompts of all running ones have at most this many tokens "
+        "together, because chat waits while the model server reads them; one may always run "
+        "(default: %(default)s; raise it on a large GPU, which reads more in one step)",
+    )
+    p.add_argument(
         "--max-batch-queue",
         type=int,
         default=None,
@@ -749,6 +759,7 @@ def build_app(args: argparse.Namespace):
             batch_beside_chat=default_batch_beside_chat(args.max_concurrency, min_slots)
             if args.batch_beside_chat is None
             else args.batch_beside_chat,
+            batch_chat_tokens=args.batch_chat_tokens,
         )
         if args.max_concurrency is not None
         else None
