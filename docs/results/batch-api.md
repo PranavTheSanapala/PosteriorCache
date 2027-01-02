@@ -68,7 +68,8 @@ Supported: `POST/GET/DELETE /v1/files` (and `GET /v1/files` to list them), `GET 
 plus `GET /v1/models`. With API keys, files and batches are private to their
 tenant and batch lines count against that tenant's budget. State is in memory
 unless `--batch-state-dir` makes it durable ([restarts](batch-restart.md)). `--batch-concurrency N` sets lines in flight (0 turns the
-API off); `--batch-reserve` sets the slots chat keeps, and `--batch-min-slots`
+API off); `--batch-reserve` sets the slots chat keeps, `--batch-beside-chat` how many
+batches may take [while people chat](batch-overload-real.md), and `--batch-min-slots`
 what batches get [while the gateway is overloaded](batch-overload.md).
 
 ### How long files are kept

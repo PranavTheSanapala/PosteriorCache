@@ -599,6 +599,9 @@ def test_batch_reserve_cli_flags_and_metrics():
     for more, slots in (([], 1), (["--batch-min-slots", "3"], 3), (["--batch-min-slots", "0"], 0)):
         app = build_app(build_parser().parse_args(["--max-concurrency", "16", *more]))
         assert app.state.scheduler.batch_min_slots == slots
+        assert app.state.scheduler.batch_beside_chat == 4
+    app = build_app(build_parser().parse_args(["--max-concurrency", "16", "--batch-beside-chat", "2"]))
+    assert app.state.scheduler.batch_beside_chat == 2
 
 
 @pytest.mark.parametrize("waiter_streams", [False, True])

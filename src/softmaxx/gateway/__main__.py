@@ -21,7 +21,13 @@ from .rerank import RERANK_MODES, RerankCache, RerankService
 from .response_cache import ResponseCache
 from .responses import ResponseStore
 from .router import POLICIES, ReplicaRouter
-from .scheduler import BATCH_PATIENCE_S, DeadlineScheduler, default_batch_min_slots
+from .scheduler import (
+    BATCH_PATIENCE_S,
+    CHAT_QUIET_S,
+    DeadlineScheduler,
+    default_batch_beside_chat,
+    default_batch_min_slots,
+)
 from .semantic import SemanticCache
 from .short_help import CommonHelp
 from .snapshot import CacheSnapshotter
@@ -495,6 +501,15 @@ def build_parser() -> argparse.ArgumentParser:
         "overloaded gateway still finishes batches (default: 1 from 8 slots up, else 0)",
     )
     p.add_argument(
+        "--batch-beside-chat",
+        type=int,
+        default=None,
+        help="with --max-concurrency: most backend slots batch requests may take while "
+        f"interactive ones run or ran in the last {CHAT_QUIET_S:.0f} s, because every batch request "
+        "slows down the chat beside it (default: a quarter of them; the value of "
+        "--max-concurrency lifts the limit)",
+    )
+    p.add_argument(
         "--max-batch-queue",
         type=int,
         default=None,
@@ -721,15 +736,19 @@ def build_app(args: argparse.Namespace):
         semantic = SemanticCache(threshold=threshold, meaning=meaning)
     else:
         semantic = None
+    min_slots = args.batch_min_slots
+    if min_slots is None and args.max_concurrency is not None:
+        min_slots = default_batch_min_slots(args.max_concurrency)
     scheduler = (
         DeadlineScheduler(
             args.max_concurrency,
             max_queue=args.max_queue,
             batch_reserve=args.batch_reserve,
             max_batch_queue=args.max_batch_queue,
-            batch_min_slots=default_batch_min_slots(args.max_concurrency)
-            if args.batch_min_slots is None
-            else args.batch_min_slots,
+            batch_min_slots=min_slots,
+            batch_beside_chat=default_batch_beside_chat(args.max_concurrency, min_slots)
+            if args.batch_beside_chat is None
+            else args.batch_beside_chat,
         )
         if args.max_concurrency is not None
         else None

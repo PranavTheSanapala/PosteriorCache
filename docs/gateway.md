@@ -52,7 +52,10 @@ hits skip the queue. `/stats` and `/metrics` report queue depth, wait time and
 shed counts. Under 2x overload this keeps chat turns 100% inside their SLO
 versus 4% with FIFO ([results](results/gateway-scheduling.md)).
 
-Batch work runs in the gaps. If there are none for 30 seconds it gets one slot, so that batches
+Batch work runs in the gaps, on at most a quarter of the slots while people are chatting and
+on all of them when nobody is. On a real model a batch that took every free slot made chat
+wait 7 times as long for its first token ([results](results/batch-overload-real.md)).
+`--batch-beside-chat` sets the share. If there are no gaps for 30 seconds it gets one slot, so that batches
 finish on a gateway that stays overloaded; `--batch-min-slots` sets how many
 ([what that costs chat](results/batch-overload.md)).
 

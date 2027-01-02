@@ -7,6 +7,11 @@ minor versions.
 
 ## Unreleased
 
+- Changed: with `--max-concurrency`, batch requests take at most a quarter of the slots while
+  people chat or have in the last 30 seconds. Before they took every free one, which on a real
+  model made chat wait 7 times as long for its first token. Batches run about half as fast
+  meanwhile, and at full speed when nobody chats. `--batch-beside-chat` sets the number
+  ([measurements](docs/results/batch-overload-real.md)).
 - Changed: with `--max-concurrency` 8 or more, batch requests may hold one slot once the oldest
   has waited 30 seconds, even while chat waits. Before, a gateway that stayed overloaded never
   finished a batch. `--batch-min-slots` sets how many, 0 brings the old behaviour back
