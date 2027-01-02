@@ -71,6 +71,8 @@ from .backends import (
 )
 from .costroute import LatencyModel, current_deadline
 from .hedging import HedgePolicy
+from .stopping import stop
+from .streaming import closing
 
 POLICIES = ("round_robin", "least_loaded", "cache_aware", "cost_slo")
 
@@ -513,11 +515,9 @@ class ReplicaRouter:
                         hedge_pending = False
         finally:
             now = loop.time()
-            for task, (_, started, _) in running.items():
-                task.cancel()
+            for _, started, _ in running.values():
                 hedge.observe(now - started, size)  # a lower bound on its latency
-            if running:
-                await asyncio.gather(*running, return_exceptions=True)
+            await stop(running)
 
     async def complete(self, body: ChatRequest) -> ChatResponse:
         if self.hedge is not None and len(self.backends) > 1:
@@ -550,10 +550,11 @@ class ReplicaRouter:
             t0, load = self.clock(), self._load_before(i, body)
             started, usage = False, None
             try:
-                async for chunk in self.backends[i].stream(body):
-                    started = True
-                    usage = _usage(chunk) or usage
-                    yield chunk
+                async with closing(self.backends[i].stream(body)) as chunks:
+                    async for chunk in chunks:
+                        started = True
+                        usage = _usage(chunk) or usage
+                        yield chunk
             except Exception as exc:
                 if not is_replica_fault(exc):
                     raise
@@ -641,12 +642,14 @@ class ReplicaRouter:
             "hedging": self.hedge.stats() if self.hedge is not None else None,
             "replicas": [
                 {
+                    "url": getattr(self.backends[i], "base_url", None),
                     "requests": r.requests,
                     "in_flight": r.in_flight,
                     "healthy": self.healthy(i),
                     "failures": r.failures,
                     "ejections": r.ejections,
                     "price": self.prices[i],
+                    "prefix_blocks": len(r.blocks),
                     "prompt_tokens": r.prompt_tokens,
                     "cached_tokens": r.cached_tokens,
                     "expected_cached_tokens": round(r.expected_cached),

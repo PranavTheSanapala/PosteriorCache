@@ -1,8 +1,10 @@
 # Verified semantic cache: learn the threshold from an error budget
 
-> **Simulated questions and answers.** On questions real customers asked and answers
-> from a real model, the cache served nothing with a budget of 2% or 5%:
-> [the semantic cache on real questions](semantic-real.md).
+> **Removed from the gateway on Dec 28, 2026.** On questions real customers asked and
+> answers from a real model it served nothing at a budget of 2% or 5%, even with an 8B
+> model as judge: [the semantic cache on real questions](semantic-real.md). This page
+> stays as a record of a simulated result that did not hold. Its code and flags are in
+> commit [`23aaf29`](https://github.com/PranavTheSanapala/softmaxx/tree/23aaf29).
 
 **Question.** A semantic cache answers near-duplicate prompts, but one cosine
 threshold has to fit all traffic. Rewordings of an FAQ are safe at 0.85;

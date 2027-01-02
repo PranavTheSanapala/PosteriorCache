@@ -28,7 +28,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tests"))
 from pdf_files import make_pdf
 
-COMMANDS = ("bench", "calibrate", "gateway", "loadgen", "compare", "demo")
+COMMANDS = ("bench", "calibrate", "gateway", "loadgen", "compare", "demo", "estimate")
 
 
 def make_env(root: Path, name: str, requirement: str) -> Path:
@@ -67,9 +67,7 @@ def check_bare(bin_dir: Path, version: str) -> None:
 def check_gateway(bin_dir: Path, version: str) -> None:
     for command in COMMANDS:
         expect(version, run(bin_dir, command, "--version"))
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        port = s.getsockname()[1]
+    port = free_port()
     url = f"http://127.0.0.1:{port}"
     server = subprocess.Popen(
         [bin_dir / "softmaxx-gateway", "--upstream", "mock", "--read-pdfs", "--port", str(port)],
@@ -83,6 +81,8 @@ def check_gateway(bin_dir: Path, version: str) -> None:
         run(bin_dir, "compare", "--base-url", url, "--requests", "8", "--rounds", "1",
             "--repeats", "0.5", "--max-tokens", "8", "--out", str(results))
         expect("| 50% | gateway | 50% |", (results / "report.md").read_text())
+        with urllib.request.urlopen(f"{url}/dashboard/dashboard.js") as reply:
+            expect("/stats", reply.read().decode())
         send_pdf(url)
         with urllib.request.urlopen(f"{url}/stats") as reply:
             stats = json.load(reply)
@@ -99,6 +99,12 @@ def check_gateway(bin_dir: Path, version: str) -> None:
         if server.poll() is None:
             server.kill()
     print("gateway install: served the demo, load generator and a PDF, shut down cleanly")
+
+
+def free_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
 
 
 def send_pdf(url: str) -> None:

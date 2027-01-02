@@ -60,7 +60,8 @@ def join_pages(pages: Sequence[str]) -> str:
 class PdfReader:
     """Text of PDFs, read at most ``workers`` at a time, each within
     ``timeout_s`` and ``max_memory`` bytes. The texts used last are kept, up to
-    ``cache_chars`` characters in all."""
+    ``cache_chars`` characters and ``cache_texts`` PDFs in all: a few words cost
+    hundreds of bytes to remember, which a limit on characters alone would not see."""
 
     def __init__(
         self,
@@ -69,10 +70,11 @@ class PdfReader:
         max_chars: int = 8_000_000,
         max_memory: int = 1 << 30,
         cache_chars: int = 64_000_000,
+        cache_texts: int = 5_000,
         command: Sequence[str] = WORKER,
     ) -> None:
         self.timeout_s, self.max_chars, self.max_memory = timeout_s, max_chars, max_memory
-        self.cache_chars, self.command = cache_chars, tuple(command)
+        self.cache_chars, self.cache_texts, self.command = cache_chars, cache_texts, tuple(command)
         self._slots = asyncio.Semaphore(workers)
         self._texts: OrderedDict[str, str] = OrderedDict()
         self._chars = 0
@@ -105,7 +107,7 @@ class PdfReader:
         self.read += 1
         text = self._texts[key] = done.result()
         self._chars += len(text)
-        while self._chars > self.cache_chars:
+        while self._chars > self.cache_chars or len(self._texts) > self.cache_texts:
             self._chars -= len(self._texts.popitem(last=False)[1])
 
     async def _read(self, data: str) -> str:

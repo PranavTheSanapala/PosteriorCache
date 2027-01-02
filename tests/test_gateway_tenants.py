@@ -1,11 +1,18 @@
 import pytest
+from fastapi.testclient import TestClient
 
+from softmaxx.gateway.app import create_app
+from softmaxx.gateway.backends import MockBackend
+from softmaxx.gateway.cascade import CascadeBackend
+from softmaxx.gateway.ledger import SpendLedger
 from softmaxx.gateway.tenants import (
     ANONYMOUS,
+    OTHERS,
     RateLimited,
     TenantLimiter,
     TokenBucket,
     UnknownKey,
+    key_name,
 )
 
 
@@ -30,8 +37,34 @@ def test_token_bucket_refills_up_to_capacity():
 def test_identify_by_header_key_or_anonymous():
     lim = TenantLimiter()
     assert lim.identify({}) == ANONYMOUS
-    assert lim.identify({"authorization": "Bearer sk-1"}) == "sk-1"
+    assert lim.identify({"authorization": "Bearer sk-1"}) == key_name("sk-1")
     assert lim.identify({"x-softmaxx-tenant": "team-a", "authorization": "Bearer sk-1"}) == "team-a"
+
+
+def test_the_key_of_a_nameless_tenant_is_shown_nowhere():
+    lim, ledger = TenantLimiter(), SpendLedger()
+    client = TestClient(create_app(MockBackend(time_scale=0), tenants=lim, ledger=ledger))
+    sent = client.post("/v1/chat/completions", json=body(), headers={"Authorization": "Bearer sk-secret"})
+    assert sent.status_code == 200
+    for path in ("/stats", "/metrics"):
+        page = client.get(path).text
+        assert key_name("sk-secret") in page
+        assert "sk-secret" not in page
+    assert list(ledger.tenants()) == [key_name("sk-secret")]
+
+
+def test_a_name_made_from_a_key_cannot_be_claimed():
+    lim, seen = TenantLimiter(), key_name("sk-1")
+    assert lim.identify({"x-softmaxx-tenant": seen}) == ANONYMOUS
+    assert lim.identify({"x-softmaxx-tenant": seen, "authorization": "Bearer sk-2"}) == key_name("sk-2")
+
+
+@pytest.mark.parametrize("written", ["sk-1", key_name("sk-1")])
+def test_a_nameless_tenant_is_configured_by_key_or_by_name(written):
+    lim = TenantLimiter(rps=1, burst=1, overrides={written: {"rps": 9, "burst": 2}}, clock=FakeClock())
+    tenant = lim.identify({"authorization": "Bearer sk-1"})
+    lim.admit(tenant)
+    lim.admit(tenant)
 
 
 def test_key_table_maps_and_rejects_unknown_keys():
@@ -98,10 +131,7 @@ def test_no_limits_means_accounting_only():
 
 
 # --- gateway integration -------------------------------------------------
-from fastapi.testclient import TestClient  # noqa: E402
 
-from softmaxx.gateway.app import create_app  # noqa: E402
-from softmaxx.gateway.backends import MockBackend  # noqa: E402
 
 
 def body(text="hi", **extra):
@@ -179,3 +209,55 @@ def test_cli_builds_tenant_limiter(tmp_path):
     assert lim.api_keys == {"sk-x": "team-x"}
     assert lim._setting("team-x", "tokens_per_minute") == 50000
     assert lim._setting("other", "tokens_per_minute") == 1000
+
+
+def test_caps_and_admins_can_be_written_as_keys(tmp_path):
+    from softmaxx.gateway.__main__ import build_app, parse_args
+
+    cfg = tmp_path / "gw.toml"
+    cfg.write_text(
+        "[gateway]\ntenant_rps = 100\nledger_admins = \"sk-ops\"\n[gateway.tenant_caps]\nsk-x = 0.5\n"
+    )
+    client = TestClient(build_app(parse_args(["--config", str(cfg)])))
+    mine = client.get("/v1/usage", headers={"Authorization": "Bearer sk-x"}).json()
+    assert mine["budget"]["cap_dollars"] == 0.5
+    others = "/v1/usage?tenant=someone"
+    assert client.get(others, headers={"Authorization": "Bearer sk-x"}).status_code == 403
+    assert client.get(others, headers={"Authorization": "Bearer sk-ops"}).status_code == 200
+
+
+def test_names_clients_make_up_do_not_pile_up():
+    lim = TenantLimiter(rps=1, burst=1, tokens_per_minute=600, clock=FakeClock(), max_tenants=2)
+    for i in range(50):
+        lim.admit(f"visitor {i}")
+        lim.record(f"visitor {i}", "miss", 10)
+    lim.record("visitor 0", "hit", 5)  # was dropped while its request ran
+    assert len(lim.usage) == len(lim.requests) == len(lim.tokens) == 2
+    stats = lim.stats()
+    assert set(stats) == {"visitor 48", "visitor 49", OTHERS}
+    assert sum(row["requests"] for row in stats.values()) == 50
+    assert sum(row["backend_tokens"] for row in stats.values()) == 500
+    assert stats[OTHERS]["by_outcome"] == {"miss": 48, "hit": 1}
+    with pytest.raises(RateLimited):
+        lim.admit("visitor 49")  # one that is known is still held to its limit
+
+
+def test_tenants_with_a_key_are_all_kept():
+    lim = TenantLimiter(api_keys={f"k{i}": f"t{i}" for i in range(5)}, max_tenants=2)
+    for i in range(5):
+        lim.admit(f"t{i}")
+    assert len(lim.stats()) == 5
+
+
+def test_a_quote_in_a_name_does_not_break_the_metrics_page():
+    small = MockBackend()
+    cascade = CascadeBackend(small, small, min_logprob=-9.0, alias=None)
+    with TestClient(create_app(cascade, tenants=TenantLimiter(), ledger=SpendLedger(default_price=(1.0, 1.0)))) as client:
+        name = 'the "big\\ one'
+        headers = {"X-Softmaxx-Tenant": name, "X-Softmaxx-Category": name}
+        body = {"model": "m", "temperature": 0, "messages": [{"role": "user", "content": "hi"}]}
+        assert client.post("/v1/chat/completions", json=body, headers=headers).status_code == 200
+        page = client.get("/metrics").text
+    named = [line for line in page.splitlines() if "big" in line]
+    assert len(named) >= 7
+    assert all('="the \\"big\\\\ one"' in line for line in named)

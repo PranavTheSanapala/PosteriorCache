@@ -1,0 +1,5 @@
+# What test_clients.py needs besides the AI SDK in ai_sdk/
+langchain==1.7.1
+langchain-openai==1.8.11
+llama-index-core==0.14.26
+llama-index-llms-openai-like==0.9.0

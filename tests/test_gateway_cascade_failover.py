@@ -4,11 +4,13 @@ import asyncio
 
 import httpx
 import pytest
+from cascades import cascade_with_bar
 from fastapi.testclient import TestClient
 
+from softmaxx.gateway import __main__ as cli
 from softmaxx.gateway.__main__ import build_app, build_parser
 from softmaxx.gateway.app import create_app
-from softmaxx.gateway.cascade import CascadeBackend, is_refusal
+from softmaxx.gateway.cascade import is_refusal
 from softmaxx.gateway.errors import UpstreamStreamError
 
 BODY = {"model": "auto", "messages": [{"role": "user", "content": "hi"}], "max_tokens": 4}
@@ -68,7 +70,7 @@ class Clock:
 
 def cascade(small, large=None, **kwargs):
     kwargs.setdefault("policy", "cascade")
-    return CascadeBackend(small, large or Server("large"), **kwargs)
+    return cascade_with_bar(small, large or Server("large"), **kwargs)
 
 
 async def text_of(c, stream: bool, body=BODY) -> str:
@@ -254,7 +256,7 @@ def test_gateway_answers_through_an_outage_and_reports_it(stream):
 
 def test_cli_with_a_small_upstream_nobody_listens_on():
     args = build_parser().parse_args([
-        "--mock-time-scale", "0", "--cascade-small", "http://127.0.0.1:9/v1",
+        "--mock-time-scale", "0", "--cascade-small", "http://127.0.0.1:9/v1", "--cascade-min-logprob", "-1",
         "--cascade-policy", "cascade", "--fail-threshold", "2", "--eject-seconds", "60",
         "--cascade-small-timeout", "5",
     ])
@@ -264,3 +266,23 @@ def test_cli_with_a_small_upstream_nobody_listens_on():
         assert client.post("/v1/chat/completions", json=body).status_code == 200
     st = client.get("/stats").json()["cascade"]
     assert (st["small_tried"], st["small_failed"], st["small_paused"]) == (2, 2, 2)
+
+
+@pytest.mark.parametrize(("flags", "seconds"), [
+    ([], 120),  # a client that waits 600 s would be gone before the large model could answer
+    (["--upstream-timeout", "30"], 30),
+    (["--cascade-small-timeout", "300"], 300),
+])
+def test_a_hung_small_model_leaves_time_for_the_large_one(monkeypatch, flags, seconds):
+    waits = []
+
+    class Backend(cli.OpenAICompatibleBackend):
+        def __init__(self, url, key=None, timeout=600.0):
+            super().__init__(url, key, timeout)
+            waits.append(timeout)
+
+    monkeypatch.setattr(cli, "OpenAICompatibleBackend", Backend)
+    build_app(build_parser().parse_args([
+        "--upstream", "mock", "--cascade-small", "http://127.0.0.1:9/v1", *flags,
+    ]))
+    assert waits == [seconds]

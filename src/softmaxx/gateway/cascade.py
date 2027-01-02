@@ -11,12 +11,16 @@ expected to be cheaper::
 
 where ``p`` is a Thompson sample from the category's posterior, so categories
 that look hopeless are still re-tested now and then. Acceptance is judged on
-the small reply itself: it must finish normally, be non-empty and, when the
-backend returns token logprobs, have a mean logprob above a threshold.
+the small reply itself, so only a request whose reply can be checked is tried on
+the small model. One with a ``response_format`` or tools has its small reply checked
+against the schema (see :mod:`.formats`). Free text goes straight to the large
+model, unless ``min_logprob`` says how high the mean token logprob of a small reply
+has to be to keep it. That is off by default because it is a weak sign: on real
+models it hardly beat choosing a model at random (docs/results/cascade-real.md).
+With it, JSON has to clear the bar too.
+Any reply must finish normally and be non-empty.
 
-Confidence says nothing about format, so a request with a ``response_format``
-or tools also has its small reply checked against the schema (see
-:mod:`.formats`). Such requests have their own posteriors, ``faq:json`` and
+Requests with a format requests have their own posteriors, ``faq:json`` and
 ``faq:tools`` beside ``faq``: a model that chats well but cannot keep to a
 schema stops being asked for JSON, and is still asked to chat.
 
@@ -103,10 +107,12 @@ import random
 import time
 from collections import deque
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
+from contextlib import aclosing
 from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from ..recent import RecentDict
 from .audio import message_text
 from .backends import (
     Backend,
@@ -120,6 +126,7 @@ from .errors import log_failure
 from .formats import cannot_be_json, format_problem, wanted_format
 from .hedging import HedgePolicy, usual_time
 from .snapshot_file import Snapshot, write_snapshot
+from .stopping import stop
 
 if TYPE_CHECKING:
     from .streaming import StreamedAnswer
@@ -145,23 +152,28 @@ def mean_logprob(response: ChatResponse) -> float | None:
     return min((m for m in means if m is not None), default=None)
 
 
-def default_accept(response: ChatResponse, min_logprob: float = -1.0) -> bool:
+def default_accept(response: ChatResponse, min_logprob: float | None = None) -> bool:
     """Accept a small-model reply that stopped normally, said something or
-    called a tool and, if logprobs came back, was confident on average. Every
-    answer of the reply has to pass."""
+    called a tool and, with ``min_logprob`` and if logprobs came back, was
+    confident on average. Every answer of the reply has to pass."""
     choices = response.get("choices") or []
     return bool(choices) and all(_choice_ok(c, min_logprob) for c in choices)
 
 
-def _choice_ok(choice: dict[str, Any], min_logprob: float) -> bool:
+def _choice_ok(choice: dict[str, Any], min_logprob: float | None) -> bool:
     message = choice.get("message") or {}
     calls_tools = bool(message.get("tool_calls"))
     if choice.get("finish_reason") not in (None, "stop", *(["tool_calls"] if calls_tools else [])):
         return False
     if not calls_tools and not message_text(message).strip():
         return False
-    lp = _choice_logprob(choice)
+    lp = _choice_logprob(choice) if min_logprob is not None else None
     return lp is None or lp >= min_logprob
+
+
+def _only_calls(response: ChatResponse) -> bool:
+    """Whether every answer calls a tool."""
+    return all((c.get("message") or {}).get("tool_calls") for c in response.get("choices") or [])
 
 
 def is_refusal(exc: BaseException) -> bool:
@@ -200,6 +212,8 @@ MAX_UNSETTLED_WAITS = 512
 CASCADE_SNAPSHOT_VERSION = 1
 # Categories come from a client's header, so a file must not keep them all.
 MAX_SAVED_CATEGORIES = 1000
+# Nor must the memory. Each is counted up to three times, plain, for JSON and for tools.
+MAX_CATEGORIES = 3000
 
 
 class _SmallRefused(Exception):
@@ -243,6 +257,12 @@ class CascadeBackend:
     ``policy`` is ``posterior`` (the decision above), ``cascade`` (always try
     small first), ``large`` or ``small`` (one model only, for baselines).
 
+    ``min_logprob`` is the mean token logprob a small reply needs. None (the
+    default) means that logprobs decide nothing: requests for JSON or with tools are
+    tried on the small model, and free text goes to the large one, because nothing
+    could tell a bad small answer. An ``accept`` function of your own judges every
+    reply instead, free text too.
+
     ``check_formats=False`` skips the schema checks, for a small model whose
     server already enforces schemas: JSON then streams as early as text does.
 
@@ -272,7 +292,7 @@ class CascadeBackend:
         alias: str | None = "auto",
         cost_ratio: float = 0.1,
         policy: str = "posterior",
-        min_logprob: float = -1.0,
+        min_logprob: float | None = None,
         accept: Callable[[ChatResponse], bool] | None = None,
         prior: tuple[float, float] = (1.0, 1.0),
         decay: float = 1.0,
@@ -298,6 +318,8 @@ class CascadeBackend:
             raise ValueError("stream_commit_tokens must be >= 0")
         if fail_threshold < 1 or pause_s < 0:
             raise ValueError("fail_threshold must be >= 1 and pause_s >= 0")
+        if stream_commit_tokens and min_logprob is None and policy != "small":
+            raise ValueError("stream_commit_tokens needs min_logprob: nothing else judges a start")
         if patience != 0 and not patience >= 1:
             raise ValueError("patience must be 0 (off) or >= 1")
         if max_slowdown != 0 and not max_slowdown >= 1:
@@ -315,10 +337,10 @@ class CascadeBackend:
         self._timing_call: asyncio.Task | None = None  # the one still running
         # How long the small model keeps requests waiting, by (what for,
         # category), and by (what for, None) for categories still unknown.
-        self._waits: dict[tuple[str, str | None], HedgePolicy] = {}
+        self._waits: RecentDict[tuple[str, str | None], HedgePolicy] = RecentDict(MAX_CATEGORIES)
         # How long the large model takes to get as far, by category only: other
         # categories' answers may be much shorter.
-        self._large_waits: dict[tuple[str, str], _LargeTimes] = {}
+        self._large_waits: RecentDict[tuple[str, str], _LargeTimes] = RecentDict(MAX_CATEGORIES)
         # Waits of overtaken calls, not yet known to be stragglers or an outage.
         self._unsettled: deque[tuple[str, str, float]] = deque(maxlen=MAX_UNSETTLED_WAITS)
         self._late_call: asyncio.Task | None = None  # the overtaken call still running
@@ -339,11 +361,12 @@ class CascadeBackend:
             self.score = self._score
         self.cost_ratio = cost_ratio
         self.policy = policy
+        self._judges_text = policy in ("large", "small") or bool(accept) or min_logprob is not None
         self.accept = accept or (lambda r: default_accept(r, min_logprob))
         self.prior = prior
         self.decay = decay
         self.rng = random.Random(seed)
-        self.posteriors: dict[str, _Posterior] = {}
+        self.posteriors: RecentDict[str, _Posterior] = RecentDict(MAX_CATEGORIES)
         self.counts = {
             "requests": 0,
             "passthrough": 0,
@@ -352,6 +375,7 @@ class CascadeBackend:
             "escalated": 0,
             "format_rejected": 0,
             "direct_large": 0,
+            "unchecked": 0,
             "small_refused": 0,
             "small_failed": 0,
             "small_paused": 0,
@@ -376,9 +400,7 @@ class CascadeBackend:
 
     # -- decision -------------------------------------------------------
     def _posterior(self, category: str) -> _Posterior:
-        if category not in self.posteriors:
-            self.posteriors[category] = _Posterior(*self.prior)
-        return self.posteriors[category]
+        return self.posteriors.use(category, lambda: _Posterior(*self.prior))
 
     def should_try_small(self, category: str) -> bool:
         if self.policy == "large":
@@ -403,6 +425,15 @@ class CascadeBackend:
             self.counts["small_paused"] += 1
         self.counts["direct_large"] += 1
         return False
+
+    def _uncheckable(self, body: ChatRequest) -> bool:
+        """Whether nothing could tell a bad small reply to this request, so that it
+        belongs to the large model."""
+        if self._judges_text or wanted_format(body) or body.get("tools"):
+            return False
+        self.counts["unchecked"] += 1
+        self.counts["direct_large"] += 1
+        return True
 
     # -- small model health ---------------------------------------------
     @property
@@ -450,11 +481,10 @@ class CascadeBackend:
 
     # -- patience with a silent small model -----------------------------
     def _waits_of(self, wait_for: str, category: str | None) -> HedgePolicy:
-        return self._waits.setdefault((wait_for, category), _new_waits())
+        return self._waits.use((wait_for, category), _new_waits)
 
     def _large_waits_of(self, wait_for: str, category: str) -> _LargeTimes:
-        new = _LargeTimes(self.refresh_large_s)
-        return self._large_waits.setdefault((wait_for, category), new)
+        return self._large_waits.use((wait_for, category), lambda: _LargeTimes(self.refresh_large_s))
 
     def _note_large(self, wait_for: str, category: str, seconds: float) -> None:
         self._large_waits_of(wait_for, category).observe(seconds, self.clock())
@@ -505,8 +535,7 @@ class CascadeBackend:
         try:
             await asyncio.wait({call}, timeout=seconds)
         finally:
-            call.cancel()
-            await asyncio.gather(call, return_exceptions=True)
+            await stop([call])
             if close is not None:
                 await close()
 
@@ -636,9 +665,7 @@ class CascadeBackend:
             return False, answer
         finally:
             tasks = [t for t in (small_task, large_task) if t is not None]
-            for task in tasks:
-                task.cancel()
-            await asyncio.gather(*tasks, return_exceptions=True)
+            await stop(tasks)
 
     # -- routing --------------------------------------------------------
     async def models(self) -> list[str]:
@@ -727,7 +754,7 @@ class CascadeBackend:
             return
         self._bar_checked = True
         lowest = min(self._confidences)
-        if self.policy != "small" and lowest >= self.min_logprob:
+        if self.policy != "small" and self.min_logprob is not None and lowest >= self.min_logprob:
             log.warning(
                 "cascade: none of the small model's first %d replies had a mean logprob below "
                 "the bar of %g (the lowest was %.3f), so none was sent on for being unsure. "
@@ -742,6 +769,8 @@ class CascadeBackend:
             return False  # some servers ignore ``n``
         if not self.accept(reply):
             return False
+        if not self._judges_text and not wanted_format(body) and not _only_calls(reply):
+            return False  # tools were offered, but this is free text
         if self.check_formats and format_problem(body, reply):
             self.counts["format_rejected"] += 1
             return False
@@ -807,6 +836,8 @@ class CascadeBackend:
             self._note_large("reply", category, took)
             return reply
 
+        if self._uncheckable(body):
+            return await large()
         _, reply = await self._first_answer(
             "reply", category, lambda attempt: self._try_small(body, attempt), large
         )
@@ -826,6 +857,11 @@ class CascadeBackend:
         early = self.stream_commit_tokens > 0
         wait_for = "commit" if early else "reply"
         large = self._timed_large(body, wait_for, category)
+        if self._uncheckable(body):
+            async with aclosing(large):
+                async for chunk in large:
+                    yield chunk
+            return
 
         async def time_large() -> None:
             async for _ in self._timed_large(body, wait_for, category, only_time=True):
@@ -935,7 +971,7 @@ class CascadeBackend:
         """Whether the first ``stream_commit_tokens`` tokens of every answer are
         confident. None while one of them is still shorter than that."""
         long_enough = [a for a in answers if len(a.logprobs) >= self.stream_commit_tokens]
-        if self.policy != "small":
+        if self.policy != "small" and self.min_logprob is not None:
             for answer in long_enough:
                 mean = _choice_logprob({"logprobs": {"content": answer.logprobs}})
                 if mean is not None and mean < self.min_logprob:

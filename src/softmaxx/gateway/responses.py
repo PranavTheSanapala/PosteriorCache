@@ -181,6 +181,25 @@ def items_to_messages(items: Any) -> list[dict]:
     return messages
 
 
+def resolve_references(items: Any, find: Callable[[str], dict | None]) -> Any:
+    """``items`` with each ``item_reference`` replaced by the output item of an
+    earlier response that it names, as ``find`` returns it. The Vercel AI SDK
+    sends its earlier tool calls and answers this way."""
+    if not isinstance(items, list):
+        return items
+    resolved = []
+    for item in items:
+        if isinstance(item, dict) and item.get("type") == "item_reference":
+            item_id = item.get("id")
+            item = find(item_id) if isinstance(item_id, str) else None
+            if item is None:
+                raise BadResponsesRequest(
+                    f"Item with id '{item_id}' not found. Items are found while the response "
+                    "they came from is stored; with `store: false`, send the item itself.", "input")
+        resolved.append(item)
+    return resolved
+
+
 def _tools(tools: Any) -> list[dict]:
     out = []
     for tool in tools:
@@ -523,8 +542,8 @@ class StoredResponse:
 
 
 class ResponseStore:
-    """Finished responses by id, for ``previous_response_id`` and
-    ``GET /v1/responses/{id}``.
+    """Finished responses by id, for ``previous_response_id``, ``item_reference``
+    and ``GET /v1/responses/{id}``.
 
     In memory, LRU-bounded and expiring after ``ttl_s`` (OpenAI's default is
     30 days). A response belongs to the tenant that made it; to anyone else it
@@ -538,6 +557,7 @@ class ResponseStore:
         self.ttl_s = ttl_s
         self.clock = clock
         self._entries: OrderedDict[str, StoredResponse] = OrderedDict()
+        self._made_by: dict[str, str] = {}  # output item id -> id of its response
         self._snapshot_path: str | None = None
         # Deletions since a snapshot was captured, while it is being written.
         self._deleted: list[str] | None = None
@@ -552,23 +572,35 @@ class ResponseStore:
             return
         turn = [*conversation, *items_to_messages(response["output"])]
         self._entries[response["id"]] = StoredResponse(owner, response, turn, self.clock())
+        self._made_by.update((item["id"], response["id"]) for item in response["output"])
         while len(self._entries) > self.max_entries:
-            self._entries.popitem(last=False)
+            self._drop(next(iter(self._entries)))
+
+    def _drop(self, response_id: str) -> None:
+        for item in self._entries.pop(response_id).response["output"]:
+            self._made_by.pop(item["id"], None)
 
     def get(self, response_id: str, owner: str = "default") -> StoredResponse | None:
         entry = self._entries.get(response_id)
         if entry is None or entry.owner != owner:
             return None
         if self.clock() - entry.created > self.ttl_s:
-            del self._entries[response_id]
+            self._drop(response_id)
             return None
         self._entries.move_to_end(response_id)
         return entry
 
+    def item(self, item_id: str, owner: str = "default") -> dict | None:
+        """An output item of a stored response, under the same rules as :meth:`get`."""
+        entry = self.get(self._made_by.get(item_id, ""), owner)
+        if entry is None:
+            return None
+        return next(item for item in entry.response["output"] if item["id"] == item_id)
+
     def delete(self, response_id: str, owner: str = "default") -> bool:
         if self.get(response_id, owner) is None:
             return False
-        del self._entries[response_id]
+        self._drop(response_id)
         self._forget_on_disk(response_id)
         return True
 
@@ -651,6 +683,8 @@ class ResponseStore:
         while len(loaded) > max(self.max_entries, 0):
             loaded.popitem(last=False)
         self._entries = loaded
+        self._made_by = {item["id"]: response_id for response_id, entry in loaded.items()
+                         for item in entry.response["output"]}
         return sum(response_id in loaded for response_id in restored)
 
     def _forget_on_disk(self, response_id: str) -> None:

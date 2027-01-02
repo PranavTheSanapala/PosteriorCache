@@ -114,6 +114,7 @@ def run(policy: str, commit: int) -> dict:
         policy=policy,
         cost_ratio=COST_RATIO,
         stream_commit_tokens=commit,
+        min_logprob=-1.0,
         time_large=0,  # background work would count as this client's wait
     )
     ttft, e2e, good = [], [], 0

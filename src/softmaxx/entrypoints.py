@@ -1,6 +1,6 @@
 """Console-script wrappers shared by every ``softmaxx-*`` command.
 
-The simulator has no dependencies, but the gateway, the demo and the load
+The simulator has no dependencies, but the gateway, the demo, the estimate and the load
 generator need the ``gateway`` extra. Without it their imports fail with a
 traceback that names some transitive package, so these wrappers turn that into
 the one line the user needs.
@@ -56,3 +56,7 @@ def loadgen() -> None:
 
 def compare() -> None:
     _run("compare")
+
+
+def estimate() -> None:
+    _run("estimate")

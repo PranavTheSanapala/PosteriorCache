@@ -2,7 +2,13 @@ import asyncio
 
 import pytest
 
-from softmaxx.gateway.scheduler import DeadlineScheduler, Overloaded
+from softmaxx.gateway.scheduler import (
+    CHAT_QUIET_S,
+    DeadlineScheduler,
+    Overloaded,
+    default_batch_beside_chat,
+    default_batch_min_slots,
+)
 
 
 class FakeClock:
@@ -146,6 +152,170 @@ def test_batch_never_takes_reserved_slots():
     run(main())
 
 
+def overloaded(**kwargs):
+    """A full scheduler of 4 slots with a long interactive queue and 3 batch waiters."""
+    clock = FakeClock()
+    s = DeadlineScheduler(4, clock=clock, batch_patience=30.0, **kwargs)
+    for _ in range(4):
+        s.enqueue()
+    chats = [s.enqueue() for _ in range(50)]
+    return s, clock, chats, [s.enqueue(priority="batch") for _ in range(3)]
+
+
+def test_overdue_batch_work_gets_its_slots_and_no_more():
+    async def main():
+        s, clock, _, jobs = overloaded(batch_min_slots=1)
+        clock.now += 29
+        s.release()
+        assert s.active_batch == 0  # a short burst: chat goes first
+        clock.now += 1
+        assert s.stats()["batch_oldest_wait_seconds"] == 30
+        for _ in range(5):
+            s.release()
+        assert [j.ticket.state for j in jobs] == ["started", "queued", "queued"]
+        assert s.active == 4 and s.active_batch == 1
+        s.release("batch")  # the next one is overdue too
+        assert [j.ticket.state for j in jobs] == ["started", "started", "queued"]
+        assert s.stats()["overdue_batch"] == 2
+
+    run(main())
+
+
+def test_without_min_slots_batch_work_waits_as_long_as_chat_does():
+    async def main():
+        s, clock, _, jobs = overloaded()
+        clock.now += 1e6
+        for _ in range(50):
+            s.release()
+        assert s.queue_depth == 0 and s.admitted_batch == 0
+        s.release()
+        assert jobs[0].ticket.state == "started" and s.overdue_batch == 0
+
+    run(main())
+
+
+def test_overdue_batch_work_may_use_a_reserved_slot():
+    """Chat that keeps all but the reserved slots busy starves batches as well."""
+    async def main():
+        clock = FakeClock()
+        s = DeadlineScheduler(4, clock=clock, batch_reserve=2, batch_min_slots=1)
+        for _ in range(4):
+            s.enqueue()
+        job = s.enqueue(priority="batch")
+        s.release()
+        assert job.ticket.state == "queued"
+        s.enqueue()
+        clock.now += 31
+        s.release()
+        assert job.ticket.state == "started" and s.overdue_batch == 1
+
+    run(main())
+
+
+def test_a_batch_waiter_that_left_does_not_make_the_next_one_overdue():
+    async def main():
+        s = DeadlineScheduler(2, clock=FakeClock(), batch_min_slots=1, batch_patience=0.0)
+        s.enqueue(), s.enqueue(), s.enqueue()
+        gone = asyncio.create_task(s.acquire(priority="batch"))
+        await asyncio.sleep(0)
+        gone.cancel()
+        await asyncio.gather(gone, return_exceptions=True)
+        s.release()  # nobody is left in the batch queue
+        assert s.active == 2 and s.active_batch == 0
+
+    run(main())
+
+
+@pytest.mark.parametrize("slots, expected", [(1, 0), (7, 0), (8, 1), (64, 1)])
+def test_default_min_slots_take_at_most_an_eighth(slots, expected):
+    assert default_batch_min_slots(slots) == expected
+
+
+def test_batch_work_keeps_to_its_share_while_people_chat():
+    async def main():
+        clock = FakeClock()
+        s = DeadlineScheduler(8, clock=clock, batch_beside_chat=2)
+        s.enqueue()
+        jobs = [s.enqueue(priority="batch") for _ in range(10)]
+        assert s.active_batch == 2 and s.active == 3  # five slots stay free for chat
+        s.release("batch")
+        assert s.active_batch == 2
+
+        s.release()  # the last chat ends, but another turn may follow
+        assert s.active_batch == 2
+        clock.now += CHAT_QUIET_S - 1
+        s.release("batch")
+        assert s.active_batch == 2
+        clock.now += 1
+        s.release("batch")  # quiet: the next end of a call fills the gateway
+        assert s.active_batch == 7 and all(j.ticket.state == "started" for j in jobs)
+
+    run(main())
+
+
+def test_long_batch_prompts_go_one_at_a_time_while_people_chat():
+    async def main():
+        clock = FakeClock()
+        s = DeadlineScheduler(8, clock=clock, batch_beside_chat=3, batch_chat_tokens=1000)
+        s.enqueue()
+        jobs = [s.enqueue(priority="batch", tokens=n) for n in (5000, 400, 600, 1, 900)]
+
+        def running():
+            return [j.ticket.tokens for j in jobs if j.ticket.state == "started"]
+
+        assert running() == [5000]  # one may run, however long it is
+        s.release("batch", 5000)
+        assert running() == [5000, 400, 600]  # up to the limit, and in order
+        s.release("batch", 400)
+        assert running() == [5000, 400, 600, 1]
+        s.release("batch", 600)
+        assert running() == [5000, 400, 600, 1, 900]
+        assert s.stats()["active_batch_tokens"] == 901
+
+        long = [s.enqueue(priority="batch", tokens=5000) for _ in range(4)]
+        s.release()
+        clock.now += CHAT_QUIET_S
+        s.release("batch", 1)
+        assert all(j.ticket.state == "started" for j in long)  # nobody chats
+        s.release("batch", 900)
+        for _ in long:
+            s.release("batch", 5000)
+        assert s.active == s.active_batch == s.active_batch_tokens == 0
+
+    run(main())
+
+
+def test_an_abandoned_batch_call_does_not_block_those_behind_it():
+    async def main():
+        s = DeadlineScheduler(8, clock=FakeClock(), batch_chat_tokens=1000)
+        s.enqueue()
+        s.enqueue(priority="batch", tokens=800)
+        gone = asyncio.create_task(s.acquire(priority="batch", tokens=5000))
+        await asyncio.sleep(0)
+        small = s.enqueue(priority="batch", tokens=100)
+        gone.cancel()
+        await asyncio.gather(gone, return_exceptions=True)
+        s.release("batch", 800)
+        assert small.ticket.state == "started" and s.active_batch_tokens == 100
+
+    run(main())
+
+
+def test_batch_work_alone_may_fill_the_gateway():
+    async def main():
+        s = DeadlineScheduler(8, clock=FakeClock(), batch_beside_chat=2)
+        for _ in range(10):
+            s.enqueue(priority="batch")
+        assert s.active_batch == 8
+
+    run(main())
+
+
+@pytest.mark.parametrize("slots, promised, expected", [(1, 0, 1), (4, 0, 1), (16, 1, 4), (16, 6, 6)])
+def test_batch_share_beside_chat_by_default(slots, promised, expected):
+    assert default_batch_beside_chat(slots, promised) == expected
+
+
 def test_interactive_waiters_go_before_batch_waiters():
     async def main():
         s = DeadlineScheduler(1, clock=FakeClock())
@@ -210,6 +380,14 @@ def test_full_batch_queue_sheds_and_cancelled_batch_does_not_leak():
 def test_rejects_bad_reserve_and_priority():
     with pytest.raises(ValueError):
         DeadlineScheduler(2, batch_reserve=2)
+    with pytest.raises(ValueError):
+        DeadlineScheduler(2, batch_min_slots=2)
+    with pytest.raises(ValueError):
+        DeadlineScheduler(4, batch_reserve=2, batch_min_slots=3)
+    with pytest.raises(ValueError):
+        DeadlineScheduler(4, batch_beside_chat=0)
+    with pytest.raises(ValueError):
+        DeadlineScheduler(4, batch_chat_tokens=0)
 
     async def main():
         with pytest.raises(ValueError):
@@ -332,3 +510,17 @@ def test_call_is_dropped_once_every_claim_is_shed():
             first.ticket.join()
 
     run(main())
+
+
+def test_batch_overload_benchmark_shows_starvation_and_its_price(monkeypatch):
+    from pathlib import Path
+
+    monkeypatch.syspath_prepend(Path(__file__).parents[1] / "benchmarks")
+    from batch_overload import run as simulate
+
+    load = "40 a second (overloaded)"
+    before = simulate(load, "no slot of its own", 120.0)
+    now = simulate(load, "1 slot after 30 s (default)", 120.0)
+    assert before["lines"] == 16  # those that started before chat filled the slots
+    assert now["lines"] > before["lines"] + 30
+    assert now["served"] > before["served"] - 1 / 16

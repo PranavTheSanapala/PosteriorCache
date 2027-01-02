@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import sys
 
 from ..costmodel import CostModel
 from ..entrypoints import add_version_flag
@@ -14,17 +15,25 @@ from .cascade import CASCADE_POLICIES, CascadeBackend
 from .drain import serve
 from .embeddings import EmbeddingCache, EmbeddingService
 from .hedging import HedgePolicy
-from .ledger import SpendLedger
+from .ledger import SpendLedger, parse_prices
 from .reasoning import DIALECTS
 from .rerank import RERANK_MODES, RerankCache, RerankService
 from .response_cache import ResponseCache
 from .responses import ResponseStore
 from .router import POLICIES, ReplicaRouter
-from .scheduler import DeadlineScheduler
+from .scheduler import (
+    BATCH_CHAT_TOKENS,
+    BATCH_PATIENCE_S,
+    CHAT_QUIET_S,
+    DeadlineScheduler,
+    default_batch_beside_chat,
+    default_batch_min_slots,
+)
 from .semantic import SemanticCache
+from .shared_cache import SharedCache, connect
+from .short_help import CommonHelp
 from .snapshot import CacheSnapshotter
-from .tenants import TenantLimiter
-from .verified import JUDGES, VerifiedThreshold, make_judge
+from .tenants import TenantLimiter, with_key_names
 
 
 def positive_seconds(raw: str) -> float:
@@ -32,6 +41,15 @@ def positive_seconds(raw: str) -> float:
     if not 0 < value < float("inf"):
         raise argparse.ArgumentTypeError("must be a positive number of seconds")
     return value
+
+
+SMALL_TIMEOUT = 120.0  # seconds a cascade waits for its small model unless told otherwise
+
+# Settings that change together for one kind of work. Each value has a measurement behind
+# it (docs/results/profiles-real.md); a kind of work that needs none has no profile.
+PROFILES: dict[str, dict[str, object]] = {
+    "batch": {"batch_concurrency": 128, "upstream_timeout": 3600.0},
+}
 
 
 def load_config(path: str) -> dict:
@@ -55,22 +73,35 @@ def _model_ids(value: str | list[str] | None) -> list[str] | None:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(description="OpenAI-compatible caching gateway")
+    p = argparse.ArgumentParser(description="OpenAI-compatible caching gateway", add_help=False)
+    p.add_argument("-h", "--help", action=CommonHelp, help="show the flags most people need")
+    p.add_argument("--help-all", action="help", help="show every flag")
     add_version_flag(p)
     p.add_argument("--config", help="TOML file with gateway settings; flags override it")
     p.add_argument(
+        "--profile",
+        choices=sorted(PROFILES),
+        help="other defaults for one kind of work; flags and --config override them. "
+        + "; ".join(
+            f"{name}: " + ", ".join(f"--{k.replace('_', '-')} {v:g}" for k, v in settings.items())
+            for name, settings in sorted(PROFILES.items())
+        ),
+    )
+    p.add_argument(
         "--upstream",
-        default=os.environ.get("SOFTMAXX_UPSTREAM", "mock"),
-        help="OpenAI-compatible base URL (e.g. http://localhost:8000/v1), or 'mock'; "
+        default=os.environ.get("SOFTMAXX_UPSTREAM"),
+        help="OpenAI-compatible base URL (e.g. http://localhost:8000/v1), or 'mock' for a "
+        "stand-in with made-up answers (also read from SOFTMAXX_UPSTREAM); "
         "a comma-separated list puts the replica router in front of several servers",
     )
     p.add_argument(
         "--upstream-timeout",
         type=positive_seconds,
-        default=120.0,
+        default=600.0,
         metavar="SECONDS",
         help="give up on an upstream that is silent this long: the whole wait for a plain "
-        "reply, the gap between chunks for a streamed one (default: 120)",
+        "reply, the gap between chunks for a streamed one (default: 600, as long as OpenAI's "
+        "own client waits)",
     )
     p.add_argument(
         "--reasoning-control",
@@ -179,7 +210,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--cascade-small",
         help="cheap model's OpenAI-compatible base URL (or 'mock'): requests for "
-        "--cascade-alias try it first and escalate to --upstream when unsure",
+        "--cascade-alias that ask for JSON or offer tools try it first, and go on to --upstream "
+        "if the reply does not match the schema. Free text goes to --upstream, unless "
+        "--cascade-min-logprob is set",
     )
     p.add_argument("--cascade-small-model", help="model name sent to the small upstream")
     p.add_argument("--cascade-large-model", help="model name sent to the large upstream")
@@ -196,17 +229,18 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--cascade-min-logprob",
         type=float,
-        default=-1.0,
-        help="mean token logprob below which a small reply is escalated. What is usual differs "
-        "by model: set it by the small_logprob percentiles in /stats (default %(default)s, "
-        "which a confident model never falls below)",
+        metavar="LOGPROB",
+        help="also try the small model on free text, and escalate a reply whose mean token "
+        "logprob is below this. A weak sign of a wrong answer: grade your own small model first. "
+        "What is usual differs by model, see small_logprob in /stats (default: off)",
     )
     p.add_argument(
         "--cascade-stream-commit",
         type=int,
         default=0,
         help="for streamed requests, relay the small model live once this many confident "
-        "tokens are seen (0 = wait for and judge the whole small reply)",
+        "tokens are seen (0 = wait for and judge the whole small reply); needs "
+        "--cascade-min-logprob",
     )
     p.add_argument(
         "--cascade-trust-formats",
@@ -219,7 +253,8 @@ def build_parser() -> argparse.ArgumentParser:
         type=positive_seconds,
         metavar="SECONDS",
         help="like --upstream-timeout, for the small upstream: how long a request waits for "
-        "it before the large model takes over (default: same as --upstream-timeout)",
+        "it before the large model takes over (default: --upstream-timeout, but at most "
+        f"{SMALL_TIMEOUT:g}, so that the large model still has time to answer)",
     )
     p.add_argument(
         "--cascade-patience",
@@ -344,6 +379,21 @@ def build_parser() -> argparse.ArgumentParser:
         "(default 30; 0 = keep them until a client deletes them)",
     )
     p.add_argument(
+        "--batch-max-open",
+        type=int,
+        default=100,
+        metavar="N",
+        help="batches one tenant may have unfinished at a time; one more gets a 429 (default 100; 0 = no limit)",
+    )
+    p.add_argument(
+        "--batch-storage-mb",
+        type=float,
+        default=10_240,
+        metavar="MB",
+        help="batch files, results included, one tenant may have stored; past it uploads and new batches get a "
+        "413 (default 10240; 0 = no limit). Without --batch-state-dir they are in memory: set it lower",
+    )
+    p.add_argument(
         "--served-models",
         help="comma-separated model ids for GET /v1/models (default: ask the upstream)",
     )
@@ -352,6 +402,14 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         default=False,
         help="when full, evict from the tenant holding the most cache entries",
+    )
+    p.add_argument(
+        "--shared-cache",
+        default=os.environ.get("SOFTMAXX_SHARED_CACHE"),
+        metavar="URL",
+        help="Redis or Valkey, e.g. redis://cache:6379/0, where several gateways share their cached "
+        "answers; only for gateways with the same model servers and settings (also read from "
+        "SOFTMAXX_SHARED_CACHE, which keeps a password out of the process list)",
     )
     p.add_argument(
         "--cache-snapshot",
@@ -388,52 +446,6 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         metavar="NAME",
         help="the embedding model's name on that server",
-    )
-    p.add_argument(
-        "--semantic-max-error",
-        type=float,
-        default=None,
-        metavar="RATE",
-        help="enable the verified semantic cache: learn per-category thresholds that keep "
-        "wrong near-duplicate answers under RATE (e.g. 0.02); replaces --semantic-threshold",
-    )
-    p.add_argument(
-        "--semantic-min-sim",
-        type=float,
-        default=0.7,
-        help="verified semantic cache: lowest similarity ever considered (default 0.7)",
-    )
-    p.add_argument(
-        "--semantic-audit",
-        type=float,
-        default=0.02,
-        metavar="RATE",
-        help="verified semantic cache: share of confident hits spot-checked upstream",
-    )
-    p.add_argument(
-        "--semantic-judge",
-        choices=JUDGES,
-        default="anchored",
-        help="verified semantic cache: how a cached answer is compared with the backend's "
-        "fresh one. anchored (default) checks the words that tell the two prompts apart and "
-        "the numbers, so sampled rewordings still count as agreeing; jaccard compares word "
-        "sets (fine for temperature 0); embedding/idf compare n-gram / TF-IDF vectors",
-    )
-    p.add_argument(
-        "--semantic-judge-min-sim",
-        type=float,
-        default=None,
-        metavar="S",
-        help="verified semantic cache: the judge's agreement cut-off (jaccard 0.8, embedding "
-        "0.8, idf 0.6; for anchored, its jaccard fallback when no prompts are known)",
-    )
-    p.add_argument(
-        "--semantic-restore-weight",
-        type=float,
-        default=1.0,
-        metavar="W",
-        help="with --cache-snapshot: weight of verifier labels restored at startup "
-        "(1 keeps them all, <1 discounts them, e.g. after a model upgrade; 0 relearns)",
     )
     p.add_argument(
         "--price-per-mtok",
@@ -488,7 +500,33 @@ def build_parser() -> argparse.ArgumentParser:
         type=int,
         default=0,
         help="with --max-concurrency: backend slots that X-Softmaxx-Priority: batch "
-        "requests may never use, kept free for interactive traffic",
+        "requests may not use, kept free for interactive traffic",
+    )
+    p.add_argument(
+        "--batch-min-slots",
+        type=int,
+        default=None,
+        help="with --max-concurrency: backend slots that batch requests may hold even while "
+        f"interactive ones wait, once the oldest has waited {BATCH_PATIENCE_S:.0f} s, so that an "
+        "overloaded gateway still finishes batches (default: 1 from 8 slots up, else 0)",
+    )
+    p.add_argument(
+        "--batch-beside-chat",
+        type=int,
+        default=None,
+        help="with --max-concurrency: most backend slots batch requests may take while "
+        f"interactive ones run or ran in the last {CHAT_QUIET_S:.0f} s, because every batch request "
+        "slows down the chat beside it (default: a quarter of them; the value of "
+        "--max-concurrency lifts the limit)",
+    )
+    p.add_argument(
+        "--batch-chat-tokens",
+        type=int,
+        default=BATCH_CHAT_TOKENS,
+        help="with --max-concurrency: while interactive requests run, start another batch "
+        "request only if the prompts of all running ones have at most this many tokens "
+        "together, because chat waits while the model server reads them; one may always run "
+        "(default: %(default)s; raise it on a large GPU, which reads more in one step)",
     )
     p.add_argument(
         "--max-batch-queue",
@@ -563,7 +601,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument(
         "--model-prices",
-        type=_model_prices,
+        type=parse_prices,
         default=None,
         help="per-model $ per 1M tokens as model=input/output, comma list, matched by "
         "longest prefix (e.g. gpt-4o=2.5/10,gpt-4o-mini=0.15/0.6); other models use "
@@ -603,20 +641,6 @@ def _api_keys(value: str | dict) -> dict:
     return {key.strip(): tenant.strip() for key, tenant in pairs}
 
 
-def _model_prices(value: str | dict) -> dict[str, tuple[float, float]]:
-    """``model=in/out,...`` (or a config table of ``model = [in, out]``)."""
-    if isinstance(value, dict):
-        return {m: (float(p[0]), float(p[1])) for m, p in value.items()}
-    out = {}
-    for item in value.split(","):
-        if not item.strip():
-            continue
-        model, _, price = item.partition("=")
-        pin, _, pout = price.partition("/")
-        out[model.strip()] = (float(pin), float(pout or pin))
-    return out
-
-
 def _floats(value, n: int, flag: str) -> list[float] | None:
     """Parse a comma-separated list of ``n`` floats (None when unset)."""
     if value is None:
@@ -642,10 +666,19 @@ def _meaning(args: argparse.Namespace):
     return ServerEmbedder(server.embed, args.semantic_embedding_model)
 
 
+def _shared_cache(url: str) -> SharedCache:
+    try:
+        return SharedCache(connect(url))
+    except ImportError:
+        raise SystemExit("--shared-cache needs redis. Install it with: pip install 'redis>=5.2.1'") from None
+    except ValueError:  # its text would repeat the address, which may hold a password
+        raise SystemExit("--shared-cache: write the whole address, such as redis://localhost:6379/0") from None
+
+
 def build_app(args: argparse.Namespace):
     if args.read_pdfs and not pdf_text.available():
         raise SystemExit("--read-pdfs needs pypdfium2. Install it with: pip install pypdfium2")
-    if args.upstream == "mock":
+    if args.upstream in (None, "mock"):
         n = max(1, args.mock_replicas)
         scales = _floats(args.mock_replica_scales, n, "--mock-replica-scales") or [1.0] * n
         backends = [
@@ -682,6 +715,10 @@ def build_app(args: argparse.Namespace):
         )
     )
     if args.cascade_small:
+        if args.cascade_min_logprob is None and args.cascade_policy != "small":
+            if args.cascade_stream_commit:
+                raise SystemExit("--cascade-stream-commit needs --cascade-min-logprob, the bar "
+                                 "that the first tokens have to clear")
         if args.cascade_small == "mock":
             quality = args.mock_small_quality
             small = MockBackend(
@@ -693,7 +730,7 @@ def build_app(args: argparse.Namespace):
             small = OpenAICompatibleBackend(
                 args.cascade_small,
                 os.environ.get("SOFTMAXX_SMALL_API_KEY"),
-                args.cascade_small_timeout or args.upstream_timeout,
+                args.cascade_small_timeout or min(args.upstream_timeout, SMALL_TIMEOUT),
             )
         backend = CascadeBackend(
             small,
@@ -722,27 +759,25 @@ def build_app(args: argparse.Namespace):
         fair_share=args.cache_fair_share,
     )
     meaning = _meaning(args) if args.semantic_embeddings else None
-    if args.semantic_max_error is not None:
-        semantic = SemanticCache(
-            meaning=meaning,
-            verifier=VerifiedThreshold(
-                max_error=args.semantic_max_error,
-                min_sim=args.semantic_min_sim,
-                audit_rate=args.semantic_audit,
-                judge=make_judge(args.semantic_judge, args.semantic_judge_min_sim),
-            )
-        )
-    elif args.semantic_threshold is not None or meaning is not None:
+    if args.semantic_threshold is not None or meaning is not None:
         threshold = 0.95 if args.semantic_threshold is None else args.semantic_threshold
         semantic = SemanticCache(threshold=threshold, meaning=meaning)
     else:
         semantic = None
+    min_slots = args.batch_min_slots
+    if min_slots is None and args.max_concurrency is not None:
+        min_slots = default_batch_min_slots(args.max_concurrency)
     scheduler = (
         DeadlineScheduler(
             args.max_concurrency,
             max_queue=args.max_queue,
             batch_reserve=args.batch_reserve,
             max_batch_queue=args.max_batch_queue,
+            batch_min_slots=min_slots,
+            batch_beside_chat=default_batch_beside_chat(args.max_concurrency, min_slots)
+            if args.batch_beside_chat is None
+            else args.batch_beside_chat,
+            batch_chat_tokens=args.batch_chat_tokens,
         )
         if args.max_concurrency is not None
         else None
@@ -765,15 +800,16 @@ def build_app(args: argparse.Namespace):
         else None
     )
     if snapshot is not None and semantic is not None:
-        snapshot.attach_semantic(semantic, verifier_weight=args.semantic_restore_weight)
+        snapshot.attach_semantic(semantic)
     if snapshot is not None and isinstance(backend, CascadeBackend):
         snapshot.attach_cascade(backend, weight=args.cascade_restore_weight)
     ledger_flags = (args.usage_ledger, args.model_prices, args.tenant_daily_dollars, args.tenant_caps)
+    caps = args.tenant_caps or {}
     ledger = (
         SpendLedger(
-            prices=_model_prices(args.model_prices) if args.model_prices else None,
+            prices=parse_prices(args.model_prices) if args.model_prices else None,
             default_price=(args.price_per_mtok, args.price_per_mtok),
-            caps=args.tenant_caps,
+            caps={name: caps[n] for name, n in with_key_names(caps).items()},
             default_cap=args.tenant_daily_dollars,
             path=args.usage_ledger or None,
             hourly_days=args.ledger_hourly_days or None,
@@ -795,6 +831,8 @@ def build_app(args: argparse.Namespace):
         batch_concurrency=max(1, args.batch_concurrency),
         batch_state_dir=args.batch_state_dir,
         batch_retention_s=args.batch_file_days * 86_400 or None,
+        batch_max_open=args.batch_max_open or None,
+        batch_max_stored_bytes=int(args.batch_storage_mb * 2**20) or None,
         embeddings=(
             EmbeddingService(backend.embed, EmbeddingCache(args.embedding_cache_size))
             if hasattr(backend, "embed")
@@ -813,29 +851,54 @@ def build_app(args: argparse.Namespace):
         orphan_min_reuse=args.orphan_min_reuse,
         responses=ResponseStore(args.response_store_size, args.response_store_days * 86_400),
         ledger=ledger,
-        ledger_admins=[t.strip() for t in args.ledger_admins.split(",") if t.strip()],
+        ledger_admins=list(with_key_names(t.strip() for t in args.ledger_admins.split(",") if t.strip())),
         ledger_interval_s=args.ledger_interval or None,
         metrics_token=args.metrics_token,
         max_body_bytes=int(args.max_body_mb * 1e6) or None,
+        shared=_shared_cache(args.shared_cache) if args.shared_cache else None,
     )
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = build_parser()
     args = parser.parse_args(argv)
+    config = {}
     if args.config:
         config = load_config(args.config)
         known = {a.dest for a in parser._actions}
         unknown = set(config) - known
         if unknown:
             parser.error(f"unknown config keys: {', '.join(sorted(unknown))}")
-        parser.set_defaults(**config)
+    profile = args.profile or config.get("profile")
+    if profile is not None and profile not in PROFILES:
+        parser.error(f"unknown profile {profile!r} in {args.config} (known: {', '.join(sorted(PROFILES))})")
+    if config or profile:
+        parser.set_defaults(**{**PROFILES.get(profile, {}), **config})
         args = parser.parse_args(argv)  # explicit flags still win
     return args
 
 
+def check_upstream(upstream: str | None) -> None:
+    """Refuse to start without a model server. Falling back to the mock would look like
+    a working gateway, with status 200 and made-up answers."""
+    if not upstream:
+        raise SystemExit(
+            "Which model server should this gateway use? Name it with --upstream, for example\n"
+            "  softmaxx-gateway --upstream http://localhost:8000/v1\n"
+            "or try the gateway without a model server:\n"
+            "  softmaxx-gateway --upstream mock"
+        )
+    if upstream == "mock":
+        print("No model server: answers come from a stand-in and are made up.", file=sys.stderr)
+        return
+    for url in filter(None, (u.strip() for u in upstream.split(","))):
+        if not url.startswith(("http://", "https://")):
+            raise SystemExit(f"--upstream {url}: write the whole address, such as http://localhost:8000/v1")
+
+
 def main(argv: list[str] | None = None) -> None:
     args = parse_args(argv)
+    check_upstream(args.upstream)
     serve(
         build_app(args),
         host=args.host,

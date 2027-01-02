@@ -7,6 +7,100 @@ minor versions.
 
 ## Unreleased
 
+- New: `--shared-cache redis://host:6379/0` lets several gateways share their cached answers.
+  Before, each paid for the same question again. Without Redis, or while it is down, every
+  gateway uses its own memory as before ([guide](docs/gateway.md#several-gateways),
+  [measurements](docs/results/shared-cache.md)).
+- Changed: with `--max-concurrency`, batch requests with long prompts run one at a time while
+  people chat, because chat waits while the model server reads them. `--batch-chat-tokens` sets
+  how many prompt tokens may run together (default 2048)
+  ([measurements](docs/results/batch-overload-real.md#long-documents)).
+- Changed: with `--max-concurrency`, batch requests take at most a quarter of the slots while
+  people chat or have in the last 30 seconds. Before they took every free one, which on a real
+  model made chat wait 7 times as long for its first token. Batches run about half as fast
+  meanwhile, and at full speed when nobody chats. `--batch-beside-chat` sets the number
+  ([measurements](docs/results/batch-overload-real.md)).
+- Changed: with `--max-concurrency` 8 or more, batch requests may hold one slot once the oldest
+  has waited 30 seconds, even while chat waits. Before, a gateway that stayed overloaded never
+  finished a batch. `--batch-min-slots` sets how many, 0 brings the old behaviour back
+  ([measurements](docs/results/batch-overload.md)).
+- Fixed: on a busy gateway a cancelled batch could hang in `cancelling`, and one past its 24
+  hours did not end `expired`. Lines in flight now get a minute to end.
+- Fixed: with `--semantic-embeddings` the gateway's memory rose by about 4 MB an hour for as
+  long as we watched. Nothing leaked: cached vectors kept holes in the heap open. They are kept
+  together now ([measurements](docs/results/soak.md#holes-not-a-leak-jan-1-2027)).
+- New: limits on what one tenant may use of the Batch APIs: 10 GB of files (`--batch-storage-mb`)
+  and 100 batches that have not ended (`--batch-max-open`). There were none before; 0 lifts them.
+- Fixed: with the model cascade on, `/stats`, `/metrics` and the dashboard left out the model
+  servers, so nobody was told when one was down.
+- Security: without `--api-keys`, a client's own API key was its tenant name and could be read
+  on `/stats`, `/metrics` and in the spend ledger. The name is now `key-` and a short hash.
+  Limits and caps configured by key still apply. After the upgrade such a client starts with an
+  empty cache of its own and a fresh daily cap. An old ledger file still contains the keys.
+- Changed: the semantic cache by meaning kept each question's vector twice. One that is alone in
+  its context, such as a turn of a conversation, is now kept once: 28 MB instead of 48 for 5,000
+  of them with 1,024 numbers each.
+- Fixed: when a client left a stream that cannot be cached, a cascade's calls stayed open and
+  the model servers went on generating for nobody. The same for hedged calls.
+- Fixed: one failed call to the embedding server switched the semantic cache off for five
+  seconds, on a busy gateway most of the time. It now takes three in a row.
+- Fixed: a quote in a tenant's or category's name made `/metrics` unreadable for Prometheus.
+- Changed: without `--api-keys`, the 10,000 tenants seen last are kept apart on `/stats` and
+  `/metrics`, and older ones are added up as `(others)`. The number had no limit before.
+  Categories have one too.
+- Fixed: when a client left a stream, its place under `--max-concurrency` could stay taken
+  until Python's garbage collector came by. A quiet gateway with few places could stop
+  answering until then. The place is now free as soon as the client is gone.
+- Fixed: a model server that answered 200 with an empty stream, broken JSON or a web page
+  gave clients an empty answer or a bare 500, and one that stopped halfway looked finished.
+  These are now errors (502, `upstream_bad_reply`), tried on another server first if there
+  is one, and never cached.
+- Fixed: the gateway remembered every different cacheable question it was ever asked, about
+  215 bytes each, for as long as it ran. It now remembers ten for each entry of `--max-entries`.
+- Fixed: every client that left before the first word put a page of traceback in the log.
+- Fixed: idle connections were closed after 5 seconds, the moment the OpenAI SDK may reuse
+  them, which could lose a request. They now stay open for 75.
+- Changed: passing on a streamed token takes about 40 microseconds of CPU instead of 75.
+- New: [a guide](docs/clients.md) for LangChain, LlamaIndex and the Vercel AI SDK, with one
+  complete program for each. CI runs them as printed against a real model.
+- Fixed: agents built on the Vercel AI SDK's OpenAI provider failed with a 400 after their
+  first tool call. It sends earlier items of a conversation as `item_reference`, which
+  `/v1/responses` now looks up among the stored responses.
+- New: a gateway that cannot write to the folder of its `--cache-snapshot` says so when it
+  starts. It used to say it at the first save, which can be the shutdown that loses the cache.
+- Changed: the container image runs as user 10001 instead of root, and its working
+  directory is `/data`, the only place it can write. A volume that an older image wrote to
+  belongs to root: run `chown -R 10001:10001` on it once, or the gateway cannot save there.
+- Fixed: on Linux, the docker compose example could not reach a model server on the same
+  machine at `host.docker.internal`, the address the quickstart gives.
+- Changed: `softmaxx-gateway` and its container image no longer start without a model
+  server. They used to fall back to the stand-in model, which looks like a working gateway
+  but makes its answers up. Say `--upstream mock` (or `SOFTMAXX_UPSTREAM=mock`) to get it.
+- Changed: `softmaxx-gateway --help` fits on one screen, with the flags most people need.
+  `--help-all` lists every flag.
+- Changed: the README is one screen with the real-model numbers first. What it said about
+  each flag is now in [docs/gateway.md](docs/gateway.md), and
+  [docs/results/README.md](docs/results/README.md) lists every result by what it was
+  measured on.
+- Fixed: on a fresh install `softmaxx-demo` began with a deprecation warning from a
+  library. It now runs a real gateway on a free local port instead of a test client.
+- New: `softmaxx-estimate requests.jsonl` replays your own request log through the
+  gateway's cache code and reports the calls, tokens and dollars it would have saved. It
+  runs offline and reads plain request bodies, OpenAI batch files, LiteLLM payloads and
+  Helicone exports. See [docs/estimate.md](docs/estimate.md).
+- Changed: a model cascade tries its small model only on requests whose answers can be
+  checked, those with a JSON schema or tools. Free text goes to the large model unless
+  `--cascade-min-logprob` is set, which no longer has a default (it was -1.0, and with
+  real models it let every answer through). To get the old behaviour back, set it to -1.
+  `--cascade-stream-commit` now needs it too. New in `/stats` and `/metrics`: `unchecked`,
+  how many requests skipped the small model for this reason. See
+  [docs/results/cascade-real.md](docs/results/cascade-real.md).
+- Removed: the semantic cache's learned threshold (`--semantic-max-error`,
+  `--semantic-min-sim`, `--semantic-audit`, `--semantic-judge`,
+  `--semantic-judge-min-sim`, `--semantic-restore-weight` and their metrics). On real
+  answers it never served any, and an 8B model as judge did not change that. Use
+  `--semantic-embeddings` with a fixed `--semantic-threshold`; old snapshots still load. See
+  [docs/results/semantic-real.md](docs/results/semantic-real.md#a-larger-model-as-the-judge).
 - New: `--reasoning-control llamacpp`. The `vllm` setting turns reasoning off on llama.cpp
   too, but llama.cpp ignored its thinking budget and reasoned on.
 - Fixed: in front of llama.cpp, `count_tokens` and quotes were estimates. The gateway now

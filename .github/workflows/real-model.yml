@@ -5,7 +5,7 @@ name: Real model
 
 on:
   pull_request:
-    paths: ["src/softmaxx/gateway/**", "tests/real_server/**", ".github/workflows/real-model.yml"]
+    paths: ["src/softmaxx/gateway/**", "tests/real_server/**", "docs/clients.md", ".github/workflows/real-model.yml"]
   workflow_dispatch:
 
 jobs:
@@ -42,7 +42,13 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: pip install -e ".[dev]"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install the gateway and the clients of docs/clients.md
+        run: |
+          pip install -e ".[dev]" -r tests/real_server/clients.txt
+          npm ci --prefix tests/real_server/ai_sdk
       - name: Start llama.cpp
         # Docker's Model Runner image has a llama-server in it, here build b12359.
         run: |
@@ -57,5 +63,6 @@ jobs:
       - run: pytest -q tests/real_server
         env:
           SOFTMAXX_REAL_UPSTREAM: http://localhost:8000/v1
+          SOFTMAXX_CLIENTS: 1  # fail, not skip, if a client did not install
       - if: failure()
         run: docker logs --tail 100 llama

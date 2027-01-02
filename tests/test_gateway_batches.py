@@ -1,5 +1,6 @@
 import asyncio
 import json
+import time
 
 import httpx
 import pytest
@@ -294,3 +295,54 @@ def test_responses_lines_leave_the_conversation_store_to_live_clients():
     assert client.get(f"{url}/{bodies['kept']['id']}").status_code == 200
     assert errors[0]["custom_id"] == "lost"
     assert errors[0]["response"]["body"]["error"]["code"] == "previous_response_not_found"
+
+
+def stuck_store(**kwargs):
+    """A store whose first line is answered and whose others never get a turn."""
+    gone = []
+
+    async def send(url, body, headers):
+        if body["messages"][0]["content"] == "first":
+            return 200, {"ok": True}, {}
+        try:
+            await asyncio.Event().wait()
+        finally:
+            gone.append(body["messages"][0]["content"])
+
+    store = BatchStore(send, concurrency=2, **kwargs)
+    f = store.add_file(jsonl(line("0", "first"), *(line(str(i), "x") for i in range(1, 6))), "batch", "in", None)
+    return store, store.create_batch({"input_file_id": f["id"], "endpoint": URL}, None, {})["id"], gone
+
+
+def test_cancelling_ends_lines_that_wait_for_a_slot(monkeypatch):
+    monkeypatch.setattr(BatchStore, "stop_grace_s", 0.05)
+
+    async def scenario():
+        store, batch_id, gone = stuck_store()
+        task = store.tasks[batch_id]
+        await asyncio.sleep(0.01)
+        assert store.cancel(batch_id, None)["status"] == "cancelling"
+        store.cancel(batch_id, None)  # asking twice is fine
+        await asyncio.wait_for(task, 5)
+        return store.public(store.get_batch(batch_id, None)), gone
+
+    batch, gone = asyncio.run(scenario())
+    assert batch["status"] == "cancelled" and batch["output_file_id"]
+    assert batch["request_counts"] == {"total": 6, "completed": 1, "failed": 0}
+    assert gone == ["x", "x"]  # the two in flight; the others were never sent
+
+
+def test_a_batch_expires_on_time_though_its_lines_still_wait(monkeypatch):
+    async def scenario():
+        start = time.time()
+        # a day passes in 0.1 s
+        store, batch_id, gone = stuck_store(clock=lambda: start + (time.time() - start) * 864_000)
+        await asyncio.wait_for(store.tasks[batch_id], 5)
+        return store.public(store.get_batch(batch_id, None)), gone
+
+    monkeypatch.setattr(BatchStore, "expiry_check_s", 0.02)
+    monkeypatch.setattr(BatchStore, "stop_grace_s", 0.05)
+    batch, gone = asyncio.run(scenario())
+    assert batch["status"] == "expired" and batch["output_file_id"]
+    assert batch["request_counts"] == {"total": 6, "completed": 1, "failed": 0}
+    assert gone == ["x", "x"]

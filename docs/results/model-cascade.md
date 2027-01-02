@@ -73,4 +73,5 @@ Posterior acceptance learned: chat 0.73, code 0.28, faq 0.87, math 0.10.
 
 Reproduce: `python benchmarks/cascade_sweep.py` (about 2 s). Gateway usage:
 `softmaxx-gateway --upstream http://big:8000/v1 --cascade-small http://small:8001/v1 --cascade-cost-ratio 0.1`,
-then send `"model": "auto"` with an `X-Softmaxx-Category` header.
+then send `"model": "auto"` with an `X-Softmaxx-Category` header. Free text is only tried on the
+small model with `--cascade-min-logprob`; read [what that does on real models](cascade-real.md) first.

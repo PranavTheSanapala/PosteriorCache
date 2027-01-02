@@ -170,6 +170,6 @@ replica and cost more than least-loaded.
 `softmaxx_router_delay_inflicted_seconds_total`. Try it without GPUs:
 
 ```bash
-softmaxx-gateway --mock-replicas 3 --mock-replica-scales 1,2.5,2.5 \
+softmaxx-gateway --upstream mock --mock-replicas 3 --mock-replica-scales 1,2.5,2.5 \
   --route cost_slo --replica-prices 3,1,1 --slo-ms 2000
 ```

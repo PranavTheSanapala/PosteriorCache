@@ -31,28 +31,44 @@ Take the first open item. Split it if it is larger than one session.
 - [x] The same real-model suite against a second server, llama.cpp ([what it found](docs/results/real-model.md#a-second-server-llamacpp)): token counts were guesses and thinking budgets were ignored. Both fixed, and it runs in CI
 - [ ] `softmaxx-compare` on a real GPU (needs a GPU; see [the guide](docs/gpu-benchmark.md))
 
-- [ ] The learned semantic threshold works with labels that are right and with none of our judges. Try a larger model as judge; if that fails too, take `--semantic-max-error` and its flags out
-- [ ] A cascade signal that is worth its price on real models: ask the small model twice and compare the answers, on the recorded questions of `benchmarks/cascade_real.py`. If that does not clearly beat random routing either, make the cascade opt in to a check of the answer itself (a schema, a grader) and stop offering logprobs as one
+- [x] The learned semantic threshold works with labels that are right and with none of our judges. Tried models up to 14B as judge ([results](docs/results/semantic-real.md#a-larger-model-as-the-judge)): from 4B up they judge no better, and the threshold still served nothing at a 2% or 5% budget. Taken out, with its six flags
+- [x] A cascade signal that is worth its price on real models: asked the small model twice and compared ([results](docs/results/cascade-real.md#asking-the-small-model-twice)). 4 points better than random routing if it is 10x cheaper, worse from about 5x, and only for answers that can be compared. So the cascade now tries the small model only on what a schema can check; free text needs `--cascade-min-logprob`
 
 **Let someone judge it in five minutes**
-- [ ] `softmaxx-estimate requests.jsonl`: replay a team's own request log offline and report what the gateway would have saved, with the assumptions listed. No model needed, nothing leaves the machine. This answers the first question every user has
-- [ ] A live dashboard at `/dashboard`: hit rate, dollars saved, latency by outcome, queue, replicas, tenants. One static page reading `/stats`, in the shared brand, behind the same access rule
-- [ ] README cut to one screen before the first link: what it is, the real-model numbers, install, one command. The long tables move to docs
-- [ ] Mark every number in the README as measured on a real model, on a production trace, or simulated
+- [x] `softmaxx-estimate requests.jsonl`: replays a team's own request log offline and reports what the gateway would have saved, with the assumptions listed ([guide](docs/estimate.md)). On the same traffic it matched a running gateway's saved tokens exactly
+- [ ] Run `softmaxx-estimate` on a real team's log. So far it has only seen made-up traffic; whether real logs set temperature 0 often enough decides how useful the exact cache is
+- [x] A live dashboard at `/dashboard` ([guide](docs/dashboard.md)): hit rate, dollars saved, latency by outcome, queue, model servers, tenants. A static page reading `/stats`, whose access rule it follows
+- [x] README cut to one screen before the first link: what it is, the real-model numbers, install, one command. The rest moved to [the gateway guide](docs/gateway.md) and [the simulator's results](docs/simulator.md)
+- [x] Mark every number in the README as measured on a real model, on a production trace, with a stand-in model, or simulated. [Every result](docs/results/README.md) is listed by kind, and a test fails if one is missing
 
 **Let someone adopt it**
-- [ ] Defaults that suit most users, and `--profile chat|rag|batch` presets: there are over 80 flags today
-- [ ] Release workflow that builds the wheel and a container image on a tag (publishing to PyPI and a registry needs the owner's go-ahead)
+- [x] README links that work on PyPI too: the packaged copy links to GitHub at the tag of its version, and CI checks that PyPI can show it
+- [x] A first start that explains itself: `--help` on one screen instead of 357 lines (`--help-all` for the rest), and no silent fallback to made-up answers when `--upstream` is missing
+- [x] Defaults and `--profile` presets that a measurement supports ([results](docs/results/profiles-real.md)): `--profile batch` runs jobs 1.9x as fast on a real vLLM, and the default timeout went from 120 to 600 s after the old one lost 56 of 128 long answers. No `chat` or `rag` preset: the candidates would change nothing for streamed chat
+- [x] Release workflow that builds the wheel and a container image on a tag, tries both, and stops if the tag is not `v` plus the package version ([how to release](docs/releasing.md)). The image is now tested in CI too, and no longer runs as root
+- [ ] Publish from that workflow: PyPI, a container registry and the GitHub release (needs the owner's go-ahead)
 - [ ] v1.0.0: tag and GitHub release, once the first section is done
-- [ ] Guides for the LangChain, LlamaIndex and Vercel AI SDK clients, each run against the gateway in a test
+- [x] [Guides](docs/clients.md) for the LangChain, LlamaIndex and Vercel AI SDK clients, whose programs CI runs as printed against a real model. Trying them found that Vercel AI SDK agents failed after their first tool call (fixed), and that none of the three sends temperature 0 by itself, so none is cached until told to
 
 **Harden it**
 - [x] `/stats` and `/metrics` closed on a gateway with API keys; request size limit
-- [ ] Split `gateway/app.py`: 2,200 lines, most of them inside one function, is the first thing a reviewer will object to
-- [ ] Soak test: an hour of mixed traffic against a misbehaving server, watching memory, open connections and stuck requests
-- [ ] Gateway cost per streamed token: 78 microseconds of CPU today, about 12,000 tokens a second per process. Drop the `BaseHTTPMiddleware` layer and measure again
-- [ ] Per-tenant limits on uploads and open batches
-- [ ] Shared cache for several gateway processes (Redis), so scaling out does not split the hit rate
+- [x] Split `gateway/app.py`: 2,200 lines, most in one function, became `core.py`, `chat.py` and one module per API in `routes/` ([how to read it](docs/layout.md#reading-the-gateway)). Same API schema and same CPU per request and per token as before
+- [x] Soak test: an hour of mixed traffic against misbehaving servers ([results](docs/results/soak.md)): 270,293 requests, none stuck, mixed up or left over. The first 90 seconds found that clients who left could keep their place in the queue and that broken replies passed for empty answers. A minute of it runs in CI
+- [x] Gateway cost per streamed token: 75 to about 40 microseconds of CPU without the `BaseHTTPMiddleware` layer, some 25,000 tokens a second per process
+- [x] Soak the parts that were switched off: tenants, cascade, semantic cache, PDF reading ([results](docs/results/soak.md#the-parts-a-plain-gateway-leaves-off-dec-31-2026)). Found calls that ran on after their client had left, a semantic cache that one failure switched off, a metrics page a tenant's name could break, and names that piled up. All fixed. Memory still rises: finished batches, new tenant names and tables with a limit explain part of it
+- [x] Break down the 28 MB an hour that memory rises with `soak.py --all-parts` ([results](docs/results/soak.md#what-still-grows)): nearly half is the table of which questions come back, full after 20,000; new tenant names are a sixth to a third
+- [x] Semantic cache by meaning: a question alone in its context keeps its vector once, not twice (28 MB instead of 48 for 5,000 with 1,024 numbers)
+- [x] Without `--api-keys` a tenant was named by its bearer key, so that key showed up on `/stats`, `/metrics` and in the ledger. It is a short hash of the key now, which nobody else can claim
+- [x] Show that memory stops rising once every table is full ([results](docs/results/soak.md#once-every-table-is-full)): a plain gateway levels off (0.1 MB in the last 24 minutes of an hour). With every part on it still rose by 5.8 MB an hour, and slower over time
+- [x] Switch on one part at a time (`soak.py --parts`) to find those 5.8 MB an hour ([results](docs/results/soak.md#one-part-at-a-time-jan-1-2027)): only the semantic cache keeps rising. Its answers are kept as JSON now, which made the gateway 6 MB smaller but did not stop the rise
+- [x] Explain the 4 MB an hour that were left with the semantic cache on ([results](docs/results/soak.md#holes-not-a-leak-jan-1-2027)): no leak, but holes in the heap that each cached vector kept open. Kept in a few blocks they no longer do: 0.0 MB an hour instead of 11.8 at 100 requests a second. `soak.py --heap` tells holes from leaks
+- [x] Batches while the gateway is overloaded ([results](docs/results/batch-overload.md)): they starved for as long as the overload lasted, and could not even be cancelled. Now one slot is theirs once the oldest has waited 30 s (`--batch-min-slots`): 440 lines in 15 minutes instead of 16, for 4.7 points less chat served. Simulated, and checked on a running gateway with a stand-in model
+- [x] The same in front of a real model ([results](docs/results/batch-overload-real.md)). The bigger problem was at half load: a batch took every free slot, and with long prompts 42% of chat was refused. Batches now keep to a quarter of the slots while people chat (`--batch-beside-chat`), and 9% is. Under overload a batch's one slot of 8 costs chat about 14 points, not 4.7
+- [x] Count batch work beside chat in prompt tokens too, not only in slots (`--batch-chat-tokens`, [results](docs/results/batch-overload-real.md#long-documents)). With documents of 1,500 words, 16% of chat is refused instead of 30%. It does not close the gap: one document still holds up everybody, and only the model server can read it in smaller steps (9% with llama.cpp's `-b 128`)
+- [x] `/stats`, `/metrics` and the dashboard show the model servers with the cascade on too. They were left out, so a dead one went unnoticed
+- [x] Per-tenant limits on batch files and open batches (`--batch-storage-mb`, `--batch-max-open`, [docs](docs/results/batch-api.md#how-much-one-tenant-can-use))
+- [x] Shared cache for several gateway processes (`--shared-cache`, [results](docs/results/shared-cache.md)), so scaling out does not split the hit rate: four gateways answer 80% without the model instead of 67%, and go on alone when Redis is down
+- [ ] Rate limits, spend caps and stored conversations across gateways. Each gateway counts for itself, so four of them let a tenant spend four times its cap, and `previous_response_id` only works on the gateway that stored it
 
 ## Phase 1: Simulator foundations
 - [x] Project scaffold: packaging, CI, roadmap
@@ -123,9 +139,9 @@ See [docs/research-notes.md](docs/research-notes.md) for the ideas behind these.
 - [x] Fix the tight-deadline gap: fit latency on the mean concurrency each call ran under, not the send-time count (`--latency-feature`, `--explore-s` probes) ([results](docs/results/cost-routing.md#why-the-tight-deadline-used-to-fail-a-biased-fit-not-the-margin))
 - [x] `/v1/embeddings` with a per-input cache: only new chunks of a batch go upstream, concurrent inputs coalesce ([results](docs/results/embedding-cache.md))
 - [x] Embedding cache in warm-restart snapshots (18.5x less compute on the first re-index after a deploy) and `/v1/embeddings` through the model cascade ([results](docs/results/embedding-cache.md#surviving-a-restart))
-- [x] Verified semantic cache: learn per-category similarity thresholds from an error budget (`--semantic-max-error`) ([results](docs/results/verified-semantic-cache.md))
-- [x] Sampling-robust verifier labels: prompt-anchored judge with number checks (`--semantic-judge`), so the verified cache still learns when the backend rewords answers ([results](docs/results/semantic-judges.md))
-- [x] Semantic cache and verifier labels in warm-restart snapshots (`--semantic-restore-weight`): 2x fewer backend calls after a deploy than a cold semantic cache ([results](docs/results/verified-semantic-cache.md#surviving-a-restart))
+- [x] Verified semantic cache: learn per-category similarity thresholds from an error budget (`--semantic-max-error`; removed on Dec 28) ([results](docs/results/verified-semantic-cache.md))
+- [x] Sampling-robust verifier labels: prompt-anchored judge with number checks (`--semantic-judge`; removed on Dec 28), so the verified cache still learns when the backend rewords answers ([results](docs/results/semantic-judges.md))
+- [x] Semantic cache and verifier labels in warm-restart snapshots (labels removed on Dec 28): 2x fewer backend calls after a deploy than a cold semantic cache ([results](docs/results/verified-semantic-cache.md#surviving-a-restart))
 - [x] Anthropic Messages API (`/v1/messages`) translated onto the chat path: one cache for OpenAI and Anthropic SDK clients, streaming events, tool use ([docs](docs/anthropic-api.md))
 - [x] Anthropic `count_tokens` with a read-only cache-hit preview (`X-Softmaxx-Preview`), so clients see which requests would be free before sending ([docs](docs/anthropic-api.md#counting-tokens-with-a-cost-preview))
 - [x] OpenAI Responses API (`/v1/responses`): streaming events, function tools and tenant-private stored conversations (`previous_response_id`) on any chat upstream ([docs](docs/responses-api.md))

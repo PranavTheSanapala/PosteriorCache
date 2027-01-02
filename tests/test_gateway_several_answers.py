@@ -3,11 +3,11 @@
 import json
 
 import pytest
+from cascades import cascade_with_bar
 from fastapi.testclient import TestClient
 
 from softmaxx.gateway.app import create_app
 from softmaxx.gateway.backends import MockBackend, answer_count
-from softmaxx.gateway.cascade import CascadeBackend
 from softmaxx.gateway.streaming import StreamAccumulator, response_to_chunks
 
 ASK = {"model": "m", "messages": [{"role": "user", "content": "Name a colour"}], "max_tokens": 8}
@@ -143,7 +143,7 @@ MODES = [(False, 0), (True, 0), (True, 3)]  # streamed, commit tokens
 
 def ask_cascade(answers, stream, commit, **fields):
     small, large = Interleaved(*answers), Interleaved(*LARGE)
-    backend = CascadeBackend(small, large, policy="cascade", stream_commit_tokens=commit, time_large=0)
+    backend = cascade_with_bar(small, large, policy="cascade", stream_commit_tokens=commit, time_large=0)
     client = TestClient(create_app(backend))
     body = {**ASK, "model": "auto", "n": 2, **fields}
     if stream:

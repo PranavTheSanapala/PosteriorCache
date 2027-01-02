@@ -8,6 +8,8 @@ services:
     build: ..
     environment:
       SOFTMAXX_UPSTREAM: ${SOFTMAXX_UPSTREAM:-mock}
+    extra_hosts:
+      - host.docker.internal:host-gateway  # a model server on this machine; Linux needs it said
     command:
       - softmaxx-gateway
       - --host=0.0.0.0

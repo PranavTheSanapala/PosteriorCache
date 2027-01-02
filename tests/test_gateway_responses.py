@@ -153,6 +153,24 @@ def test_store_is_private_bounded_and_expires():
     assert store.get("resp_1", "team-a") is None and len(store) == 0
 
 
+def test_items_of_stored_responses_live_as_long_as_their_response(tmp_path):
+    store = ResponseStore(max_entries=2)
+    items = []
+    for i in range(3):
+        response = chat_to_response(chat_reply(f"a{i}"), {"model": "m"}, f"resp_{i}", 0.0)
+        store.put(response, [{"role": "user", "content": "q"}], owner="team-a")
+        items.append(response["output"][0])
+    ids = [item["id"] for item in items]
+    assert [store.item(i, "team-a") for i in ids] == [None, *items[1:]]  # the first was evicted
+    assert store.item(ids[1], "team-b") is None and store.item("msg_x", "team-a") is None
+    store.save(tmp_path / "s")
+    restored = ResponseStore()
+    restored.load(tmp_path / "s")
+    assert restored.item(ids[1], "team-a") == items[1]
+    store.delete("resp_1", "team-a")
+    assert store.item(ids[1], "team-a") is None and len(store._made_by) == len(store) == 1
+
+
 def ask(store, i, history=(), owner="team-a"):
     """Store turn ``i`` on top of ``history``; returns its conversation."""
     response = chat_to_response(chat_reply(f"a{i}"), {"model": "m"}, f"resp_{i}", 0.0)
@@ -279,6 +297,37 @@ def test_previous_response_id_continues_without_old_instructions(stream):
     assert backend.bodies[-1]["messages"] == [
         {"role": "user", "content": "hi"}, {"role": "assistant", "content": answer},
         {"role": "user", "content": "and then?"}]
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_item_reference_brings_back_an_earlier_tool_call(stream):
+    """What the Vercel AI SDK sends after it ran a tool."""
+    class Tools(Recorder):
+        async def complete(self, body):
+            self._account(body)
+            return chat_reply(None, "tool_calls", tool_calls=[CALL], reasoning_content="look it up")
+
+        async def stream(self, body):
+            for chunk in response_to_chunks(await self.complete(body)):
+                yield chunk
+
+    backend = Tools()
+    tenants = TenantLimiter(api_keys={"sk-a": "a", "sk-b": "b"})
+    client = TestClient(create_app(backend, tenants=tenants))
+    a, b = ({"authorization": f"Bearer sk-{t}"} for t in "ab")
+    tools = [{"type": "function", "name": "weather", "parameters": {"type": "object"}}]
+    r = client.post("/v1/responses", json={**BODY, "tools": tools, "stream": stream}, headers=a)
+    first = json.loads(r.text.strip().split("\n")[-1][len("data: "):])["response"] if stream else r.json()
+    follow = {**BODY, "tools": tools, "input": [
+        {"role": "user", "content": "hi"},
+        *({"type": "item_reference", "id": item["id"]} for item in first["output"]),
+        {"type": "function_call_output", "call_id": "c1", "output": "sunny"}]}
+    assert client.post("/v1/responses", json=follow, headers=a).status_code == 200
+    _, assistant, tool = backend.bodies[-1]["messages"]
+    assert assistant["tool_calls"] == [CALL] and assistant["reasoning_content"] == "look it up"
+    assert tool == {"role": "tool", "tool_call_id": "c1", "content": "sunny"}
+    stolen = client.post("/v1/responses", json=follow, headers=b)
+    assert stolen.status_code == 400 and "not found" in stolen.json()["error"]["message"]
 
 
 def test_store_false_get_and_delete():

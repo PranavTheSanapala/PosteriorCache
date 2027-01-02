@@ -5,6 +5,7 @@ import json
 
 import httpx
 import pytest
+from cascades import cascade_with_bar
 from fastapi.testclient import TestClient
 from settling import settle
 from test_gateway_batches import run_batch
@@ -12,7 +13,6 @@ from test_gateway_completions import ASK, LOGPROBS, REPLY, Upstream, backend_for
 
 from softmaxx.gateway.app import create_app
 from softmaxx.gateway.backends import MockBackend
-from softmaxx.gateway.cascade import CascadeBackend
 from softmaxx.gateway.scheduler import DeadlineScheduler
 from softmaxx.gateway.semantic import SemanticCache
 from softmaxx.gateway.tenants import TenantLimiter
@@ -165,7 +165,7 @@ def test_a_stream_that_breaks_ends_with_an_error_event():
 @pytest.mark.parametrize("good, calls", [(1.0, 0), (0.0, 1)])
 def test_the_cascade_judges_completions(good, calls):
     small, large = MockBackend(time_scale=0, quality=lambda _: good), MockBackend(time_scale=0)
-    client, _ = client_for(CascadeBackend(small, large, policy="cascade", time_large=0))
+    client, _ = client_for(cascade_with_bar(small, large, policy="cascade", time_large=0))
     reply = client.post(URL, json={**ASK, "model": "auto"}).json()
     assert large.calls == calls
     assert reply["choices"][0]["logprobs"] is None  # the client did not ask
@@ -173,7 +173,7 @@ def test_the_cascade_judges_completions(good, calls):
 
 def test_the_cascade_reads_an_echoed_prompt():
     """The first token of an echoed prompt has no logprob."""
-    client, _ = client_for(CascadeBackend(backend_for(Upstream()), MockBackend(time_scale=0), policy="cascade"))
+    client, _ = client_for(cascade_with_bar(backend_for(Upstream()), MockBackend(time_scale=0), policy="cascade"))
     reply = client.post(URL, json={**ASK, "model": "auto", "echo": True, "logprobs": 1})
     assert reply.json()["choices"][0]["text"] == "def add"
 

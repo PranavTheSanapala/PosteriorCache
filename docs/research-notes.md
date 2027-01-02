@@ -221,6 +221,7 @@ Ideas brief from Kalyan, Dec 14, 2026; sources above checked the same day.
 - An embedding is a pure function of (model, dimensions, input), so the cache keys each input, not the request. Result ([embedding-cache.md](results/embedding-cache.md)): on a re-index with 5% edits per pass, per-input caching cuts backend compute 5.4x; whole-request caching 0.6%.
 
 ## Verified semantic caching (2026-12-20)
+- Removed on 2026-12-28: on real questions no judge we tried, up to a 14B model, labels well enough to learn from ([semantic-real.md](results/semantic-real.md#a-larger-model-as-the-judge)). The results below are simulated.
 - vCache ([arXiv:2502.03771](https://arxiv.org/abs/2502.03771), ICLR 2026) shows a single static similarity threshold cannot bound a semantic cache's error rate; it learns per-embedding decision boundaries online and guarantees a user-set error rate, using backend answers to cached-near-miss prompts as labels.
 - Our version keeps a Beta posterior per (category, similarity bin), pools labels from bins at or above (correctness is monotone in similarity), and serves only when the lower credible bound clears 1 - max_error. Result ([verified-semantic-cache.md](results/verified-semantic-cache.md)): a 2% budget makes zero wrong hits and 41% fewer late-trace backend calls than a fixed 0.95 threshold; fixed 0.90 answers 22% of unit conversions wrongly.
 

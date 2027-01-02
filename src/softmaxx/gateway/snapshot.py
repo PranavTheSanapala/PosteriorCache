@@ -27,6 +27,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import tempfile
 import time
 from collections.abc import Iterator
 from typing import Any
@@ -71,7 +72,6 @@ class CacheSnapshotter:
         self.last_saved_rerank = 0
         self.semantic: SemanticCache | None = None
         self.semantic_path: str | os.PathLike[str] | None = None
-        self.semantic_weight = 1.0
         self.semantic_restored = 0
         self.last_saved_semantic = 0
         self.responses: ResponseStore | None = None
@@ -103,14 +103,10 @@ class CacheSnapshotter:
         self,
         cache: SemanticCache,
         path: str | os.PathLike[str] | None = None,
-        verifier_weight: float = 1.0,
     ) -> None:
-        """Persist the semantic cache and its verifier's labels too, at
-        ``path`` (default ``<path>.semantic``). ``verifier_weight`` < 1
-        discounts restored labels (for example after a model upgrade)."""
+        """Persist the semantic cache too, at ``path`` (default ``<path>.semantic``)."""
         self.semantic = cache
         self.semantic_path = path if path is not None else f"{os.fspath(self.path)}.semantic"
-        self.semantic_weight = verifier_weight
 
     def attach_responses(
         self, store: ResponseStore, path: str | os.PathLike[str] | None = None
@@ -159,7 +155,7 @@ class CacheSnapshotter:
                 self.rerank_restored = 0
         if self.semantic is not None:
             try:
-                self.semantic_restored = self.semantic.load(self.semantic_path, self.semantic_weight)
+                self.semantic_restored = self.semantic.load(self.semantic_path)
             except (ValueError, KeyError, TypeError, OSError) as exc:
                 log.warning("ignoring unreadable semantic snapshot %s: %s", self.semantic_path, exc)
                 self.failures += 1
@@ -230,7 +226,17 @@ class CacheSnapshotter:
             await asyncio.sleep(self.interval_s)
             await self.save_async()
 
+    def check_writable(self) -> None:
+        """Say at the start that saving will fail, not when the cache is already lost."""
+        for folder in {os.path.dirname(os.fspath(path)) or "." for _, _, path in self._targets() if path}:
+            try:
+                tempfile.TemporaryFile(dir=folder).close()
+            except OSError as exc:
+                log.warning("cannot save the cache in %s, a restart will lose it: %s",
+                            os.path.abspath(folder), exc.strerror)
+
     async def start(self) -> None:
+        self.check_writable()
         self.restore()
         if self.interval_s is not None:
             self._task = asyncio.create_task(self._run())
@@ -276,7 +282,6 @@ class CacheSnapshotter:
                 {
                     "semantic_path": os.fspath(self.semantic_path),
                     "semantic_restored": self.semantic_restored,
-                    "semantic_verifier_bins_restored": self.semantic.verifier_bins_restored,
                     "last_saved_semantic": self.last_saved_semantic,
                 }
                 if self.semantic is not None and self.semantic_path is not None

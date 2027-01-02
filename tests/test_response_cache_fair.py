@@ -47,3 +47,13 @@ def test_reput_and_ttl_keep_owner_index_consistent():
     now[0] = 10.0
     assert cache.get("k") is None
     assert cache.owner_entries() == {} and len(cache) == 0
+
+
+def test_stats_count_the_questions_remembered():
+    """The largest table of a small cache, and how the soak test knows that it is full."""
+    now = [0.0]
+    cache = ResponseCache(max_entries=2, horizon=10, clock=lambda: now[0])
+    for i in range(50):
+        now[0] = 20.0 * i
+        cache.get(f"q{i}")
+    assert cache.stats()["reuse_records"] == 20

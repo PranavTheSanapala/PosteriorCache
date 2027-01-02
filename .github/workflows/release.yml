@@ -1,0 +1,64 @@
+name: Release
+
+# On a version tag: builds the package and the container image, tries both, and keeps
+# them with the run for download. It publishes nothing: no PyPI, no registry, no GitHub
+# release. How to cut one: docs/releasing.md.
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: The tag is the package version, and the changelog has its notes
+        run: python scripts/release_notes.py "$GITHUB_REF_NAME" > notes.md
+      - run: sudo apt-get update && sudo apt-get install -y redis-server  # for the shared cache tests
+      - run: pip install -e ".[dev]"
+      - run: pytest -q
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-notes
+          path: notes.md
+
+  package:
+    needs: check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install build twine
+      - run: python -m build
+      - run: twine check --strict dist/*
+      - run: python scripts/smoke_install.py dist/*.whl
+      - uses: actions/upload-artifact@v4
+        with:
+          name: package
+          path: dist/
+          if-no-files-found: error
+
+  image:
+    needs: check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: docker build -t "softmaxx:${GITHUB_REF_NAME#v}" .
+      - run: python scripts/smoke_image.py "softmaxx:${GITHUB_REF_NAME#v}"
+      - run: docker save "softmaxx:${GITHUB_REF_NAME#v}" | gzip > softmaxx-image.tar.gz
+      - uses: actions/upload-artifact@v4
+        with:
+          name: image
+          path: softmaxx-image.tar.gz

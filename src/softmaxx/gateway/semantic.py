@@ -5,7 +5,8 @@ reset my password?" / "how can I reset my password"). An exact-match cache
 misses these. The semantic cache embeds the final user message and returns a
 cached response when cosine similarity to a previous message clears a
 threshold, but only among requests whose everything-else (model, system prompt,
-earlier turns, sampling settings, attached images) is identical.
+earlier turns, sampling settings, attached images) is identical, and
+never between questions with different numbers in them.
 
 The default embedder is a dependency-free hashed character n-gram vector,
 which catches rewordings and typos but not true paraphrases. With ``meaning``
@@ -30,10 +31,9 @@ from .backends import ChatRequest, ChatResponse
 from .media import is_text, part_digest
 from .response_cache import key_fields
 from .snapshot_file import Snapshot, write_snapshot
-from .verified import VerifiedThreshold
 
 if TYPE_CHECKING:
-    from .meaning import ServerEmbedder
+    from .meaning import ServerEmbedder, VectorShelf
 
 log = logging.getLogger(__name__)
 
@@ -73,6 +73,16 @@ def cosine(a: Vector, b: Vector) -> float:
     # fsum is exactly rounded, so the result does not change with Python's
     # sum() implementation (3.12+ compensates, 3.10/3.11 do not).
     return math.fsum(v * b.get(k, 0.0) for k, v in a.items())
+
+
+_DIGITS = re.compile(r"\d+")
+
+
+def digits_in(text: str) -> str:
+    """The digits of ``text`` in order. "Where is order 1041?" and "Where is order
+    1042?" are spelled nearly the same, and mean nearly the same to an embedding
+    model, but need two answers."""
+    return " ".join(_DIGITS.findall(text))
 
 
 def _scoped(parts: tuple[str, str] | None, namespace: str) -> tuple[str, str] | None:
@@ -188,60 +198,54 @@ class _Bucket:
         return None if best is None else (best, best_sim)
 
 
+def _packed(response: ChatResponse) -> bytes:
+    return json.dumps(response, separators=(",", ":")).encode()
+
+
 class SemanticCache:
     def __init__(
         self,
         threshold: float = 0.9,
         max_entries: int = 5_000,
         embedder: Embedder | None = None,
-        verifier: VerifiedThreshold | None = None,
-        max_pending: int = 4_096,
         meaning: ServerEmbedder | None = None,
     ):
-        """With a ``verifier``, ``threshold`` is ignored: candidates down to
-        ``verifier.min_sim`` are considered and the verifier decides which
-        are served (see verified.py). With ``meaning``, look up with
-        :meth:`lookup`, since the vectors come from a server."""
+        """With ``meaning``, look up with :meth:`lookup`, since the vectors
+        come from a server."""
         self.threshold = threshold
-        self.verifier = verifier
-        self.max_pending = max_pending
-        # request (scoped context, message) -> (category, sim, cached answer)
-        # waiting for the backend's answer to label the candidate
-        self._pending: OrderedDict[tuple[str, str], tuple[str, float, ChatResponse, str]] = OrderedDict()
         self.max_entries = max_entries
         self.embed = embedder or NgramEmbedder()
         self.meaning = meaning
         self._new_bucket: Callable[[], Any] = _Bucket
+        self._shelf: VectorShelf | None = None  # where the vectors of an embedding model are
         if meaning is not None:
-            from .meaning import DenseBucket
+            from .meaning import DenseBucket, VectorShelf
 
             self._new_bucket = DenseBucket
-        # (context key, message) -> (vector, response), in LRU order
-        self._entries: OrderedDict[tuple[str, str], tuple[Any, ChatResponse]] = OrderedDict()
+            self._shelf = VectorShelf()
+        # (context key, message) -> (vector, response), in LRU order. The response is
+        # kept as JSON: one block of memory instead of dozens of small objects.
+        self._entries: OrderedDict[tuple[str, str], tuple[Any, bytes]] = OrderedDict()
         self._by_context: dict[str, Any] = {}
         self.hits = 0
         self.misses = 0
-        self.verifier_bins_restored = 0
 
     def __len__(self) -> int:
         return len(self._entries)
 
     def _parts(self, body: ChatRequest, namespace: str) -> tuple[str, str] | None:
         parts = _scoped(split_request(body), namespace)
-        if parts is None or self.meaning is None:
-            return parts
-        from .meaning import digits_in
-
+        if parts is None:
+            return None
         # Questions with other numbers in them, and vectors of another length
         # (the server changed its model), are never compared.
-        return f"{parts[0]}\x00{self.meaning.dims}\x00{digits_in(parts[1])}", parts[1]
+        dims = "" if self.meaning is None else self.meaning.dims
+        return f"{parts[0]}\x00{dims}\x00{digits_in(parts[1])}", parts[1]
 
-    async def lookup(
-        self, body: ChatRequest, namespace: str = "", category: str = "default"
-    ) -> tuple[ChatResponse, float] | None:
+    async def lookup(self, body: ChatRequest, namespace: str = "") -> tuple[ChatResponse, float] | None:
         """:meth:`get`, for either way of comparing questions."""
         if self.meaning is None:
-            return self.get(body, namespace, category)
+            return self.get(body, namespace)
         split = split_request(body)
         if split is None:
             return None
@@ -249,50 +253,32 @@ class SemanticCache:
         if vector is None:
             self.misses += 1
             return None
-        return self._nearest(self._parts(body, namespace), vector, category)
+        return self._nearest(self._parts(body, namespace), vector)
 
-    def get(
-        self, body: ChatRequest, namespace: str = "", category: str = "default"
-    ) -> tuple[ChatResponse, float] | None:
+    def get(self, body: ChatRequest, namespace: str = "") -> tuple[ChatResponse, float] | None:
         """``namespace`` (for example a tenant id) partitions the cache: a
-        lookup only matches entries stored under the same namespace.
-        ``category`` selects the verifier's posterior."""
+        lookup only matches entries stored under the same namespace."""
         if self.meaning is not None:
             raise TypeError("a cache that compares by meaning needs lookup()")
         parts = self._parts(body, namespace)
-        return None if parts is None else self._nearest(parts, self.embed(parts[1]), category)
+        return None if parts is None else self._nearest(parts, self.embed(parts[1]))
 
-    def _nearest(
-        self, parts: tuple[str, str], query: Any, category: str
-    ) -> tuple[ChatResponse, float] | None:
+    def _nearest(self, parts: tuple[str, str], query: Any) -> tuple[ChatResponse, float] | None:
         context = parts[0]
-        floor = self.verifier.min_sim if self.verifier is not None else self.threshold
         bucket = self._by_context.get(context)
-        nearest = bucket.nearest(query, floor) if bucket is not None else None
+        nearest = bucket.nearest(query, self.threshold) if bucket is not None else None
         if nearest is None:
             self.misses += 1
             return None
         best, best_sim = (context, nearest[0]), nearest[1]
         self._entries.move_to_end(best)
-        cached = self._entries[best][1]
-        if self.verifier is not None and self.verifier.decide(category, best_sim) != "serve":
-            # treat as a miss; put() labels the candidate with the fresh answer
-            self._pending[parts] = (category, best_sim, cached, best[1])
-            self._pending.move_to_end(parts)
-            while len(self._pending) > self.max_pending:
-                self._pending.popitem(last=False)
-            self.misses += 1
-            return None
         self.hits += 1
-        return cached, best_sim
+        return json.loads(self._entries[best][1]), best_sim
 
     def stats(self) -> dict:
-        out = {"entries": len(self._entries), "hits": self.hits, "misses": self.misses}
-        if self.verifier is not None:
-            out["verifier"] = self.verifier.stats()
-            out["pending"] = len(self._pending)
-        else:
-            out["threshold"] = self.threshold
+        out: dict[str, Any] = {
+            "entries": len(self._entries), "hits": self.hits, "misses": self.misses, "threshold": self.threshold,
+        }
         if self.meaning is not None:
             out["embeddings"] = self.meaning.stats()
         return out
@@ -301,10 +287,6 @@ class SemanticCache:
         parts = self._parts(body, namespace)
         if parts is None:
             return
-        waiting = self._pending.pop(parts, None)
-        if waiting is not None and self.verifier is not None:
-            category, sim, cached, cached_prompt = waiting
-            self.verifier.observe(category, sim, cached, response, prompts=(cached_prompt, parts[1]))
         if self.meaning is None:
             vector = self.embed(parts[1])
         else:
@@ -313,7 +295,9 @@ class SemanticCache:
                 vector = self._entries[parts][0]
             if vector is None or len(vector) != self.meaning.dims:
                 return
-        self._entries[parts] = (vector, response)
+        if self._shelf is not None:
+            vector = self._shelf.put(parts, vector)
+        self._entries[parts] = (vector, _packed(response))
         self._entries.move_to_end(parts)
         self._by_context.setdefault(parts[0], self._new_bucket()).add(parts[1], vector)
         while len(self._entries) > self.max_entries:
@@ -322,25 +306,26 @@ class SemanticCache:
             bucket.remove(old[1])
             if not bucket:
                 del self._by_context[old[0]]
+            if self._shelf is not None:
+                self._shelf.drop(old)
 
     def snapshot(self) -> Snapshot:
-        """The entries (LRU first) and the verifier's labels as of now, ready
-        to be written as JSON lines. The built-in embedder's vectors are
-        recomputed on load; those of an embedding model are stored, so that a
-        restart does not wait for thousands of them. Pending
-        (not yet labelled) candidates are dropped."""
+        """The entries (LRU first) as of now, ready to be written as JSON lines.
+        The built-in embedder's vectors are recomputed on load; those of an
+        embedding model are stored, so that a restart does not wait for
+        thousands of them."""
         header = json.dumps({
             "version": SEMANTIC_SNAPSHOT_VERSION,
             "kind": "semantic",
-            "verifier": self.verifier.state_dict() if self.verifier is not None else None,
             "embeddings": self.meaning.model if self.meaning is not None else None,
         })
         entries = list(self._entries.items())
+        hold = self._shelf.hold() if self._shelf is not None else None
 
-        def lines() -> Iterator[str]:
+        def lines(hold: object = hold) -> Iterator[str]:  # which goes with these lines
             yield header
             for (context, message), (vector, response) in entries:
-                line = {"ctx": context, "msg": message, "resp": response}
+                line = {"ctx": context, "msg": message, "resp": json.loads(response)}
                 if self.meaning is not None:
                     line["vec"] = base64.b64encode(vector.tobytes()).decode()
                 yield json.dumps(line, separators=(",", ":"))
@@ -359,12 +344,10 @@ class SemanticCache:
 
         return np.frombuffer(base64.b64decode(entry["vec"]), dtype=np.float32)
 
-    def load(self, path: str | os.PathLike[str], verifier_weight: float = 1.0) -> int:
-        """Restore what :meth:`save` wrote; entries already cached win. The
-        verifier's labels are added at ``verifier_weight`` (see
-        ``VerifiedThreshold.load_state``); labels saved on another bin grid
-        are skipped. A missing file loads nothing, and neither does one whose
-        questions were compared another way. Returns entries restored."""
+    def load(self, path: str | os.PathLike[str]) -> int:
+        """Restore what :meth:`save` wrote; entries already cached win.
+        A missing file loads nothing, and neither does one whose questions were
+        compared another way. Returns entries restored."""
         try:
             f = open(path, encoding="utf-8")
         except FileNotFoundError:
@@ -380,20 +363,14 @@ class SemanticCache:
                     path, header.get("embeddings") or "text", model or "text",
                 )
                 return 0
-            loaded: OrderedDict[tuple[str, str], tuple[Vector, ChatResponse]] = OrderedDict()
+            loaded: OrderedDict[tuple[str, str], tuple[Any, bytes]] = OrderedDict()
             for line in f:
                 if not line.strip():
                     continue
                 entry = json.loads(line)
                 parts = (str(entry["ctx"]), str(entry["msg"]))
                 if parts not in self._entries:
-                    loaded[parts] = (self._restored_vector(parts[1], entry), entry["resp"])
-            state = header.get("verifier")
-            if self.verifier is not None and state:
-                try:
-                    self.verifier_bins_restored = self.verifier.load_state(state, verifier_weight)
-                except ValueError:
-                    self.verifier_bins_restored = 0
+                    loaded[parts] = (self._restored_vector(parts[1], entry), _packed(entry["resp"]))
         live = list(self._entries.items())
         restored = len(loaded)
         self._entries = loaded
@@ -402,6 +379,9 @@ class SemanticCache:
         while len(self._entries) > self.max_entries:
             self._entries.popitem(last=False)  # oldest first: restored before live
             restored = max(0, restored - 1)
-        for (context, message), (vector, _) in self._entries.items():
+        for (context, message), (vector, response) in self._entries.items():
+            if self._shelf is not None:
+                vector = self._shelf.put((context, message), vector)
+                self._entries[context, message] = (vector, response)
             self._by_context.setdefault(context, self._new_bucket()).add(message, vector)
         return restored

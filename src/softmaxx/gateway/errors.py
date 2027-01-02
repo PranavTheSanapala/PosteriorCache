@@ -20,6 +20,7 @@ from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass, field
 from typing import Any
 
+import anyio
 import httpx
 from fastapi.responses import Response, StreamingResponse
 
@@ -51,6 +52,14 @@ class UpstreamStreamError(httpx.HTTPError):
         code = error.get("code")
         status = code if isinstance(code, int) and 400 <= code <= 599 else 502
         self.response = httpx.Response(status, json={"error": error})
+
+
+class UnreadableReply(UpstreamStreamError):
+    """An upstream that answered 200 with something that is not an answer: cut
+    off, not JSON, or a stream with nothing in it."""
+
+    def __init__(self, what: str):
+        super().__init__({"message": f"the upstream's reply was {what}", "code": "upstream_bad_reply"})
 
 
 class UnusableReply(httpx.HTTPError):
@@ -124,6 +133,11 @@ class UpstreamStreamingResponse(StreamingResponse):
     before producing anything; ``broken(exc)`` builds the final bytes when it
     fails after the status line has gone out. Only errors of the body iterator
     are handled: a failing ``send`` means the client left, and propagates.
+
+    However it ends, the body is closed before the request is over, and so is
+    that of ``inner``, the streamed reply this one translates. Left to the
+    garbage collector, a client that leaves while a chunk is being sent keeps
+    its place at the model server until the collector comes by.
     """
 
     def __init__(
@@ -132,10 +146,22 @@ class UpstreamStreamingResponse(StreamingResponse):
         *,
         refused: Callable[[Exception], Response],
         broken: Callable[[Exception], bytes],
+        inner: StreamingResponse | None = None,
         **kwargs: Any,
     ):
         super().__init__(content, **kwargs)
         self.refused, self.broken = refused, broken
+        self.inner = inner
+
+    async def __call__(self, scope, receive, send) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            with anyio.CancelScope(shield=True):
+                for reply in (self, self.inner):
+                    aclose = getattr(getattr(reply, "body_iterator", None), "aclose", None)
+                    if aclose is not None:
+                        await aclose()
 
     async def stream_response(self, send) -> None:
         pieces = aiter(self.body_iterator)

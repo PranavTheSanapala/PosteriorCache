@@ -101,3 +101,12 @@ def test_mock_backend_honours_max_completion_tokens():
 
     out = asyncio.run(MockBackend(time_scale=0).complete(body(max_completion_tokens=7)))
     assert out["usage"]["completion_tokens"] == 7
+
+
+def test_a_flood_of_different_questions_does_not_grow_the_reuse_model():
+    now = [0.0]
+    cache = ResponseCache(max_entries=5, horizon=1, clock=lambda: now[0])
+    for i in range(500):
+        now[0] = i * 2.0
+        cache.lookup(f"question {i}")
+    assert len(cache.model._keys) == 50

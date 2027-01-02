@@ -8,6 +8,7 @@ from settling import settle
 from softmaxx.gateway.app import create_app
 from softmaxx.gateway.backends import MockBackend
 from softmaxx.gateway.ledger import SpendLedger
+from softmaxx.gateway.metrics import LatencyHistogram
 from softmaxx.gateway.response_cache import ResponseCache
 
 
@@ -155,7 +156,7 @@ def test_latency_histogram_and_dollars_saved():
         client.post("/v1/chat/completions", json=body("price check"))
     stats = client.get("/stats").json()["gateway"]
     assert stats["saved_dollars"] == pytest.approx(stats["saved_tokens"] * 10 / 1e6)
-    assert set(stats["mean_latency_s"]) == {"hit", "miss"}
+    assert set(stats["mean_latency_s"]) == set(stats["latency_within_s"]) == {"hit", "miss"}
     text = client.get("/metrics").text
     assert 'softmaxx_request_seconds_count{outcome="hit"} 2' in text
     assert 'softmaxx_request_seconds_bucket{outcome="miss",le="+Inf"} 1' in text
@@ -582,6 +583,7 @@ def test_batch_reserve_cli_flags_and_metrics():
     app = build_app(build_parser().parse_args(args + ["--mock-time-scale", "0"]))
     assert app.state.scheduler.batch_reserve == 1
     assert app.state.scheduler.max_batch_queue == 8
+    assert app.state.scheduler.batch_min_slots == 0  # 4 slots are too few to give one away
     client = TestClient(app)
     r = client.post(
         "/v1/chat/completions", json=body(), headers={"X-Softmaxx-Priority": "Batch"}
@@ -591,6 +593,18 @@ def test_batch_reserve_cli_flags_and_metrics():
     assert 'softmaxx_priority_requests_total{priority="batch"} 1' in text
     assert "softmaxx_batch_active 0" in text
     assert "softmaxx_batch_queue_depth 0" in text
+    assert "softmaxx_batch_oldest_wait_seconds 0.0" in text
+    assert "softmaxx_batch_overdue_total 0" in text
+
+    for more, slots in (([], 1), (["--batch-min-slots", "3"], 3), (["--batch-min-slots", "0"], 0)):
+        app = build_app(build_parser().parse_args(["--max-concurrency", "16", *more]))
+        assert app.state.scheduler.batch_min_slots == slots
+        assert app.state.scheduler.batch_beside_chat == 4
+        assert app.state.scheduler.batch_chat_tokens == 2048
+    app = build_app(build_parser().parse_args(["--max-concurrency", "16", "--batch-beside-chat", "2"]))
+    assert app.state.scheduler.batch_beside_chat == 2
+    app = build_app(build_parser().parse_args(["--max-concurrency", "16", "--batch-chat-tokens", "512"]))
+    assert app.state.scheduler.batch_chat_tokens == 512
 
 
 @pytest.mark.parametrize("waiter_streams", [False, True])
@@ -635,6 +649,34 @@ def test_waiters_get_the_answer_when_the_first_caller_is_cancelled(waiter_stream
 
 
 BATCH = {"X-Softmaxx-Priority": "batch"}
+
+
+@pytest.mark.parametrize("extra", [{}, {"stream": True}, {"temperature": 1}, {"temperature": 1, "stream": True}])
+def test_batch_prompts_are_weighed_by_length_while_chat_runs(extra):
+    from softmaxx.gateway.scheduler import DeadlineScheduler
+
+    backend, gate = _gated_backend()
+    scheduler = DeadlineScheduler(8, batch_chat_tokens=500)
+    app = create_app(backend, scheduler=scheduler)
+
+    async def scenario():
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://gw") as client:
+            def send(text, headers=None):
+                req = client.post("/v1/chat/completions", json=body(text) | extra, headers=headers)
+                return asyncio.create_task(req)
+
+            tasks = [send("a chat " + "word " * 2000)]  # chat itself is not weighed
+            await settle()
+            tasks += [send(f"{i} " + "word " * 300, BATCH) for i in range(3)]
+            await settle()
+            assert scheduler.active_batch == 1 and scheduler.batch_queue_depth == 2
+            assert 300 <= scheduler.active_batch_tokens <= 500
+            gate.set()
+            return await asyncio.gather(*tasks)
+
+    assert [r.status_code for r in asyncio.run(scenario())] == [200] * 4
+    assert scheduler.active == scheduler.active_batch == scheduler.active_batch_tokens == 0
 
 
 @pytest.mark.parametrize("joiner_streams", [False, True])
@@ -766,3 +808,10 @@ def test_queued_stream_outlives_its_shed_first_caller(joiner_streams, arrivals):
     assert [r.status_code for r in replies] == [200, 200, 429, 200]
     assert replies[3].headers["x-softmaxx"] == "miss"
     assert backend.calls == 3
+
+
+def test_latency_within_is_the_bucket_most_requests_stayed_under():
+    h = LatencyHistogram(buckets=(0.1, 1, 10))
+    for seconds in [0.05] * 90 + [0.5] * 8 + [60] * 2:
+        h.observe(seconds)
+    assert (h.within(0.5), h.within(0.95), h.within(0.99)) == (0.1, 1, None)

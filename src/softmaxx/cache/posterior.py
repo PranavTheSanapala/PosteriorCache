@@ -24,6 +24,7 @@ from collections import deque
 from collections.abc import Callable, Hashable
 from dataclasses import dataclass
 
+from ..recent import RecentDict
 from ..workload import Request
 
 
@@ -47,18 +48,32 @@ class BetaPosterior:
 
 
 class ReuseModel:
-    """Online estimate of P(key is reused within ``horizon`` seconds)."""
+    """Online estimate of P(key is reused within ``horizon`` seconds).
 
-    def __init__(self, horizon: float = 60.0, prior_strength: float = 4.0):
+    ``max_keys`` limits how many keys have a history of their own. Past it, the
+    one not heard of for longest is judged by its category again, like a new one.
+    Without it the model grows with every key it ever sees. ``max_categories``
+    does the same for categories, whose names may come from clients.
+    """
+
+    def __init__(self, horizon: float = 60.0, prior_strength: float = 4.0, max_keys: int | None = None,
+                 max_categories: int | None = None):
         if horizon <= 0 or prior_strength <= 0:
             raise ValueError("horizon and prior_strength must be positive")
         self.horizon = horizon
         self.prior_strength = prior_strength
-        self.categories: dict[str, BetaPosterior] = {}
+        self.max_keys = max_keys
+        self.categories: RecentDict[str, BetaPosterior] = RecentDict(max_categories)
         self._keys: dict[Hashable, list[int]] = {}  # key -> [successes, failures]
         self._open: dict[Hashable, tuple[float, str]] = {}  # key -> (seen at, category)
         self._expiry: deque[tuple[float, Hashable]] = deque()
-        self._gaps: dict[str, list[float]] = {}  # category -> [sum of reuse gaps, count]
+        # category -> [sum of reuse gaps, count]
+        self._gaps: RecentDict[str, list[float]] = RecentDict(max_categories)
+
+    @property
+    def records(self) -> int:
+        """How many keys have a history of their own, at most ``max_keys``."""
+        return len(self._keys)
 
     def observe(self, key: Hashable, category: str, now: float) -> None:
         """Record that ``key`` was requested at time ``now``."""
@@ -68,7 +83,7 @@ class ReuseModel:
             gap = now - opened[0]
             success = gap <= self.horizon
             if success:
-                stats = self._gaps.setdefault(opened[1], [0.0, 0])
+                stats = self._gaps.use(opened[1], lambda: [0.0, 0])
                 stats[0] += gap
                 stats[1] += 1
             self._close(key, opened[1], success=success)
@@ -101,9 +116,12 @@ class ReuseModel:
                 self._close(key, opened[1], success=False)
 
     def _close(self, key: Hashable, category: str, success: bool) -> None:
-        self.categories.setdefault(category, BetaPosterior()).update(success)
-        counts = self._keys.setdefault(key, [0, 0])
+        self.categories.use(category, BetaPosterior).update(success)
+        counts = self._keys.pop(key, None) or [0, 0]
         counts[0 if success else 1] += 1
+        self._keys[key] = counts  # last, so the first is the one to forget
+        if self.max_keys is not None and len(self._keys) > self.max_keys:
+            del self._keys[next(iter(self._keys))]
 
 
 def prefix_key(request: Request) -> Hashable:

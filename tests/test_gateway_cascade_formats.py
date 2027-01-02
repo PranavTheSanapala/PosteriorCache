@@ -4,6 +4,7 @@ import asyncio
 import json
 
 import pytest
+from cascades import cascade_with_bar
 from fastapi.testclient import TestClient
 
 from softmaxx.gateway.__main__ import build_app, build_parser
@@ -56,7 +57,7 @@ class Scripted:
 
 def cascade(small, **kwargs):
     kwargs.setdefault("policy", "cascade")
-    return CascadeBackend(small, Scripted(GOOD), **kwargs)
+    return cascade_with_bar(small, Scripted(GOOD), **kwargs)
 
 
 def body(**fields):
@@ -180,5 +181,61 @@ def test_gateway_never_caches_the_rejected_reply():
 
 @pytest.mark.parametrize("flags, checks", [([], True), (["--cascade-trust-formats"], False)])
 def test_cli_flag(flags, checks):
-    app = build_app(build_parser().parse_args(["--cascade-small", "mock", *flags]))
+    app = build_app(build_parser().parse_args(["--cascade-small", "mock", "--cascade-min-logprob", "-1", *flags]))
     assert TestClient(app).get("/stats").json()["cascade"]["check_formats"] is checks
+
+
+# Without --cascade-min-logprob nothing can tell a bad small answer in free text.
+
+
+@pytest.mark.parametrize("policy", ["posterior", "cascade"])
+def test_free_text_goes_to_the_large_model_by_default(policy):
+    c = CascadeBackend(Scripted("small"), Scripted("large"), policy=policy)
+    assert ask(c)["content"] == "large"
+    assert stream(c)[0] == "large"
+    assert c.small.calls == 0
+    st = c.cascade_stats()
+    assert st["unchecked"] == st["direct_large"] == 2 and st["small_tried"] == 0
+    assert st["acceptance"] == {}  # it says nothing about the small model
+
+
+@pytest.mark.parametrize("asked", [ask, lambda c, **f: {"content": stream(c, **f)[0]}])
+def test_json_is_tried_on_the_small_model_by_default(asked):
+    c = CascadeBackend(Scripted(GOOD, logprob=-4.0), Scripted("large"))
+    assert asked(c, **AS_JSON)["content"] == GOOD  # it matches, however unsure
+    assert c.large.calls == 0
+    c = CascadeBackend(Scripted(WRONG), Scripted(GOOD))
+    assert asked(c, **AS_JSON)["content"] == GOOD
+    assert c.counts["format_rejected"] == c.large.calls == 1
+
+
+def test_by_default_only_a_tool_call_is_kept_when_tools_are_offered():
+    c = CascadeBackend(Scripted(arguments=GOOD), Scripted("large"))
+    assert ask(c, **TOOLS)["tool_calls"] and stream(c, **TOOLS) == ("", GOOD)
+    assert c.large.calls == 0
+    c = CascadeBackend(Scripted("I would rather not."), Scripted("large"))
+    assert ask(c, **TOOLS)["content"] == "large"
+    assert stream(c, **TOOLS)[0] == "large"
+
+
+def test_your_own_check_or_the_small_policy_judges_free_text():
+    c = CascadeBackend(Scripted("42"), Scripted("large"), accept=lambda r: "42" in str(r))
+    assert ask(c)["content"] == "42"
+    c = CascadeBackend(Scripted("small"), Scripted("large"), policy="small")
+    assert ask(c)["content"] == "small"
+
+
+def test_an_early_commit_needs_a_bar():
+    with pytest.raises(ValueError, match="needs min_logprob"):
+        CascadeBackend(Scripted(), Scripted(), stream_commit_tokens=8)
+    flags = ["--cascade-small", "mock", "--cascade-stream-commit", "8"]
+    with pytest.raises(SystemExit, match="--cascade-min-logprob"):
+        build_app(build_parser().parse_args(flags))
+
+
+def test_metrics_count_what_nothing_could_check():
+    app = build_app(build_parser().parse_args(["--cascade-small", "mock", "--mock-time-scale", "0"]))
+    with TestClient(app) as client:
+        client.post("/v1/chat/completions", json=body()).raise_for_status()
+        assert client.get("/stats").json()["cascade"]["unchecked"] == 1
+        assert "softmaxx_cascade_unchecked_total 1" in client.get("/metrics").text

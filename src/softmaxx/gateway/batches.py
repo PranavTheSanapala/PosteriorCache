@@ -29,6 +29,7 @@ The store also runs Anthropic's message batches; what differs about them is in
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import math
@@ -41,7 +42,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from . import message_batches
+from . import message_batches, stopping
 from .batch_common import TERMINAL, BatchError, line_failed
 
 logger = logging.getLogger(__name__)
@@ -183,7 +184,15 @@ class BatchStore:
     running event loop) restarts the batches a previous process left active.
 
     Files are deleted ``retention_s`` after they were made; None keeps them until
-    a client deletes them. A client can ask for less, not for more."""
+    a client deletes them. A client can ask for less, not for more.
+
+    An owner who has ``max_open`` unfinished batches cannot start another, and
+    one whose files hold ``max_stored_bytes`` can neither upload nor start one.
+    Results are always written, even past that: they are paid for. None = no
+    limit. Without tenants all clients are one owner."""
+
+    expiry_check_s = 60.0  # how often a running batch looks whether its window is over
+    stop_grace_s = 60.0  # what lines in flight get once a batch is cancelled or expired
 
     def __init__(
         self,
@@ -194,17 +203,23 @@ class BatchStore:
         clock: Callable[[], float] = time.time,
         state_dir: str | os.PathLike[str] | None = None,
         retention_s: float | None = RETENTION_S,
+        max_open: int | None = None,
+        max_stored_bytes: int | None = None,
     ):
         if concurrency < 1:
             raise ValueError("concurrency must be >= 1")
         if retention_s is not None and retention_s <= 0:
             raise ValueError("retention_s must be > 0, or None to keep files")
+        if (max_open is not None and max_open < 1) or (max_stored_bytes is not None and max_stored_bytes < 1):
+            raise ValueError("the batch limits must be > 0, or None for no limit")
         self.send = send
         self.concurrency = concurrency
         self.max_retries = max_retries
         self.max_retry_after = max_retry_after
         self.clock = clock
         self.retention_s = retention_s
+        self.max_open, self.max_stored_bytes = max_open, max_stored_bytes
+        self._wake: dict[str, asyncio.Event] = {}  # by running batch: has it ended, or should it?
         self.expired_files = 0
         self._next_expiry = 0.0  # when expire() next has something to do
         self._sweeper: asyncio.Task | None = None
@@ -442,7 +457,32 @@ class BatchStore:
         if purpose not in ("batch", "batch_output"):
             raise BatchError(400, f"purpose {purpose!r} is not supported; use 'batch'")
         seconds = expiry_seconds(expires_after, "expires_after")
+        self._check_room(owner, len(content))
         return self._add_file(content, purpose, filename, owner, seconds).as_dict()
+
+    def _check_room(self, owner: str | None, size: int) -> None:
+        """Refuse ``size`` more bytes if they would take the owner past the limit."""
+        if self.max_stored_bytes is None:
+            return
+        self.expire()
+        stored = sum(f.size for f in self.files.values() if f.owner == owner)
+        if stored + size > self.max_stored_bytes:
+            raise BatchError(
+                413, f"your batch files hold {stored} bytes and this needs {size} more, past the limit of "
+                f"{self.max_stored_bytes}; delete files or ended batches you no longer need",
+                "storage_limit_exceeded",
+            )
+
+    def _check_open(self, owner: str | None) -> None:
+        """Refuse a batch of an owner who has too many that have not ended."""
+        if self.max_open is None:
+            return
+        running = sum(b["_owner"] == owner and b["status"] in ACTIVE for b in self.batches.values())
+        if running >= self.max_open:
+            raise BatchError(
+                429, f"{running} of your batches have not ended, and the limit is {self.max_open}; "
+                "wait for one to end or cancel one", "too_many_open_batches",
+            )
 
     def _add_file(
         self, content: bytes, purpose: str, filename: str, owner: str | None,
@@ -567,6 +607,8 @@ class BatchStore:
         source = self.get_file(str(spec.get("input_file_id")), owner)
         if source.purpose != "batch":
             raise BatchError(400, "input file must have purpose 'batch'")
+        self._check_open(owner)
+        self._check_room(owner, 1)  # its results need some
         requests, errors = parse_batch_file(source.content, endpoint)
         return self.public(
             self._start(
@@ -579,6 +621,8 @@ class BatchStore:
     ) -> dict[str, Any]:
         """Start an Anthropic message batch (see :mod:`.message_batches`)."""
         content = message_batches.input_lines(spec)
+        self._check_open(owner)
+        self._check_room(owner, len(content))
         requests, _ = parse_batch_file(content, message_batches.MESSAGES_ENDPOINT)
         source = self._add_file(content, INTERNAL, "requests.jsonl", owner)
         return self._start(
@@ -633,6 +677,8 @@ class BatchStore:
         if batch["status"] in ("validating", "in_progress", "finalizing"):
             batch.update(status="cancelling", cancelling_at=int(self.clock()))
             self._save_batch(batch)
+            if batch_id in self._wake:
+                self._wake[batch_id].set()
         return self.public(batch)
 
     def message_results(self, batch_id: str, owner: str | None) -> StoredFile:
@@ -704,9 +750,13 @@ class BatchStore:
             results[i] = {"custom_id": item["custom_id"], "response": response, "error": None}
             self._journal(batch["id"], i, results[i])
 
-        todo = [(i, item) for i, item in enumerate(requests) if results[i] is None]
+        lines = [
+            asyncio.create_task(one(i, item))
+            for i, item in enumerate(requests)
+            if results[i] is None
+        ]
         try:
-            await asyncio.gather(*(one(i, item) for i, item in todo))
+            await self._wait_for_lines(batch, lines)
         except asyncio.CancelledError:
             # Shutting down: a durable batch stays active for resume().
             if self.state_dir is None:
@@ -715,6 +765,43 @@ class BatchStore:
                 self.tasks.pop(batch["id"], None)
             raise
         self._finish(batch, requests, results)
+
+    async def _wait_for_lines(self, batch: dict, lines: list[asyncio.Task]) -> None:
+        """Until every line has ended, the client cancels the batch or its window
+        is over. Lines in flight then get ``stop_grace_s`` to end, and are stopped:
+        on a busy gateway they may only be waiting for a slot, for as long as it
+        stays busy."""
+        wake = self._wake[batch["id"]] = asyncio.Event()
+        left = len(lines)
+        broken: list[BaseException] = []  # a line handles its own errors; these are ours
+
+        def ended(line: asyncio.Task) -> None:
+            nonlocal left
+            left -= 1
+            if not line.cancelled() and line.exception() is not None:
+                broken.append(line.exception())
+            if broken or not left:
+                wake.set()
+
+        for line in lines:
+            line.add_done_callback(ended)
+        try:
+            while left and not broken and batch["status"] != "cancelling":
+                window = batch["expires_at"] - self.clock()
+                if window <= 0:
+                    batch["_expired"] = True
+                    break
+                with contextlib.suppress(asyncio.TimeoutError):
+                    await asyncio.wait_for(wake.wait(), min(window, self.expiry_check_s))
+            if left and not broken:
+                wake.clear()
+                with contextlib.suppress(asyncio.TimeoutError):
+                    await asyncio.wait_for(wake.wait(), self.stop_grace_s)
+        finally:
+            del self._wake[batch["id"]]
+            await stopping.stop([line for line in lines if not line.done()])
+        if broken:
+            raise broken[0]
 
     def _finish(self, batch: dict, requests: list[dict], results: list[dict | None]) -> None:
         """Write the result files and close the batch."""

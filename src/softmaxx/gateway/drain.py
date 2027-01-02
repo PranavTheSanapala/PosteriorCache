@@ -25,7 +25,12 @@ import asyncio
 import signal
 from typing import Any
 
-PROBE_PATHS = frozenset({"/healthz", "/readyz", "/metrics", "/stats"})
+PROBE_PATHS = frozenset({"/healthz", "/readyz", "/metrics", "/stats", "/dashboard"})
+
+# How long an idle connection stays open. Longer than clients and load balancers
+# keep theirs (httpx and so the OpenAI SDK 5 s, AWS 60 s), so that they close it
+# first: a request sent just as the server hangs up is lost. uvicorn's own is 5 s.
+KEEP_ALIVE_S = 75
 
 
 class DrainState:
@@ -107,6 +112,7 @@ def make_server(app, *, drain_delay: float = 0.0, drain_timeout: int | None = 20
             if not self.should_exit:  # a second signal may have got here first
                 super().handle_exit(sig, None)
 
+    config.setdefault("timeout_keep_alive", KEEP_ALIVE_S)
     return DrainingServer(uvicorn.Config(app, timeout_graceful_shutdown=drain_timeout, **config))
 
 

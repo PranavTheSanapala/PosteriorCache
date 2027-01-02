@@ -7,8 +7,8 @@ and prints what the caches did: how many requests never reached the model,
 the latency of each outcome, and the tokens and dollars saved.
 
 With ``--url`` it drives a running gateway (for example the docker-compose
-stack in ``examples/``); without it, it builds one in-process in front of the
-mock backend, so it needs no GPU, no server and no network.
+stack in ``examples/``); without it, it starts one on a free local port in front
+of the mock backend, so it needs no GPU, no model server and no internet.
 """
 
 from __future__ import annotations
@@ -16,9 +16,13 @@ from __future__ import annotations
 import argparse
 import json
 import random
+import socket
 import statistics
+import threading
 import time
 from collections import defaultdict
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -98,6 +102,9 @@ def demo_workload(
     return out
 
 
+ANSWERED_WITHOUT_MODEL = ("hit", "semantic", "coalesced")
+
+
 @dataclass
 class DemoResult:
     requests: int = 0
@@ -106,23 +113,45 @@ class DemoResult:
     outcomes: dict[str, int] = field(default_factory=lambda: defaultdict(int))
     latency_s: dict[str, list[float]] = field(default_factory=lambda: defaultdict(list))
     stats: dict[str, Any] = field(default_factory=dict)
+    stats_before: dict[str, Any] = field(default_factory=dict)
+    first_error: str = ""
 
     @property
-    def backend_calls(self) -> int:
-        return int(self.stats.get("gateway", {}).get("backend_calls", 0))
+    def answered(self) -> int:
+        return self.requests - self.errors
+
+    @property
+    def avoided(self) -> int:
+        """Requests answered without the model, by what each reply's header said.
+        Not from ``/stats``: an ordinary key may not read it, and on a shared
+        gateway it counts everybody's traffic."""
+        return sum(self.outcomes.get(o, 0) for o in ANSWERED_WITHOUT_MODEL)
 
     @property
     def avoided_frac(self) -> float:
-        return 1.0 - self.backend_calls / self.requests if self.requests else 0.0
+        return self.avoided / self.answered if self.answered else 0.0
+
+    def saved(self, name: str) -> float | None:
+        """How far a ``/stats`` total moved during the run, or None if unreadable."""
+        try:
+            return self.stats["gateway"][name] - self.stats_before["gateway"][name]
+        except KeyError:
+            return None
+
+
+def read_stats(client: httpx.Client, headers: dict[str, str]) -> dict[str, Any]:
+    """``/stats``, or nothing where this key may not read it."""
+    r = client.get("/stats", headers=headers)
+    return r.json() if r.status_code == 200 else {}
 
 
 def run_demo(
     client: httpx.Client, workload: list[DemoRequest], api_key: str | None = None
 ) -> DemoResult:
     """Send ``workload`` one request at a time through ``client`` (an
-    ``httpx.Client`` with the gateway as base URL, or a FastAPI TestClient)."""
+    ``httpx.Client`` with the gateway as base URL)."""
     headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
-    res = DemoResult()
+    res = DemoResult(stats_before=read_stats(client, headers))
     start = time.perf_counter()
     for req in workload:
         t0 = time.perf_counter()
@@ -130,41 +159,50 @@ def run_demo(
             with client.stream(
                 "POST", "/v1/chat/completions", json=req.body, headers=headers
             ) as r:
-                for _ in r.iter_lines():
-                    pass
+                r.read()
         else:
             r = client.post("/v1/chat/completions", json=req.body, headers=headers)
         dt = time.perf_counter() - t0
         res.requests += 1
         if r.status_code != 200:
             res.errors += 1
+            res.first_error = res.first_error or f"HTTP {r.status_code}: {r.text[:300]}"
+            continue
         outcome = r.headers.get("x-softmaxx", "unknown")
         res.outcomes[outcome] += 1
         res.latency_s[outcome].append(dt)
     res.wall_s = time.perf_counter() - start
-    res.stats = client.get("/stats", headers=headers).json()
+    res.stats = read_stats(client, headers)
     return res
 
 
 def format_report(res: DemoResult) -> str:
-    g = res.stats.get("gateway", {})
     lines = [
         f"Sent {res.requests} chat requests in {res.wall_s:.1f} s "
         f"({res.errors} errors).",
+    ]
+    if res.errors:
+        lines.append(f"First error: {res.first_error}")
+    if not res.answered:
+        return "\n".join(lines)
+    lines += [
         "",
         "| outcome | requests | share | p50 latency |",
         "|---|---:|---:|---:|",
     ]
     for outcome, n in sorted(res.outcomes.items(), key=lambda kv: -kv[1]):
         p50 = statistics.median(res.latency_s[outcome]) * 1000
-        lines.append(f"| {outcome} | {n} | {n / res.requests:.0%} | {p50:.1f} ms |")
+        lines.append(f"| {outcome} | {n} | {n / res.answered:.0%} | {p50:.1f} ms |")
     lines += [
         "",
-        f"Backend calls: {res.backend_calls} of {res.requests} "
-        f"({res.avoided_frac:.0%} of requests never reached the model).",
-        f"Tokens saved: {g.get('saved_tokens', 0):,}; "
-        f"dollars saved: ${g.get('saved_dollars', 0.0):.4f}.",
+        f"{res.avoided} of {res.answered} answers ({res.avoided_frac:.0%}) "
+        "never reached the model.",
     ]
+    tokens, dollars = res.saved("saved_tokens"), res.saved("saved_dollars")
+    if tokens is None or dollars is None:
+        lines.append("Tokens and dollars saved: not shown, this key may not read /stats.")
+    else:
+        lines.append(f"Tokens saved: {tokens:,}; dollars saved: ${dollars:.4f}.")
     miss = res.latency_s.get("miss")
     hit = res.latency_s.get("hit")
     if miss and hit:
@@ -173,10 +211,11 @@ def format_report(res: DemoResult) -> str:
     return "\n".join(lines)
 
 
-def local_client(time_scale: float = 0.05, price_per_mtok: float = 0.60):
-    """An in-process gateway in front of the mock backend, configured like
-    ``examples/gateway.toml`` (posterior admission + semantic cache)."""
-    from fastapi.testclient import TestClient
+@contextmanager
+def local_client(time_scale: float = 0.05, price_per_mtok: float = 0.60) -> Iterator[httpx.Client]:
+    """A client of a gateway on a free local port, in front of the mock backend and
+    with posterior admission and the semantic cache on."""
+    import uvicorn
 
     from softmaxx.gateway.app import create_app
     from softmaxx.gateway.backends import MockBackend
@@ -189,7 +228,23 @@ def local_client(time_scale: float = 0.05, price_per_mtok: float = 0.60):
         semantic=SemanticCache(threshold=0.9),
         dollars_per_mtok=price_per_mtok,
     )
-    return TestClient(app)
+    server = uvicorn.Server(uvicorn.Config(app, log_level="warning"))
+    # Naming TCP matters: asyncio turns Nagle's algorithm off only for a socket that
+    # does, and with it on every answer comes 40 ms late.
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP) as sock:
+        sock.bind(("127.0.0.1", 0))
+        sock.listen()
+        thread = threading.Thread(target=server.run, args=([sock],), daemon=True)
+        thread.start()
+        url = "http://{}:{}".format(*sock.getsockname())
+        # The socket listens already, so an early request waits instead of failing.
+        # trust_env off: a proxy set for the internet must not be asked for localhost.
+        try:
+            with httpx.Client(base_url=url, timeout=60.0, trust_env=False) as client:
+                yield client
+        finally:
+            server.should_exit = True
+            thread.join()
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -198,7 +253,7 @@ def main(argv: list[str] | None = None) -> None:
         description="Send a support-bot workload through the gateway and show what it saved.",
     )
     add_version_flag(p)
-    p.add_argument("--url", help="running gateway base URL (default: in-process mock gateway)")
+    p.add_argument("--url", help="running gateway base URL (default: start one with a mock model)")
     p.add_argument("--api-key", help="API key, if the gateway requires one")
     p.add_argument("--requests", type=int, default=200)
     p.add_argument("--seed", type=int, default=0)
@@ -206,21 +261,23 @@ def main(argv: list[str] | None = None) -> None:
         "--time-scale",
         type=float,
         default=0.05,
-        help="mock backend latency scale for the in-process gateway",
+        help="mock backend latency scale for the gateway it starts",
     )
     p.add_argument("--json", action="store_true", help="print the raw /stats JSON too")
     args = p.parse_args(argv)
 
     workload = demo_workload(args.requests, seed=args.seed)
     if args.url:
-        client = httpx.Client(base_url=args.url.rstrip("/"), timeout=60.0)
+        source = httpx.Client(base_url=args.url.rstrip("/"), timeout=60.0)
     else:
-        client = local_client(time_scale=args.time_scale)
-    with client:
+        source = local_client(time_scale=args.time_scale)
+    with source as client:
         res = run_demo(client, workload, api_key=args.api_key)
     print(format_report(res))
     if args.json:
         print(json.dumps(res.stats, indent=2))
+    if not res.answered:
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":

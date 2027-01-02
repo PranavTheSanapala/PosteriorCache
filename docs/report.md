@@ -16,7 +16,7 @@ All numbers come from the discrete-event simulator with the 7B cost model unless
 
 - At token level the picture flips: LFU loses up to 23 points to LRU, because old turns of finished chats look popular.
 - Keying admission by session and keeping the shared system prompt lifts hits from 48% to 60% and cuts p99 TTFT by 26% (0.3 sessions/s, 32K-token cache). [Tables](results/session-policy-sweep.md)
-- On the real Qwen Bailian trace, session-keyed admission lifts radix hits from 20.3% to 25.0% (README, "Replaying a real production trace").
+- On the real Qwen Bailian trace, session-keyed admission lifts radix hits from 20.3% to 25.0% ([details](simulator.md#replaying-a-real-production-trace)).
 
 ## 3. Scheduling under overload
 

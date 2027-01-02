@@ -8,9 +8,9 @@ from fastapi.testclient import TestClient
 from softmaxx.gateway.__main__ import build_app, parse_args
 from softmaxx.gateway.app import create_app
 from softmaxx.gateway.backends import MockBackend
-from softmaxx.gateway.meaning import DenseBucket, ServerEmbedder
+from softmaxx.gateway.meaning import DenseBucket, ServerEmbedder, VectorShelf
 from softmaxx.gateway.semantic import SemanticCache
-from softmaxx.gateway.verified import VerifiedThreshold
+from softmaxx.gateway.snapshot_file import write_snapshot
 
 # Two questions about a lost card, and one about something else.
 VECTORS = {
@@ -80,14 +80,53 @@ def test_a_failing_server_is_a_miss_and_is_left_alone_for_a_while():
     server, now = FakeServer(), [0.0]
     cache = meaning_cache(server, clock=lambda: now[0])
     server.fail = httpx.ConnectError("down")
-    assert ask(cache, "I lost my card", {"a": 1}) is None
+    for _ in range(3):
+        assert ask(cache, "I lost my card", {"a": 1}) is None
     assert ask(cache, "My card got lost") is None
-    assert server.asked == ["I lost my card"] and len(cache) == 0
+    assert server.asked == ["I lost my card"] * 3 and len(cache) == 0
     stats = cache.stats()["embeddings"]
-    assert (stats["calls"], stats["errors"], stats["skipped"]) == (1, 1, 1)
-    server.fail, now[0] = None, 6.0
+    assert (stats["calls"], stats["errors"], stats["skipped"]) == (3, 3, 1)
+    now[0] = 6.0
+    ask(cache, "I lost my card")  # tests the server: still down, so left alone again
+    ask(cache, "I lost my card")
+    assert len(server.asked) == 4
+    server.fail, now[0] = None, 12.0
     ask(cache, "I lost my card", {"a": 1})
     assert ask(cache, "My card got lost") is not None
+
+
+def test_a_failure_now_and_then_does_not_switch_the_cache_off():
+    server = FakeServer()
+    cache = meaning_cache(server, clock=lambda: 0.0)
+    for i in range(20):
+        server.fail = httpx.ReadError("cut") if i % 3 else None  # two of three fail
+        ask(cache, f"question {i}")
+    assert len(server.asked) == 20 and cache.stats()["embeddings"]["skipped"] == 0
+
+
+def test_one_question_at_a_time_tests_a_server_that_was_down():
+    gate, asked, now = asyncio.Event(), [], [0.0]
+
+    async def slow(body):
+        asked.append(body["input"][0])
+        if len(asked) <= 3:
+            raise httpx.ConnectError("down")
+        await gate.wait()
+        return {"data": [{"embedding": [1.0, 0.0]}]}
+
+    async def main():
+        embed = ServerEmbedder(slow, "embedder", clock=lambda: now[0])
+        for i in range(3):
+            await embed(f"q{i}")
+        now[0] = 6.0
+        test = asyncio.create_task(embed("test"))
+        while len(asked) < 4:
+            await asyncio.sleep(0)
+        assert await embed("other") is None  # does not wait for the test
+        gate.set()
+        assert await test is not None and await embed("other") is not None
+
+    asyncio.run(main())
 
 
 def test_a_text_the_server_refuses_does_not_pause_it():
@@ -135,15 +174,6 @@ def test_a_refreshed_answer_replaces_the_old_one_without_a_lookup():
     cache.meaning._recent.clear()  # long ago
     cache.put(body("I lost my card"), {"a": "new"})
     assert ask(cache, "My card got lost")[0] == {"a": "new"}
-
-
-def test_the_learned_threshold_works_on_vectors_too():
-    cache = meaning_cache(FakeServer(), verifier=VerifiedThreshold(max_error=0.2, audit_rate=0))
-    answer = {"choices": [{"message": {"content": "Block it in the app."}}]}
-    ask(cache, "What is the exchange rate?", answer)
-    ask(cache, "I lost my card", answer)
-    assert ask(cache, "My card got lost", answer) is None
-    assert cache.stats()["verifier"]["labels"] == {"correct": 1, "wrong": 0}
 
 
 def test_snapshot_keeps_the_vectors_and_belongs_to_one_model(tmp_path):
@@ -202,5 +232,69 @@ def test_flags():
         build_app(parse_args(url))
     app = build_app(parse_args([*url, "--semantic-embedding-model", "e"]))
     assert app.state.semantic.threshold == 0.95 and app.state.semantic.meaning.model == "e"
-    app = build_app(parse_args([*url, "--semantic-embedding-model", "e", "--semantic-max-error", "0.05"]))
-    assert app.state.semantic.verifier.max_error == 0.05 and app.state.semantic.meaning is not None
+
+
+def test_a_lone_question_shares_its_vector_until_a_second_one_comes():
+    one, two, three = np.eye(3, dtype=np.float32)
+    bucket = DenseBucket()
+    bucket.add("one", one)
+    assert np.shares_memory(bucket._matrix, one)
+    bucket.add("one", two)  # asked again, with another vector
+    assert bucket.nearest(two, 0.9) == ("one", 1.0)
+    bucket.add("three", three)
+    bucket.add("one", one)
+    bucket.remove("three")
+    assert bucket.nearest(one, 0.9) == ("one", 1.0)
+    assert bucket.nearest(three, 0.9) is None
+    # Its caller's vectors were never written to.
+    assert np.array_equal([one, two, three], np.eye(3))
+
+
+async def vector_per_question(body):
+    """A server that gives question i a vector of its own."""
+    vector = np.random.default_rng(int(body["input"][0].split()[-1])).normal(size=16)
+    return {"data": [{"index": 0, "embedding": vector.tolist()}]}
+
+
+def test_the_shelf_uses_a_row_again_once_its_vector_is_gone():
+    shelf = VectorShelf()
+    for i in range(5 * shelf.ROWS):
+        kept = shelf.put(i, np.full(4, i, dtype=np.float32))
+        assert kept[0] == i
+        shelf.drop(i - 10)
+    assert len(shelf._blocks) == 1
+    assert shelf.put(0, np.ones(6, dtype=np.float32)).shape == (6,)  # another model
+    shelf.drop(5 * shelf.ROWS - 1)  # a vector of the one before
+    assert shelf.put(1, np.zeros(6, dtype=np.float32)).sum() == 0
+
+
+def test_a_cache_that_turned_over_many_times_still_finds_the_right_answers():
+    cache = meaning_cache(vector_per_question, max_entries=20)
+    for i in range(3000):
+        n = i % 7 if i % 3 == 0 else i  # some come back all the time
+        hit = ask(cache, f"question {n}", {"n": n})
+        assert hit is None or hit[0] == {"n": n}
+    for (_, message), (vector, _) in cache._entries.items():
+        assert np.allclose(vector, cache.meaning.recent(message))
+    assert len(cache._shelf._blocks) == 1 and len(cache._shelf._row_of) == 20
+
+
+def test_a_snapshot_keeps_its_vectors_while_the_cache_moves_on(tmp_path):
+    cache = meaning_cache(vector_per_question, max_entries=10)
+    for i in range(10):
+        ask(cache, f"question {i}", {"n": i})
+    then = {key: vector.copy() for key, (vector, _) in cache._entries.items()}
+    snapshot = cache.snapshot()  # written on another thread while requests go on
+    for i in range(10, 2 * cache._shelf.ROWS):
+        ask(cache, f"question {i}", {"n": i})
+    path = tmp_path / "semantic.jsonl"
+    assert write_snapshot(path, snapshot) == 10
+    restored = meaning_cache(vector_per_question)
+    assert restored.load(path) == 10
+    for key, (vector, _) in restored._entries.items():
+        assert np.array_equal(vector, then[key])
+    del snapshot
+    blocks = len(cache._shelf._blocks)
+    for i in range(3 * cache._shelf.ROWS):  # the rows it held are free again
+        ask(cache, f"question {i}", {"n": i})
+    assert len(cache._shelf._blocks) == blocks

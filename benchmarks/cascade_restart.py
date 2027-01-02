@@ -40,13 +40,13 @@ UPGRADED = {**QUALITY, "code": 0.9, "math": 0.8}
 
 async def silent_server(path: Path, replies: int, remember: bool) -> dict:
     loop = asyncio.get_running_loop()
-    old = CascadeBackend(Model("small", SMALL_S), Model("large", LARGE_S), policy="cascade")
+    old = CascadeBackend(Model("small", SMALL_S), Model("large", LARGE_S), policy="cascade", min_logprob=-1.0)
     for _ in range(replies):
         await old.complete({"model": "auto", "messages": []})
     old.save(path)
 
     small = Silent()
-    new = CascadeBackend(small, Model("large", LARGE_S), policy="cascade", clock=loop.time)
+    new = CascadeBackend(small, Model("large", LARGE_S), policy="cascade", min_logprob=-1.0, clock=loop.time)
     if remember:
         new.load(path)
     latency: list[float] = []
