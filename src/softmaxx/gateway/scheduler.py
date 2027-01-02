@@ -26,6 +26,13 @@ has waited ``batch_patience`` seconds, batch work may hold that many slots even
 though interactive requests wait or only reserved slots are free. Short bursts end before that and cost
 interactive traffic nothing (docs/results/batch-overload.md).
 
+Free slots are not free of charge either: a model server computes its running
+requests together, so each batch call slows down the chat beside it, and one
+that fills the last slot makes the next chat request wait for it to end.
+``batch_beside_chat`` therefore limits how many slots batch work may take while
+interactive calls run, or ran in the last ``CHAT_QUIET_S`` seconds. After that
+it may fill the gateway (docs/results/batch-overload-real.md).
+
 One backend call can serve several clients (coalescing), so a queue entry is a
 :class:`Ticket` holding one :class:`Claim` per client. The call waits as its
 most urgent claim: an interactive client that joins a queued batch call moves
@@ -47,12 +54,18 @@ from contextlib import asynccontextmanager
 
 PRIORITIES = ("interactive", "batch")
 BATCH_PATIENCE_S = 30.0
+CHAT_QUIET_S = 30.0
 
 
 def default_batch_min_slots(max_concurrency: int) -> int:
     """One slot, where that is at most an eighth of them; on a smaller gateway
     it would take too much from interactive traffic to be given unasked."""
     return 1 if max_concurrency >= 8 else 0
+
+
+def default_batch_beside_chat(max_concurrency: int, batch_min_slots: int = 0) -> int:
+    """A quarter of the slots, and never fewer than batch work is promised."""
+    return max(1, max_concurrency // 4, batch_min_slots)
 
 
 class Overloaded(Exception):
@@ -144,6 +157,7 @@ class DeadlineScheduler:
         max_batch_queue: int | None = None,
         batch_min_slots: int = 0,
         batch_patience: float = BATCH_PATIENCE_S,
+        batch_beside_chat: int | None = None,
     ) -> None:
         if max_concurrency < 1:
             raise ValueError("max_concurrency must be >= 1")
@@ -153,11 +167,16 @@ class DeadlineScheduler:
             raise ValueError("batch_min_slots must be in [0, max_concurrency)")
         if batch_min_slots > max_concurrency - batch_reserve:
             raise ValueError("batch_min_slots must fit beside batch_reserve in max_concurrency")
+        # With none running, no release would ever let the next batch call start.
+        if batch_beside_chat is not None and batch_beside_chat < 1:
+            raise ValueError("batch_beside_chat must be >= 1")
         self.max_concurrency = max_concurrency
         self.max_queue = max_queue
         self.batch_reserve = batch_reserve
         self.batch_min_slots = batch_min_slots
         self.batch_patience = batch_patience
+        self.batch_beside_chat = batch_beside_chat  # None: no limit
+        self._chat_ended = -math.inf
         self.max_batch_queue = max_batch_queue
         self.active_batch = 0
         self.admitted_batch = 0
@@ -194,6 +213,11 @@ class DeadlineScheduler:
         """Most slots batch work may hold: all but the reserved ones."""
         return self.max_concurrency - self.batch_reserve
 
+    @property
+    def chatting(self) -> bool:
+        """Whether an interactive call runs, or one ended a moment ago."""
+        return self.active > self.active_batch or self.clock() - self._chat_ended < CHAT_QUIET_S
+
     def stats(self) -> dict:
         return {
             "max_concurrency": self.max_concurrency,
@@ -210,6 +234,7 @@ class DeadlineScheduler:
             "batch_queue_depth": self.batch_queue_depth,
             "admitted_batch": self.admitted_batch,
             "batch_min_slots": self.batch_min_slots,
+            "batch_beside_chat": self.batch_beside_chat,
             "batch_oldest_wait_seconds": round(self.batch_oldest_wait, 3),
             "overdue_batch": self.overdue_batch,
             "promoted": self.promoted,
@@ -299,7 +324,10 @@ class DeadlineScheduler:
         ticket.seq = -1
 
     def _batch_can_start(self) -> bool:
-        return self.active < self.batch_limit and not self.queue_depth
+        if self.active >= self.batch_limit or self.queue_depth:
+            return False
+        limit = self.batch_beside_chat
+        return limit is None or self.active_batch < limit or not self.chatting
 
     def _batch_overdue(self) -> bool:
         """Whether the oldest batch call may go ahead of interactive ones."""
@@ -351,6 +379,8 @@ class DeadlineScheduler:
         self.active -= 1
         if priority == "batch":
             self.active_batch -= 1
+        else:
+            self._chat_ended = self.clock()
         self._dispatch()
 
     def _dispatch(self) -> None:

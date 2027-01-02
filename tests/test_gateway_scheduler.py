@@ -2,7 +2,13 @@ import asyncio
 
 import pytest
 
-from softmaxx.gateway.scheduler import DeadlineScheduler, Overloaded, default_batch_min_slots
+from softmaxx.gateway.scheduler import (
+    CHAT_QUIET_S,
+    DeadlineScheduler,
+    Overloaded,
+    default_batch_beside_chat,
+    default_batch_min_slots,
+)
 
 
 class FakeClock:
@@ -225,6 +231,43 @@ def test_default_min_slots_take_at_most_an_eighth(slots, expected):
     assert default_batch_min_slots(slots) == expected
 
 
+def test_batch_work_keeps_to_its_share_while_people_chat():
+    async def main():
+        clock = FakeClock()
+        s = DeadlineScheduler(8, clock=clock, batch_beside_chat=2)
+        s.enqueue()
+        jobs = [s.enqueue(priority="batch") for _ in range(10)]
+        assert s.active_batch == 2 and s.active == 3  # five slots stay free for chat
+        s.release("batch")
+        assert s.active_batch == 2
+
+        s.release()  # the last chat ends, but another turn may follow
+        assert s.active_batch == 2
+        clock.now += CHAT_QUIET_S - 1
+        s.release("batch")
+        assert s.active_batch == 2
+        clock.now += 1
+        s.release("batch")  # quiet: the next end of a call fills the gateway
+        assert s.active_batch == 7 and all(j.ticket.state == "started" for j in jobs)
+
+    run(main())
+
+
+def test_batch_work_alone_may_fill_the_gateway():
+    async def main():
+        s = DeadlineScheduler(8, clock=FakeClock(), batch_beside_chat=2)
+        for _ in range(10):
+            s.enqueue(priority="batch")
+        assert s.active_batch == 8
+
+    run(main())
+
+
+@pytest.mark.parametrize("slots, promised, expected", [(1, 0, 1), (4, 0, 1), (16, 1, 4), (16, 6, 6)])
+def test_batch_share_beside_chat_by_default(slots, promised, expected):
+    assert default_batch_beside_chat(slots, promised) == expected
+
+
 def test_interactive_waiters_go_before_batch_waiters():
     async def main():
         s = DeadlineScheduler(1, clock=FakeClock())
@@ -293,6 +336,8 @@ def test_rejects_bad_reserve_and_priority():
         DeadlineScheduler(2, batch_min_slots=2)
     with pytest.raises(ValueError):
         DeadlineScheduler(4, batch_reserve=2, batch_min_slots=3)
+    with pytest.raises(ValueError):
+        DeadlineScheduler(4, batch_beside_chat=0)
 
     async def main():
         with pytest.raises(ValueError):
